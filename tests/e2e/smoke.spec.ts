@@ -49,29 +49,29 @@ test.describe('Vibe Music Full-Product Smoke & Auth E2E', () => {
 
     // Navigate through core product pages.
     await page.getByRole('link', { name: 'Library' }).first().click();
-    await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
 
     await page.getByRole('link', { name: 'Search' }).first().click();
-    await expect(page.getByRole('heading', { name: 'Search' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Search', exact: true })).toBeVisible();
 
     await page.getByRole('link', { name: 'Favorites' }).first().click();
-    await expect(page.getByRole('heading', { name: 'Favorites' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Favorites', exact: true })).toBeVisible();
 
     // Create & delete playlist via native <dialog> modals.
     await page.getByRole('link', { name: 'Playlists' }).first().click();
-    await expect(page.getByRole('heading', { name: 'Playlists' })).toBeVisible();
-    await page.getByRole('button', { name: 'New playlist' }).click();
+    await expect(page.getByRole('heading', { name: 'Playlists', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'New playlist', exact: true }).click();
     await page.getByLabel('Name').fill('Smoke Mix');
-    await page.getByRole('button', { name: 'Create playlist' }).click();
+    await page.getByRole('button', { name: 'Create playlist', exact: true }).click();
     await expect(page.getByText('Smoke Mix').first()).toBeVisible();
     await page.getByRole('link', { name: /Smoke Mix/i }).first().click();
-    await expect(page.getByRole('heading', { name: 'Smoke Mix' })).toBeVisible();
-    await page.getByRole('button', { name: 'Delete' }).click();
-    await page.getByRole('button', { name: 'Delete playlist' }).click();
-    await expect(page.getByRole('heading', { name: 'Playlists' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Smoke Mix', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.getByRole('button', { name: 'Delete playlist', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Playlists', exact: true })).toBeVisible();
 
     await page.getByRole('link', { name: 'Settings' }).first().click();
-    await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
     await expect(page.getByText('VPS Storage & Quota')).toBeVisible();
     await expect(page.getByLabel('Storage quota (GB)')).toHaveValue('10');
     await page.getByRole('button', { name: '+10 GB' }).click();
@@ -82,7 +82,7 @@ test.describe('Vibe Music Full-Product Smoke & Auth E2E', () => {
 
     // Reload preserves both session and theme override.
     await page.reload();
-    await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
     const afterReload = await page
       .locator('meta[name="color-scheme"]')
       .getAttribute('content');
