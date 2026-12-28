@@ -61,22 +61,26 @@ test.describe('Vibe Music Full-Product Smoke & Auth E2E', () => {
     await page.getByRole('link', { name: 'Playlists' }).first().click();
     await expect(page.getByRole('heading', { name: 'Playlists', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'New playlist', exact: true }).click();
-    await page.getByLabel('Name').fill('Smoke Mix');
-    await page.getByRole('button', { name: 'Create playlist', exact: true }).click();
+    const createDlg = page.locator('dialog[open]');
+    await expect(createDlg).toBeVisible();
+    await createDlg.getByLabel('Name', { exact: true }).fill('Smoke Mix');
+    await createDlg.getByRole('button', { name: 'Create playlist', exact: true }).click();
     await expect(page.getByText('Smoke Mix').first()).toBeVisible();
     await page.getByRole('link', { name: /Smoke Mix/i }).first().click();
     await expect(page.getByRole('heading', { name: 'Smoke Mix', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Delete', exact: true }).click();
-    await page.getByRole('button', { name: 'Delete playlist', exact: true }).click();
+    const deleteDlg = page.locator('dialog[open]');
+    await expect(deleteDlg).toBeVisible();
+    await deleteDlg.getByRole('button', { name: 'Delete playlist', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Playlists', exact: true })).toBeVisible();
 
     await page.getByRole('link', { name: 'Settings' }).first().click();
     await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
     await expect(page.getByText('VPS Storage & Quota')).toBeVisible();
     await expect(page.getByLabel('Storage quota (GB)')).toHaveValue('10');
-    await page.getByRole('button', { name: '+10 GB' }).click();
+    await page.getByRole('button', { name: '+10 GB', exact: true }).click();
     await expect(page.getByLabel('Storage quota (GB)')).toHaveValue('20');
-    await page.getByRole('button', { name: 'Save storage policy' }).click();
+    await page.getByRole('button', { name: 'Save storage policy', exact: true }).click();
     await expect(page.getByText(/Active quota is 20 GB/)).toBeVisible();
     await expect(page.getByText('Family & Library Admin')).toBeVisible();
 
@@ -89,7 +93,7 @@ test.describe('Vibe Music Full-Product Smoke & Auth E2E', () => {
     expect(afterReload).toBe(afterToggle);
 
     // Sign out revokes session and redirects back to /login.
-    await page.getByRole('button', { name: 'Sign out' }).first().click();
+    await page.locator('button[aria-label="Sign out"]:visible').first().click();
     await expect(page.getByRole('heading', { name: 'Sign in to Vibe Music' })).toBeVisible();
 
     const meAfter = await page.request.get('/api/v1/auth/me');
