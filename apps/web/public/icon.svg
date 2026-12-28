@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="MyPop-music">
+  <rect width="64" height="64" rx="14" fill="#172121" />
+  <rect x="14" y="26" width="6" height="12" rx="3" fill="#5fb3a9" />
+  <rect x="24" y="16" width="6" height="32" rx="3" fill="#7bd0c6" />
+  <rect x="34" y="22" width="6" height="20" rx="3" fill="#5fb3a9" />
+  <rect x="44" y="18" width="6" height="28" rx="3" fill="#9ae0d8" />
+</svg>

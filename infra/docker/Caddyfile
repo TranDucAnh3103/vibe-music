@@ -1,0 +1,22 @@
+# MyPop-music optional Caddy edge reverse proxy (Topology A, --profile caddy)
+# Runs unprivileged on internal :8080/:8443 mapped from host 80:8080 and 443:8443 (G-002).
+{
+	http_port 8080
+	https_port 8443
+	admin off
+}
+
+{$MYPOP_DOMAIN:localhost} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy backend:8080 {
+		flush_interval -1
+		header_up X-Real-IP {remote_host}
+	}
+}

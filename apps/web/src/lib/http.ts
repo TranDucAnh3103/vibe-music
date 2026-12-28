@@ -1,0 +1,139 @@
+export interface ApiErrorBody {
+  readonly code: string;
+  readonly message: string;
+  readonly request_id?: string;
+  readonly details?: readonly string[];
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly requestId: string | undefined;
+  readonly isNetworkError: boolean;
+
+  constructor(options: {
+    status: number;
+    code: string;
+    message: string;
+    requestId?: string | undefined;
+    isNetworkError?: boolean;
+  }) {
+    super(options.message);
+    this.name = 'ApiError';
+    this.status = options.status;
+    this.code = options.code;
+    this.requestId = options.requestId;
+    this.isNetworkError = options.isNetworkError ?? false;
+  }
+}
+
+export interface ApiResponse<T> {
+  readonly data: T;
+  readonly status: number;
+  readonly durationMs: number;
+  readonly requestId: string;
+}
+
+function generateRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `req-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+function isErrorEnvelope(value: unknown): value is { error: ApiErrorBody } {
+  if (typeof value !== 'object' || value === null || !('error' in value)) {
+    return false;
+  }
+  const err = (value as { error: unknown }).error;
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    'message' in err &&
+    typeof (err as { code: unknown }).code === 'string' &&
+    typeof (err as { message: unknown }).message === 'string'
+  );
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  options: { allowStatuses?: readonly number[] } = {},
+): Promise<ApiResponse<T>> {
+  const headers = new Headers(init.headers);
+  const requestId = headers.get('X-Request-ID') ?? generateRequestId();
+  headers.set('X-Request-ID', requestId);
+  if (!headers.has('Accept')) {
+    headers.set('Accept', 'application/json');
+  }
+
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers,
+      credentials: init.credentials ?? 'same-origin',
+      cache: init.cache ?? 'no-store',
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to reach the backend service.';
+    throw new ApiError({
+      status: 0,
+      code: 'NETWORK_ERROR',
+      message,
+      requestId,
+      isNetworkError: true,
+    });
+  }
+
+  const endedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const durationMs = Math.max(0, Math.round(endedAt - startedAt));
+  const resolvedRequestId = response.headers.get('X-Request-ID') ?? requestId;
+
+  const allowed = options.allowStatuses?.includes(response.status) ?? false;
+  let parsed: unknown;
+  try {
+    parsed = await response.json();
+  } catch {
+    if (!response.ok && !allowed) {
+      throw new ApiError({
+        status: response.status,
+        code: `HTTP_${response.status}`,
+        message: response.statusText || `Request failed with status ${response.status}.`,
+        requestId: resolvedRequestId,
+      });
+    }
+    throw new ApiError({
+      status: response.status,
+      code: 'INVALID_JSON',
+      message: 'Backend returned a non-JSON response.',
+      requestId: resolvedRequestId,
+    });
+  }
+
+  if (!response.ok && !allowed) {
+    if (isErrorEnvelope(parsed)) {
+      throw new ApiError({
+        status: response.status,
+        code: parsed.error.code,
+        message: parsed.error.message,
+        requestId: parsed.error.request_id ?? resolvedRequestId,
+      });
+    }
+    throw new ApiError({
+      status: response.status,
+      code: `HTTP_${response.status}`,
+      message: `Request failed with HTTP ${response.status}.`,
+      requestId: resolvedRequestId,
+    });
+  }
+
+  return {
+    data: parsed as T,
+    status: response.status,
+    durationMs,
+    requestId: resolvedRequestId,
+  };
+}

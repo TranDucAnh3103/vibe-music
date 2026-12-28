@@ -1,0 +1,6 @@
+# Install to /etc/cron.d/mypop-backup (adjust repo path as needed).
+# Runs daily at 03:15 UTC via UID 65532:65532 docker exec (never host root sqlite3).
+SHELL=/bin/sh
+PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+
+15 3 * * * root /srv/mypop/scripts/backup-sqlite.sh >> /var/log/mypop-backup.log 2>&1

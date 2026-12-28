@@ -1,0 +1,8 @@
+# Governance & architecture boundary protection (ADR-0009)
+# Replace @project-owner with the actual GitHub handle/team before enabling branch protection.
+/AGENTS.md               @project-owner
+/SECURITY.md             @project-owner
+/ARCHITECTURE.md         @project-owner
+/docs/adr/               @project-owner
+/backend/.golangci.yml   @project-owner
+/.github/workflows/      @project-owner

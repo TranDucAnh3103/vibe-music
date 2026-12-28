@@ -1,0 +1,123 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - govet
+    - errcheck
+    - staticcheck
+    - unused
+    - ineffassign
+    - sqlclosecheck
+    - rowserrcheck
+    - bodyclose
+    - noctx
+    - depguard
+  settings:
+    depguard:
+      rules:
+        config_layer:
+          files:
+            - "**/internal/config/*.go"
+          deny:
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform
+              desc: internal/config must not import platform packages
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/health
+              desc: internal/config must not import health
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/identity
+              desc: internal/config must not import identity
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/modules
+              desc: internal/config must not import modules
+        ports_layer:
+          files:
+            - "**/internal/ports/*.go"
+          deny:
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform
+              desc: internal/ports must not depend on concrete adapters
+            - pkg: modernc.org/sqlite
+              desc: internal/ports must remain stdlib-only
+        migrations_embed_layer:
+          files:
+            - "**/backend/migrations/*.go"
+          deny:
+            - pkg: github.com/mypop-music/mypop-music/backend/internal
+              desc: backend/migrations must only use stdlib embed
+        logger_layer:
+          files:
+            - "**/internal/platform/logger/*.go"
+          deny:
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform/httpx
+              desc: logger must not import httpx
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform/sqlite
+              desc: logger must not import sqlite
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform/gonic
+              desc: logger must not import gonic
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform/migrations
+              desc: logger must not import migrations
+        sqlite_layer:
+          files:
+            - "**/internal/platform/sqlite/*.go"
+          deny:
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform/gonic
+              desc: sqlite must not import gonic
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform/httpx
+              desc: sqlite must not import httpx
+        migrations_runner_layer:
+          files:
+            - "**/internal/platform/migrations/*.go"
+          deny:
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform/gonic
+              desc: migrations runner must not import gonic
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform/httpx
+              desc: migrations runner must not import httpx
+        httpx_layer:
+          files:
+            - "**/internal/platform/httpx/*.go"
+          deny:
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform/gonic
+              desc: httpx must not import gonic
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform/sqlite
+              desc: httpx must not import sqlite
+        gonic_layer:
+          files:
+            - "**/internal/platform/gonic/*.go"
+          deny:
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform/sqlite
+              desc: gonic must not import sqlite
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/identity
+              desc: gonic must not import identity
+        identity_layer:
+          files:
+            - "**/internal/identity/*.go"
+          deny:
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform
+              desc: identity must only depend on stdlib and argon2 (breaks httpx cycle)
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/modules
+              desc: identity must not import modules
+        health_layer:
+          files:
+            - "**/internal/health/*.go"
+          deny:
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform
+              desc: health must remain stdlib-only using CheckFunc
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/ports
+              desc: health must remain stdlib-only using CheckFunc
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/modules
+              desc: health must remain stdlib-only
+        cmd_server_layer:
+          files:
+            - "**/cmd/server/*.go"
+          deny:
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/config
+              desc: cmd/server must only import internal/app
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/platform
+              desc: cmd/server must only import internal/app
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/health
+              desc: cmd/server must only import internal/app
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/identity
+              desc: cmd/server must only import internal/app
+            - pkg: github.com/mypop-music/mypop-music/backend/internal/ports
+              desc: cmd/server must only import internal/app

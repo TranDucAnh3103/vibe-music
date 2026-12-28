@@ -1,0 +1,45 @@
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Agent scratch state
+.agent-state/
+
+# SQLite databases & backups
+*.db
+*.db-wal
+*.db-shm
+*.db.tmp
+*.sha256
+backups/
+
+# Go build outputs & coverage
+backend/bin/
+backend/coverage*
+*.test
+*.out
+
+# Frontend dependencies & build outputs
+apps/web/node_modules/
+apps/web/dist/
+apps/web/.vite/
+apps/web/coverage/
+
+# Playwright & test artifacts
+node_modules/
+infra/compose/music/
+tests/e2e/playwright-report/
+tests/e2e/test-results/
+playwright-report/
+test-results/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/*
+!.vscode/extensions.json

@@ -1,0 +1,280 @@
+@import "tailwindcss";
+
+:root {
+  /* Raw OKLCH palette — Operate surface mode (warm stone light, deep slate-charcoal dark) */
+  --canvas-light: oklch(97.5% 0.006 85);
+  --canvas-dark: oklch(16.5% 0.008 210);
+
+  --surface-light: oklch(99.2% 0.003 85);
+  --surface-dark: oklch(20.5% 0.009 210);
+
+  --surface-subtle-light: oklch(94.8% 0.007 85);
+  --surface-subtle-dark: oklch(24.5% 0.01 210);
+
+  --border-light: oklch(86.5% 0.01 85);
+  --border-dark: oklch(31.5% 0.012 210);
+
+  --text-light: oklch(20.5% 0.012 215);
+  --text-dark: oklch(94% 0.006 85);
+
+  --text-muted-light: oklch(44% 0.012 215);
+  --text-muted-dark: oklch(72% 0.01 200);
+
+  /* Mineral spruce/teal accent — kept <= 10% surface area */
+  --accent-light: oklch(43% 0.088 188);
+  --accent-dark: oklch(75% 0.095 184);
+
+  --accent-contrast-light: oklch(99% 0.004 188);
+  --accent-contrast-dark: oklch(16% 0.016 190);
+
+  --status-ok-bg-light: oklch(94.5% 0.032 162);
+  --status-ok-bg-dark: oklch(25% 0.036 168);
+  --status-ok-fg-light: oklch(33% 0.082 165);
+  --status-ok-fg-dark: oklch(81% 0.095 164);
+
+  --status-warn-bg-light: oklch(95.5% 0.045 84);
+  --status-warn-bg-dark: oklch(27% 0.042 78);
+  --status-warn-fg-light: oklch(38% 0.095 68);
+  --status-warn-fg-dark: oklch(84% 0.1 82);
+
+  --status-error-bg-light: oklch(95% 0.032 25);
+  --status-error-bg-dark: oklch(26% 0.052 24);
+  --status-error-fg-light: oklch(39% 0.135 25);
+  --status-error-fg-dark: oklch(82% 0.115 24);
+
+  --scrollbar-track-light: oklch(94.5% 0.006 85);
+  --scrollbar-track-dark: oklch(19% 0.008 210);
+  --scrollbar-thumb-light: oklch(54% 0.012 210);
+  --scrollbar-thumb-dark: oklch(58% 0.012 205);
+
+  --glass-bg-light: oklch(99% 0.004 85 / 0.82);
+  --glass-bg-dark: oklch(19.5% 0.009 210 / 0.82);
+
+  /* Fallback default (light) */
+  --color-canvas: var(--canvas-light);
+  --color-surface: var(--surface-light);
+  --color-surface-subtle: var(--surface-subtle-light);
+  --color-border: var(--border-light);
+  --color-text: var(--text-light);
+  --color-text-muted: var(--text-muted-light);
+  --color-accent: var(--accent-light);
+  --color-accent-contrast: var(--accent-contrast-light);
+  --color-status-ok-bg: var(--status-ok-bg-light);
+  --color-status-ok-fg: var(--status-ok-fg-light);
+  --color-status-warn-bg: var(--status-warn-bg-light);
+  --color-status-warn-fg: var(--status-warn-fg-light);
+  --color-status-error-bg: var(--status-error-bg-light);
+  --color-status-error-fg: var(--status-error-fg-light);
+  --color-scrollbar-track: var(--scrollbar-track-light);
+  --color-scrollbar-thumb: var(--scrollbar-thumb-light);
+  --color-glass-bg: var(--glass-bg-light);
+
+  /* Mandatory fallback for browsers without light-dark() support */
+  @media (prefers-color-scheme: dark) {
+    --color-canvas: var(--canvas-dark);
+    --color-surface: var(--surface-dark);
+    --color-surface-subtle: var(--surface-subtle-dark);
+    --color-border: var(--border-dark);
+    --color-text: var(--text-dark);
+    --color-text-muted: var(--text-muted-dark);
+    --color-accent: var(--accent-dark);
+    --color-accent-contrast: var(--accent-contrast-dark);
+    --color-status-ok-bg: var(--status-ok-bg-dark);
+    --color-status-ok-fg: var(--status-ok-fg-dark);
+    --color-status-warn-bg: var(--status-warn-bg-dark);
+    --color-status-warn-fg: var(--status-warn-fg-dark);
+    --color-status-error-bg: var(--status-error-bg-dark);
+    --color-status-error-fg: var(--status-error-fg-dark);
+    --color-scrollbar-track: var(--scrollbar-track-dark);
+    --color-scrollbar-thumb: var(--scrollbar-thumb-dark);
+    --color-glass-bg: var(--glass-bg-dark);
+  }
+
+  /* Modern adaptive color tokens via light-dark() */
+  @supports (color: light-dark(white, black)) {
+    --color-canvas: light-dark(var(--canvas-light), var(--canvas-dark));
+    --color-surface: light-dark(var(--surface-light), var(--surface-dark));
+    --color-surface-subtle: light-dark(var(--surface-subtle-light), var(--surface-subtle-dark));
+    --color-border: light-dark(var(--border-light), var(--border-dark));
+    --color-text: light-dark(var(--text-light), var(--text-dark));
+    --color-text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+    --color-accent: light-dark(var(--accent-light), var(--accent-dark));
+    --color-accent-contrast: light-dark(var(--accent-contrast-light), var(--accent-contrast-dark));
+    --color-status-ok-bg: light-dark(var(--status-ok-bg-light), var(--status-ok-bg-dark));
+    --color-status-ok-fg: light-dark(var(--status-ok-fg-light), var(--status-ok-fg-dark));
+    --color-status-warn-bg: light-dark(var(--status-warn-bg-light), var(--status-warn-bg-dark));
+    --color-status-warn-fg: light-dark(var(--status-warn-fg-light), var(--status-warn-fg-dark));
+    --color-status-error-bg: light-dark(var(--status-error-bg-light), var(--status-error-bg-dark));
+    --color-status-error-fg: light-dark(var(--status-error-fg-light), var(--status-error-fg-dark));
+    --color-scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+    --color-scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+    --color-glass-bg: light-dark(var(--glass-bg-light), var(--glass-bg-dark));
+  }
+
+  /* Keep root color-scheme dynamic; map <meta name="color-scheme"> override back to CSS */
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+    --color-canvas: var(--canvas-dark);
+    --color-surface: var(--surface-dark);
+    --color-surface-subtle: var(--surface-subtle-dark);
+    --color-border: var(--border-dark);
+    --color-text: var(--text-dark);
+    --color-text-muted: var(--text-muted-dark);
+    --color-accent: var(--accent-dark);
+    --color-accent-contrast: var(--accent-contrast-dark);
+    --color-status-ok-bg: var(--status-ok-bg-dark);
+    --color-status-ok-fg: var(--status-ok-fg-dark);
+    --color-status-warn-bg: var(--status-warn-bg-dark);
+    --color-status-warn-fg: var(--status-warn-fg-dark);
+    --color-status-error-bg: var(--status-error-bg-dark);
+    --color-status-error-fg: var(--status-error-fg-dark);
+    --color-scrollbar-track: var(--scrollbar-track-dark);
+    --color-scrollbar-thumb: var(--scrollbar-thumb-dark);
+    --color-glass-bg: var(--glass-bg-dark);
+  }
+
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+    --color-canvas: var(--canvas-light);
+    --color-surface: var(--surface-light);
+    --color-surface-subtle: var(--surface-subtle-light);
+    --color-border: var(--border-light);
+    --color-text: var(--text-light);
+    --color-text-muted: var(--text-muted-light);
+    --color-accent: var(--accent-light);
+    --color-accent-contrast: var(--accent-contrast-light);
+    --color-status-ok-bg: var(--status-ok-bg-light);
+    --color-status-ok-fg: var(--status-ok-fg-light);
+    --color-status-warn-bg: var(--status-warn-bg-light);
+    --color-status-warn-fg: var(--status-warn-fg-light);
+    --color-status-error-bg: var(--status-error-bg-light);
+    --color-status-error-fg: var(--status-error-fg-light);
+    --color-scrollbar-track: var(--scrollbar-track-light);
+    --color-scrollbar-thumb: var(--scrollbar-thumb-light);
+    --color-glass-bg: var(--glass-bg-light);
+  }
+
+  /* Browser UI theming */
+  accent-color: var(--color-accent);
+  scrollbar-color: var(--color-scrollbar-thumb) var(--color-scrollbar-track);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 12px;
+    height: 12px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-scrollbar-thumb);
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--color-scrollbar-track);
+  }
+}
+
+html,
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  min-height: 100%;
+  caret-color: var(--color-accent);
+  text-underline-offset: 0.2em;
+}
+
+::selection {
+  background-color: var(--color-accent);
+  color: var(--color-accent-contrast);
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+/* High-contrast keyboard focus indicator */
+:where(a:any-link, button, input, select, textarea, [tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+/* Accessible skip-link hiding pattern */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.skip-link:focus-visible {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 60;
+  padding: 0.625rem 1rem;
+  border-radius: 0.5rem;
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-accent);
+  font-weight: 600;
+}
+
+/* Restraint Liquid Glass — strictly scoped to top header and PWA update banner */
+.surface-glass {
+  background-color: var(--color-glass-bg);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .surface-glass {
+    background-color: var(--color-surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Opt-in gentle motion — compositor properties only */
+.motion-fade-in {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .motion-fade-in {
+    animation: mypop-fade-up 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+@keyframes mypop-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Touch target sizing on coarse pointers (WCAG 2.5.8) */
+@media (pointer: coarse) {
+  .touch-target {
+    min-block-size: 2.75rem;
+    min-inline-size: 2.75rem;
+  }
+}

@@ -1,0 +1,10 @@
+[Unit]
+Description=MyPop-music SQLite Verified Snapshot Backup (UID 65532 docker exec)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/srv/mypop/scripts/backup-sqlite.sh
+Nice=10
+IOSchedulingClass=idle

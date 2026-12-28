@@ -1,0 +1,16 @@
+.git
+.github
+.agent-state
+.env
+.env.*
+docs
+tests
+scripts
+infra/backup
+**/node_modules
+**/dist
+**/coverage
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sha256

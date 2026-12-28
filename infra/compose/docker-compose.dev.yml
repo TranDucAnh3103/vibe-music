@@ -1,0 +1,12 @@
+# Local development override: exposes Go backend strictly on loopback 127.0.0.1:8080
+# and disables Secure cookie requirement for HTTP localhost dev.
+services:
+  backend:
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      APP_ENV: development
+      COOKIE_SECURE: "false"
+      ALLOWED_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+      GONIC_PASSWORD: ${GONIC_PASSWORD:-}
+      GONIC_PASSWORD_FILE: ""

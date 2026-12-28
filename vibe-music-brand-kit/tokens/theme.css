@@ -1,0 +1,17 @@
+:root {
+  --vibe-cyan: #00F5D4;
+  --vibe-teal: #00FFAB;
+  --vibe-violet: #6500FF;
+  --vibe-magenta: #FF007A;
+  --vibe-bg: #0B1020;
+  --vibe-gradient: linear-gradient(135deg, var(--vibe-cyan), var(--vibe-violet) 55%, var(--vibe-magenta));
+}
+
+.vibe-glass {
+  background: rgb(255 255 255 / 8%);
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: 24px;
+  box-shadow: 0 8px 32px rgb(0 0 0 / 35%);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+}
