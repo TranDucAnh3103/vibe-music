@@ -1,82 +1,78 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="vibe-music-brand-kit/logo/svg/logo-horizontal-on-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="vibe-music-brand-kit/logo/svg/logo-horizontal-on-light.svg">
-  <img src="vibe-music-brand-kit/logo/png/logo-horizontal-on-light-600w.png" alt="Vibe Music logo" width="360">
-</picture>
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="vibe-music-brand-kit/logo/png/logo-horizontal-on-dark-600w.png">
+    <img src="vibe-music-brand-kit/logo/png/logo-horizontal-on-light-600w.png" width="360" alt="Vibe Music logo">
+  </picture>
+</div>
 
-# Vibe Music
+<h1 align="center">Vibe Music</h1>
 
-**Your music library, on your own server.** Stream the music you collect, build playlists, and pick up where you left off on desktop or mobile.
+<p align="center"><strong>Stream your music library from your own server.</strong></p>
 
-**Thư viện nhạc của bạn, trên máy chủ của bạn.** Nghe bộ sưu tập riêng, tạo playlist và tiếp tục nghe trên máy tính hoặc điện thoại.
+<p align="center">
+  <a href="backend/go.mod"><img alt="Go" src="https://img.shields.io/badge/Go-007D9C?style=flat-square&amp;logo=go&amp;logoColor=white"></a>
+  <a href="apps/web/package.json"><img alt="SolidJS" src="https://img.shields.io/badge/SolidJS-2C4F7C?style=flat-square&amp;logo=solid&amp;logoColor=white"></a>
+  <a href="apps/web/tsconfig.json"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&amp;logo=typescript&amp;logoColor=white"></a>
+  <a href="apps/web/package.json"><img alt="Tailwind CSS" src="https://img.shields.io/badge/Tailwind_CSS-087EA4?style=flat-square&amp;logo=tailwindcss&amp;logoColor=white"></a>
+  <a href="backend/go.mod"><img alt="SQLite" src="https://img.shields.io/badge/SQLite-003B57?style=flat-square&amp;logo=sqlite&amp;logoColor=white"></a>
+  <a href="infra/compose/"><img alt="Docker" src="https://img.shields.io/badge/Docker-1262BE?style=flat-square&amp;logo=docker&amp;logoColor=white"></a>
+  <a href="ARCHITECTURE.md"><img alt="Gonic" src="https://img.shields.io/badge/Gonic-354D68?style=flat-square"></a>
+  <a href="apps/web/vite.config.ts"><img alt="PWA" src="https://img.shields.io/badge/PWA-5523A7?style=flat-square&amp;logo=pwa&amp;logoColor=white"></a>
+</p>
 
-[English](#english) · [Tiếng Việt](#tiếng-việt) · [UI demo](#ui-demo) · [Run from source / Chạy từ mã nguồn](#run-from-source--chạy-từ-mã-nguồn)
+<p align="center">
+  <img src="vibe-music-brand-kit/web/favicon.svg" alt="" width="18" height="18">
+  <strong>English</strong> · <a href="README.vi.md" lang="vi">Tiếng Việt</a> · <a href="#features">Features</a> · <a href="#ui-demo">Demo</a> · <a href="#run-from-source">Setup</a>
+</p>
 
-## English
+![Vibe Music desktop home with albums, playlists, and the Now Playing panel](docs/media/demo-desktop.png)
 
-Vibe Music is a self-hosted music app for individuals and families. It turns a folder of audio files into a browsable library with separate accounts, favorites, and listening history.
+Vibe Music is a self-hosted music app for individuals and families. Point it at your audio collection and browse, play, and organize it from a desktop or phone.
 
-| Feature | What you can do |
-| --- | --- |
-| **Browse and search** | Explore albums, artists, and tracks. Find music in your own collection. |
-| **Listen your way** | Manage the play queue, resume listening, tune the equalizer, or set a sleep timer. |
-| **Keep a personal collection** | Save favorites and create playlists under your account. |
-| **Add music** | Upload audio files or folders from the browser. YouTube URL import depends on downloader availability in the deployment. Only import media you have permission to store. |
-| **Use it on any screen** | Switch between light and dark themes. Install the PWA on supported browsers for an app-like experience. |
-| **Manage your server** | Create user accounts, request library scans, and monitor storage from the admin interface. |
+## Features
 
-## Tiếng Việt
-
-Vibe Music là ứng dụng nghe nhạc tự lưu trữ cho cá nhân và gia đình. Ứng dụng biến thư mục audio thành thư viện dễ duyệt, với tài khoản, bài yêu thích và lịch sử nghe riêng cho từng người.
-
-| Tính năng | Bạn có thể làm gì |
-| --- | --- |
-| **Duyệt và tìm kiếm** | Khám phá album, nghệ sĩ và bài hát. Tìm nhạc trong bộ sưu tập của bạn. |
-| **Tùy chỉnh cách nghe** | Quản lý hàng đợi, tiếp tục nghe, chỉnh equalizer hoặc hẹn giờ tắt nhạc. |
-| **Lưu bộ sưu tập cá nhân** | Đánh dấu bài yêu thích và tạo playlist theo tài khoản. |
-| **Thêm nhạc vào thư viện** | Tải file audio hoặc cả thư mục từ trình duyệt. Nhập URL YouTube tùy thuộc vào công cụ tải trên bản triển khai. Chỉ nhập nội dung bạn có quyền lưu trữ. |
-| **Sử dụng trên nhiều màn hình** | Đổi giao diện sáng hoặc tối. Cài PWA trên trình duyệt tương thích để mở như ứng dụng. |
-| **Quản trị máy chủ** | Tạo tài khoản, yêu cầu quét thư viện và theo dõi dung lượng trong giao diện quản trị. |
+| | Feature | What you can do |
+| :---: | --- | --- |
+| 🎵 | **Browse your library** | Explore albums, artists, and tracks. Search your collection and revisit recently played music. |
+| 🎧 | **Make playback your own** | Resume listening, manage the queue, tune the equalizer, and set a sleep timer. |
+| ♥️ | **Keep personal favorites** | Save tracks and create playlists for each account. |
+| 📂 | **Import your music** | Upload audio files or entire folders. YouTube URL imports depend on downloader availability. Import only media you have permission to store. |
+| 📱 | **Listen on desktop and mobile** | Switch between light and dark themes. Install the PWA on supported browsers. |
+| ⚙️ | **Manage your server** | Create user accounts, rescan the library, and check storage from the admin interface. |
 
 ## UI demo
 
-![Vibe Music desktop demo showing Listen Now, albums, and the Now Playing panel](docs/media/demo-desktop.png)
+Screenshots from a test run with a sample library. Open any image to view it at full size.
 
-Desktop with the sample library / Giao diện máy tính với thư viện mẫu.
+| Desktop playlist | File and folder import |
+| :---: | :---: |
+| [![Desktop playlist](docs/media/demo-playlist.png)](docs/media/demo-playlist.png) | [![File and folder import](docs/media/demo-import.png)](docs/media/demo-import.png) |
 
-<details>
-<summary>Mobile player / Trình phát trên điện thoại</summary>
+<p align="center">
+  <a href="docs/media/demo-mobile.png"><img src="docs/media/demo-mobile.png" width="220" alt="Mobile player"></a>
+  <a href="docs/media/demo-mobile-light.png"><img src="docs/media/demo-mobile-light.png" width="220" alt="Light theme on mobile"></a>
+</p>
 
-<img src="docs/media/demo-mobile.png" alt="Vibe Music mobile player with album art, playback controls, and queue" width="300">
+## Run from source
 
-</details>
+Use Docker with Compose v2 for the full stack. For native development, the repository pins [Go 1.27.5](backend/go.mod), [Node.js 26.15.1](.node-version), and [pnpm 10.34.10](apps/web/package.json).
 
-## Run from source / Chạy từ mã nguồn
-
-For the full local stack, use Docker with Compose v2. For native development, the repo pins [Go 1.27.5](backend/go.mod), [Node.js 26.15.1](.node-version), and [pnpm 10.34.10](apps/web/package.json).
-
-Dùng Docker và Compose v2 để chạy đầy đủ ứng dụng trên máy. Các phiên bản trên được ghim cho môi trường phát triển trực tiếp.
-
-1. Copy [`.env.example`](.env.example) to `.env` at the repo root. Set `MUSIC_HOST_PATH` to the absolute path to your music and configure `GONIC_USER` and `GONIC_PASSWORD` for local use. [Gonic account setup](docs/runbooks/deployment.md#3-mandatory-gonic-first-boot-security-bootstrap-adr-0001)
-   Sao chép [`.env.example`](.env.example) thành `.env` ở thư mục gốc. Đặt `MUSIC_HOST_PATH` thành đường dẫn tuyệt đối tới thư mục nhạc và cấu hình tài khoản Gonic theo hướng dẫn trên.
-2. Build and start the dev stack.
-   Build và khởi động cấu hình dev.
+1. Copy [`.env.example`](.env.example) to `.env` in the repository root. Set `MUSIC_HOST_PATH` to the absolute path to your music folder and configure `GONIC_USER` and `GONIC_PASSWORD` for local use. [Gonic account setup](docs/runbooks/deployment.md#3-mandatory-gonic-first-boot-security-bootstrap-adr-0001)
+2. Build and start the development stack.
 
    ```sh
    docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.dev.yml up -d --build
    ```
 
-3. On a fresh database, create the first Vibe Music admin and open [http://127.0.0.1:8080](http://127.0.0.1:8080). If the library is empty, run the initial scan from Gonic's internal admin UI.
-   Với cơ sở dữ liệu mới, tạo tài khoản quản trị Vibe Music đầu tiên và mở địa chỉ trên. Nếu thư viện trống, chạy quét ban đầu trong giao diện quản trị nội bộ của Gonic.
+3. On a fresh database, create the first Vibe Music admin and open [http://127.0.0.1:8080](http://127.0.0.1:8080). Use the internal Gonic admin UI for the initial library scan.
 
    ```sh
    docker exec -it --user 65532:65532 mypop-backend /app/server bootstrap-admin --username owner
    ```
 
-### Frontend development / Phát triển frontend
+### Frontend development
 
-Keep the backend running on port `8080`. Vite serves the UI at [http://localhost:5173](http://localhost:5173) with hot reload and proxies API requests to the backend.
-Giữ backend chạy ở cổng `8080`. Vite tự tải lại khi sửa UI và chuyển tiếp request API về backend.
+Keep the backend running on port `8080`. Vite serves the UI at [http://localhost:5173](http://localhost:5173) and proxies API requests to the backend.
 
 ```sh
 cd apps/web
@@ -84,32 +80,28 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-## Source and operations / Mã nguồn và vận hành
+## Source and operations
 
-| Path / Đường dẫn | Purpose / Vai trò |
+| Path | Purpose |
 | --- | --- |
-| [`apps/web/src/`](apps/web/src/) | SolidJS, TypeScript and Tailwind CSS frontend / Giao diện web và trình phát |
-| [`backend/`](backend/) | Go API, auth, SQLite migrations, streaming and imports / API, xác thực, migration SQLite, phát và nhập nhạc |
-| [`infra/compose/`](infra/compose/) | Local and VPS Compose configurations / Cấu hình Compose cho máy cá nhân và VPS |
-| [`tests/e2e/`](tests/e2e/) | Playwright scenarios / Kịch bản kiểm thử trên trình duyệt |
+| [`apps/web/src/`](apps/web/src/) | SolidJS, TypeScript, and Tailwind CSS frontend |
+| [`backend/`](backend/) | Go API, accounts, SQLite migrations, streaming, and imports |
+| [`infra/compose/`](infra/compose/) | Local and VPS Compose configurations |
+| [`tests/e2e/`](tests/e2e/) | Playwright browser tests |
 
-The browser connects to the Go backend, which serves the frontend and talks to upstream Gonic over an internal Docker network. Compose caps memory at **512 MiB** for the backend, **768 MiB** for Gonic, and **128 MiB** for optional Caddy. These are configured limits.
-Trình duyệt kết nối với backend Go. Backend phục vụ giao diện và giao tiếp với Gonic qua mạng Docker nội bộ. Các mức trên là giới hạn RAM của container.
+The Go backend serves the web app and talks to Gonic over an internal Docker network. SQLite stores the application's accounts and listening data. Compose sets memory caps of **512 MiB** for the backend, **768 MiB** for Gonic, and **128 MiB** for optional Caddy.
 
-[Architecture / Kiến trúc](ARCHITECTURE.md) · [Deployment / Triển khai](docs/runbooks/deployment.md) · [Testing / Kiểm thử](docs/runbooks/testing.md) · [Backups / Sao lưu](docs/runbooks/backup-restore.md) · [Security / Bảo mật](SECURITY.md)
+[Architecture](ARCHITECTURE.md) · [Deployment](docs/runbooks/deployment.md) · [Testing](docs/runbooks/testing.md) · [Backups](docs/runbooks/backup-restore.md) · [Security](SECURITY.md)
 
 ```sh
 (cd backend && go vet ./... && go test -count=1 ./...)
 (cd apps/web && pnpm typecheck && pnpm lint && pnpm test && pnpm build)
 ```
 
-## Brand assets / Bộ nhận diện
+## Brand assets
 
-[Logo SVG](vibe-music-brand-kit/logo/svg/logo-horizontal-on-light.svg) · [Logo PNG](vibe-music-brand-kit/logo/png/logo-horizontal-on-light-600w.png) · [Brand kit / Bộ nhận diện đầy đủ](vibe-music-brand-kit/README.md)
+[PNG logo](vibe-music-brand-kit/logo/png/logo-horizontal-on-light-600w.png) · [SVG logo](vibe-music-brand-kit/logo/svg/logo-horizontal-on-light.svg) · [Web icon](vibe-music-brand-kit/web/favicon.svg) · [Brand kit](vibe-music-brand-kit/README.md)
 
-<img src="vibe-music-brand-kit/logo/png/mark-flat-128w.png" alt="Vibe Music brand mark in PNG format" width="64">
-
-## License / Giấy phép
+## License
 
 Project source and documentation are released under the [MIT License](LICENSE). Gonic and third-party dependencies retain their upstream licenses.
-Mã nguồn và tài liệu dự án dùng [giấy phép MIT](LICENSE). Gonic và các phụ thuộc bên thứ ba giữ giấy phép upstream.
