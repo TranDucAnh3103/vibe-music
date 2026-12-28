@@ -2,14 +2,108 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 )
 
-// MediaCatalogPort stays minimal in BaseCore (ADR-0003 / ARCH-009).
-// Full catalog methods are added alongside the Catalog phase.
+// Sentinel errors shared across catalog adapters and HTTP handlers.
+var (
+	ErrNotFound    = errors.New("resource not found")
+	ErrUnavailable = errors.New("media backend unavailable")
+)
+
+// Artist represents a normalized music artist summary.
+type Artist struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	AlbumCount int    `json:"album_count"`
+	CoverArtID string `json:"cover_art_id,omitempty"`
+}
+
+// ArtistDetail includes an artist's discography.
+type ArtistDetail struct {
+	Artist
+	Albums []Album `json:"albums"`
+}
+
+// Album represents a normalized music album summary.
+type Album struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Artist      string `json:"artist"`
+	ArtistID    string `json:"artist_id,omitempty"`
+	CoverArtID  string `json:"cover_art_id,omitempty"`
+	Year        int    `json:"year,omitempty"`
+	Genre       string `json:"genre,omitempty"`
+	SongCount   int    `json:"song_count"`
+	DurationSec int    `json:"duration_sec"`
+}
+
+// AlbumDetail includes an album's ordered track listing.
+type AlbumDetail struct {
+	Album
+	Tracks []Track `json:"tracks"`
+}
+
+// Track represents a normalized playable audio track.
+type Track struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Artist      string `json:"artist"`
+	ArtistID    string `json:"artist_id,omitempty"`
+	Album       string `json:"album"`
+	AlbumID     string `json:"album_id,omitempty"`
+	CoverArtID  string `json:"cover_art_id,omitempty"`
+	TrackNumber int    `json:"track_number,omitempty"`
+	DiscNumber  int    `json:"disc_number,omitempty"`
+	DurationSec int    `json:"duration_sec"`
+	BitRate     int    `json:"bit_rate,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+	Suffix      string `json:"suffix,omitempty"`
+	Year        int    `json:"year,omitempty"`
+	Genre       string `json:"genre,omitempty"`
+}
+
+// AlbumListQuery configures paginated album browsing.
+type AlbumListQuery struct {
+	Type   string // newest, recent, alphabeticalByName, alphabeticalByArtist, frequent, random
+	Size   int
+	Offset int
+}
+
+// SearchResult groups search matches across artists, albums, and tracks.
+type SearchResult struct {
+	Artists []Artist `json:"artists"`
+	Albums  []Album  `json:"albums"`
+	Tracks  []Track  `json:"tracks"`
+}
+
+// ScanStatus reports Gonic library scan progress.
+type ScanStatus struct {
+	Scanning bool `json:"scanning"`
+	Count    int  `json:"count"`
+}
+
+// CoverArtResponse wraps an upstream album/artist cover art image stream.
+// Caller MUST close Body.
+type CoverArtResponse struct {
+	ContentType string
+	Body        io.ReadCloser
+}
+
+// MediaCatalogPort defines the server-side catalog & library scan facade over Gonic.
 type MediaCatalogPort interface {
 	Ping(ctx context.Context) error
+	GetArtists(ctx context.Context) ([]Artist, error)
+	GetArtist(ctx context.Context, artistID string) (*ArtistDetail, error)
+	GetAlbumList(ctx context.Context, query AlbumListQuery) ([]Album, error)
+	GetAlbum(ctx context.Context, albumID string) (*AlbumDetail, error)
+	GetTrack(ctx context.Context, trackID string) (*Track, error)
+	Search(ctx context.Context, query string, limit int) (*SearchResult, error)
+	GetCoverArt(ctx context.Context, coverArtID string, size int) (*CoverArtResponse, error)
+	StartScan(ctx context.Context) (*ScanStatus, error)
+	GetScanStatus(ctx context.Context) (*ScanStatus, error)
 }
 
 // StreamRequest encapsulates a validated upstream audio stream request.

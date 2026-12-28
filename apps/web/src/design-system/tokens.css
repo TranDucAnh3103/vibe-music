@@ -1,54 +1,54 @@
 @import "tailwindcss";
 
 :root {
-  /* Raw OKLCH palette — Operate surface mode (warm stone light, deep slate-charcoal dark) */
-  --canvas-light: oklch(97.5% 0.006 85);
-  --canvas-dark: oklch(16.5% 0.008 210);
+  /* Vibe Music OKLCH palette — Dark anchored to brand #0B1020; cool alabaster Light */
+  --canvas-light: oklch(97.8% 0.004 250);
+  --canvas-dark: oklch(17.5% 0.028 264);
 
-  --surface-light: oklch(99.2% 0.003 85);
-  --surface-dark: oklch(20.5% 0.009 210);
+  --surface-light: oklch(99.5% 0.002 250);
+  --surface-dark: oklch(21.5% 0.03 264);
 
-  --surface-subtle-light: oklch(94.8% 0.007 85);
-  --surface-subtle-dark: oklch(24.5% 0.01 210);
+  --surface-subtle-light: oklch(94.4% 0.008 250);
+  --surface-subtle-dark: oklch(26% 0.032 264);
 
-  --border-light: oklch(86.5% 0.01 85);
-  --border-dark: oklch(31.5% 0.012 210);
+  --border-light: oklch(86% 0.012 250);
+  --border-dark: oklch(34% 0.03 264);
 
-  --text-light: oklch(20.5% 0.012 215);
-  --text-dark: oklch(94% 0.006 85);
+  --text-light: oklch(19% 0.024 264);
+  --text-dark: oklch(95% 0.008 245);
 
-  --text-muted-light: oklch(44% 0.012 215);
-  --text-muted-dark: oklch(72% 0.01 200);
+  --text-muted-light: oklch(43% 0.02 260);
+  --text-muted-dark: oklch(75% 0.018 245);
 
-  /* Mineral spruce/teal accent — kept <= 10% surface area */
-  --accent-light: oklch(43% 0.088 188);
-  --accent-dark: oklch(75% 0.095 184);
+  /* Vibe cyan-teal accent calibrated for WCAG AA (>= 4.5:1) and <= 10% surface area */
+  --accent-light: oklch(42% 0.095 190);
+  --accent-dark: oklch(82% 0.125 180);
 
-  --accent-contrast-light: oklch(99% 0.004 188);
-  --accent-contrast-dark: oklch(16% 0.016 190);
+  --accent-contrast-light: oklch(99% 0.004 190);
+  --accent-contrast-dark: oklch(15% 0.028 264);
 
   --status-ok-bg-light: oklch(94.5% 0.032 162);
-  --status-ok-bg-dark: oklch(25% 0.036 168);
-  --status-ok-fg-light: oklch(33% 0.082 165);
-  --status-ok-fg-dark: oklch(81% 0.095 164);
+  --status-ok-bg-dark: oklch(25% 0.04 170);
+  --status-ok-fg-light: oklch(32% 0.085 165);
+  --status-ok-fg-dark: oklch(83% 0.105 165);
 
   --status-warn-bg-light: oklch(95.5% 0.045 84);
-  --status-warn-bg-dark: oklch(27% 0.042 78);
-  --status-warn-fg-light: oklch(38% 0.095 68);
-  --status-warn-fg-dark: oklch(84% 0.1 82);
+  --status-warn-bg-dark: oklch(28% 0.044 78);
+  --status-warn-fg-light: oklch(37% 0.098 68);
+  --status-warn-fg-dark: oklch(85% 0.105 82);
 
   --status-error-bg-light: oklch(95% 0.032 25);
-  --status-error-bg-dark: oklch(26% 0.052 24);
-  --status-error-fg-light: oklch(39% 0.135 25);
-  --status-error-fg-dark: oklch(82% 0.115 24);
+  --status-error-bg-dark: oklch(27% 0.056 18);
+  --status-error-fg-light: oklch(38% 0.14 24);
+  --status-error-fg-dark: oklch(83% 0.12 18);
 
-  --scrollbar-track-light: oklch(94.5% 0.006 85);
-  --scrollbar-track-dark: oklch(19% 0.008 210);
-  --scrollbar-thumb-light: oklch(54% 0.012 210);
-  --scrollbar-thumb-dark: oklch(58% 0.012 205);
+  --scrollbar-track-light: oklch(94.5% 0.006 250);
+  --scrollbar-track-dark: oklch(19.5% 0.028 264);
+  --scrollbar-thumb-light: oklch(54% 0.015 255);
+  --scrollbar-thumb-dark: oklch(58% 0.022 255);
 
-  --glass-bg-light: oklch(99% 0.004 85 / 0.82);
-  --glass-bg-dark: oklch(19.5% 0.009 210 / 0.82);
+  --glass-bg-light: oklch(99% 0.004 250 / 0.84);
+  --glass-bg-dark: oklch(19% 0.028 264 / 0.84);
 
   /* Fallback default (light) */
   --color-canvas: var(--canvas-light);
@@ -203,6 +203,29 @@ h3 {
   outline-offset: 3px;
 }
 
+/* Accessible form inputs — >= 16px prevents mobile zoom; validate only after interaction */
+.form-input {
+  width: 100%;
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-height: 3rem;
+  border-radius: 0.625rem;
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  padding: 0.625rem 0.875rem;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.form-input:hover {
+  border-color: var(--color-text-muted);
+}
+
+.form-input:is(:user-invalid, .field-invalid) {
+  border-color: var(--color-status-error-fg);
+  background-color: var(--color-status-error-bg);
+}
+
 /* Accessible skip-link hiding pattern */
 .visually-hidden:where(:not(:focus-within, :active)) {
   position: absolute !important;
@@ -277,4 +300,131 @@ h3 {
     min-block-size: 2.75rem;
     min-inline-size: 2.75rem;
   }
+}
+
+/* Native <dialog> scroll containment & modal styling (modern-web-guidance: dialog) */
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 0.875rem;
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  max-width: min(30rem, calc(100vw - 2rem));
+  width: 100%;
+  box-shadow: 0 20px 50px rgb(0 0 0 / 0.28);
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgb(6 10 20 / 0.56);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+/* Native <input type="range"> slider (modern-web-guidance: slider) */
+.range-slider {
+  --slider-track-size: 0.3125rem;
+  --slider-thumb-size: 0.875rem;
+  --slider-track-radius: 999px;
+  --slider-thumb-radius: 50%;
+  --slider-track-color: var(--color-border);
+  --slider-fill-color: var(--color-accent);
+  --slider-thumb-color: var(--color-accent);
+  --slider-direction: to right;
+  --attr-min: attr(min type(<number>), 0);
+  --attr-max: attr(max type(<number>), 100);
+  --control-value: attr(value type(<number>), 0);
+  --slider-progress: calc(
+    progress(var(--control-value), var(--attr-min), var(--attr-max)) * 100%
+  );
+
+  appearance: none;
+  -webkit-appearance: none;
+  inline-size: 100%;
+  block-size: 2rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.range-slider:dir(rtl) {
+  --slider-direction: to left;
+}
+
+@supports not (opacity: progress(1, 0, 100)) {
+  .range-slider {
+    --slider-progress: calc(
+      (var(--control-value) - var(--attr-min)) /
+      max(0.0001, (var(--attr-max) - var(--attr-min))) * 100%
+    );
+  }
+}
+
+.range-slider:focus-visible {
+  outline: 2px solid var(--slider-fill-color);
+  outline-offset: 2px;
+  border-radius: 0.25rem;
+}
+
+/* WebKit/Blink — kept separate from Firefox pseudo-elements */
+.range-slider::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: var(--slider-track-radius);
+  background: linear-gradient(
+    var(--slider-direction),
+    var(--slider-fill-color) var(--slider-progress),
+    var(--slider-track-color) var(--slider-progress)
+  );
+}
+
+.range-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border: 0;
+  border-radius: var(--slider-thumb-radius);
+  background: var(--slider-thumb-color);
+}
+
+/* Firefox */
+.range-slider::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: var(--slider-track-radius);
+  background: var(--slider-track-color);
+}
+
+.range-slider::-moz-range-progress {
+  block-size: var(--slider-track-size);
+  border-radius: var(--slider-track-radius);
+  background: var(--slider-fill-color);
+}
+
+.range-slider::-moz-range-thumb {
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  border: 0;
+  border-radius: var(--slider-thumb-radius);
+  background: var(--slider-thumb-color);
+}
+
+.safe-pb {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Subtle horizontal scrollbar hiding for compact mobile pill bars */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

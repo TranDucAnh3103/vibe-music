@@ -32,10 +32,13 @@ type Application struct {
 	Config        config.Config
 	Logger        *slog.Logger
 	DB            *sqlite.DB
+	Auth          *identity.Service
 	Health        *health.Handler
 	Server        *http.Server
 	cancelStreams context.CancelFunc
+	cancelCleanup context.CancelFunc
 	streamWG      *sync.WaitGroup
+	bgWG          *sync.WaitGroup
 }
 
 // Run is the single entrypoint invoked by cmd/server/main.go.
@@ -47,7 +50,7 @@ func Run(args []string) int {
 		case "backup":
 			return runBackupCLI(args[1:], log)
 		case "bootstrap-admin":
-			return runBootstrapAdminCLI(log)
+			return runBootstrapAdminCLI(args[1:], log)
 		case "healthcheck":
 			return runHealthcheckCLI(args[1:])
 		}
@@ -122,11 +125,17 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 		return nil, err
 	}
 
-	var gonicCheck health.CheckFunc
+	var (
+		gonicCheck  health.CheckFunc
+		catalogPort ports.MediaCatalogPort
+	)
 	if streamPort == nil && cfg.GonicEnabled() {
 		gonicClient := gonic.NewClient(cfg)
 		streamPort = gonicClient
+		catalogPort = gonicClient
 		gonicCheck = gonicClient.Ping
+	} else if cp, ok := streamPort.(ports.MediaCatalogPort); ok {
+		catalogPort = cp
 	}
 
 	healthHandler := health.New(health.Options{
@@ -139,15 +148,106 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 
 	streamCtx, cancelStreams := context.WithCancel(context.Background())
 	streamWG := &sync.WaitGroup{}
+	cleanupCtx, cancelCleanup := context.WithCancel(context.Background())
+	bgWG := &sync.WaitGroup{}
 
-	apiLimiter := httpx.NewRateLimiter(10, 20, httpx.DefaultRateLimitMaxEntries)
-	seekLimiter := httpx.NewRateLimiter(15, 30, httpx.DefaultRateLimitMaxEntries)
+	// AuthN/AuthZ + user music stores wiring (ADR-0005 / G-003 / G-004 / G-006).
+	authStore := sqlite.NewAuthStore(db)
+	musicStore := sqlite.NewMusicStore(db)
+	hasher := identity.NewHasher()
+	authSvc := identity.NewService(authStore, hasher, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL)
+	authHandlers := httpx.NewAuthHandlers(authSvc, cfg.CookieSecure, cfg.SessionIdleTTL, log)
+	accountHandlers := httpx.NewAccountHandlers(authSvc, log)
+	libraryHandlers := httpx.NewLibraryHandlers(catalogPort, log)
+	musicHandlers := httpx.NewMusicHandlers(musicStore, log)
+
+	// Lightweight periodic expired-session cleanup goroutine (G-006: no worker package).
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-cleanupCtx.Done():
+				return
+			case <-ticker.C:
+				if removed, cErr := authSvc.CleanupExpiredSessions(cleanupCtx); cErr != nil && !errors.Is(cErr, context.Canceled) {
+					log.Warn("session cleanup failed", slog.String("error", cErr.Error()))
+				} else if removed > 0 {
+					log.Info("expired sessions cleaned up", slog.Int64("removed", removed))
+				}
+			}
+		}
+	}()
+
+	loginLimiter := httpx.NewRateLimiter(0.2, 5, httpx.DefaultRateLimitMaxEntries)
+	apiLimiter := httpx.NewRateLimiter(10, 30, httpx.DefaultRateLimitMaxEntries)
+	seekLimiter := httpx.NewRateLimiter(15, 60, httpx.DefaultRateLimitMaxEntries)
+	requireAuth := httpx.RequireSession(authStore, cfg.CookieSecure, cfg.SessionIdleTTL, log)
+	requireAdmin := httpx.RequireAdmin()
+	csrfCheck := httpx.PostAuthCSRF()
+
+	authRead := func(fn http.HandlerFunc) http.Handler {
+		return httpx.Chain(fn, apiLimiter.Middleware(), requireAuth)
+	}
+	authMut := func(fn http.HandlerFunc) http.Handler {
+		return httpx.Chain(fn, apiLimiter.Middleware(), requireAuth, csrfCheck)
+	}
+	adminRead := func(fn http.HandlerFunc) http.Handler {
+		return httpx.Chain(fn, apiLimiter.Middleware(), requireAuth, requireAdmin)
+	}
+	adminMut := func(fn http.HandlerFunc) http.Handler {
+		return httpx.Chain(fn, apiLimiter.Middleware(), requireAuth, requireAdmin, csrfCheck)
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthHandler.Healthz)
 	mux.HandleFunc("GET /readyz", healthHandler.Readyz)
 
-	// Streaming proxy route uses its own higher-burst seek rate limiter (ADR-0010).
+	// Authentication & account self-service endpoints.
+	mux.Handle("POST /api/v1/auth/login", loginLimiter.Middleware()(http.HandlerFunc(authHandlers.HandleLogin)))
+	mux.Handle("GET /api/v1/auth/me", authRead(authHandlers.HandleMe))
+	mux.Handle("POST /api/v1/auth/logout", authMut(authHandlers.HandleLogout))
+	mux.Handle("POST /api/v1/auth/password", httpx.Chain(http.HandlerFunc(accountHandlers.HandleChangePassword), loginLimiter.Middleware(), requireAuth, csrfCheck))
+	mux.Handle("GET /api/v1/auth/sessions", authRead(accountHandlers.HandleListSessions))
+	mux.Handle("DELETE /api/v1/auth/sessions/{id}", authMut(accountHandlers.HandleRevokeSession))
+
+	// Media catalog & cover art facade endpoints (never expose Gonic URLs or credentials).
+	mux.Handle("GET /api/v1/library/albums", authRead(libraryHandlers.HandleListAlbums))
+	mux.Handle("GET /api/v1/library/albums/{id}", authRead(libraryHandlers.HandleGetAlbum))
+	mux.Handle("GET /api/v1/library/artists", authRead(libraryHandlers.HandleListArtists))
+	mux.Handle("GET /api/v1/library/artists/{id}", authRead(libraryHandlers.HandleGetArtist))
+	mux.Handle("GET /api/v1/library/tracks/{id}", authRead(libraryHandlers.HandleGetTrack))
+	mux.Handle("GET /api/v1/library/search", authRead(libraryHandlers.HandleSearch))
+	mux.Handle("GET /api/v1/library/cover/{coverID}", httpx.Chain(http.HandlerFunc(libraryHandlers.HandleCoverArt), seekLimiter.Middleware(), requireAuth))
+
+	// App-owned user data endpoints (strictly scoped to caller user_id).
+	mux.Handle("GET /api/v1/favorites", authRead(musicHandlers.HandleListFavorites))
+	mux.Handle("PUT /api/v1/favorites/{trackID}", authMut(musicHandlers.HandleAddFavorite))
+	mux.Handle("DELETE /api/v1/favorites/{trackID}", authMut(musicHandlers.HandleRemoveFavorite))
+
+	mux.Handle("GET /api/v1/playlists", authRead(musicHandlers.HandleListPlaylists))
+	mux.Handle("POST /api/v1/playlists", authMut(musicHandlers.HandleCreatePlaylist))
+	mux.Handle("GET /api/v1/playlists/{id}", authRead(musicHandlers.HandleGetPlaylist))
+	mux.Handle("PATCH /api/v1/playlists/{id}", authMut(musicHandlers.HandleUpdatePlaylist))
+	mux.Handle("DELETE /api/v1/playlists/{id}", authMut(musicHandlers.HandleDeletePlaylist))
+	mux.Handle("POST /api/v1/playlists/{id}/tracks", authMut(musicHandlers.HandleAddPlaylistTrack))
+	mux.Handle("DELETE /api/v1/playlists/{id}/tracks/{entryID}", authMut(musicHandlers.HandleRemovePlaylistTrack))
+	mux.Handle("PUT /api/v1/playlists/{id}/tracks/order", authMut(musicHandlers.HandleReorderPlaylistTracks))
+
+	mux.Handle("GET /api/v1/history", authRead(musicHandlers.HandleListHistory))
+	mux.Handle("POST /api/v1/history", authMut(musicHandlers.HandleRecordHistory))
+
+	// Admin-only family management & Gonic library scan endpoints.
+	mux.Handle("GET /api/v1/admin/users", adminRead(accountHandlers.HandleListUsers))
+	mux.Handle("POST /api/v1/admin/users", adminMut(accountHandlers.HandleCreateUser))
+	mux.Handle("PATCH /api/v1/admin/users/{id}", adminMut(accountHandlers.HandleUpdateUser))
+	mux.Handle("POST /api/v1/admin/users/{id}/password", adminMut(accountHandlers.HandleResetUserPassword))
+	mux.Handle("POST /api/v1/admin/library/scan", adminMut(libraryHandlers.HandleStartScan))
+	mux.Handle("GET /api/v1/admin/library/scan/status", adminRead(libraryHandlers.HandleScanStatus))
+
+	// Streaming proxy route is now protected behind Step 9 AuthN (Phase 3) and seek rate limiter.
 	streamProxy := gonic.NewStreamProxy(gonic.StreamProxyConfig{
 		Port:            streamPort,
 		Logger:          log,
@@ -164,7 +264,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 			return httpx.ClientIPFromContext(r.Context())
 		},
 	})
-	streamChain := httpx.Chain(streamProxy, seekLimiter.Middleware())
+	streamChain := httpx.Chain(streamProxy, seekLimiter.Middleware(), requireAuth)
 	mux.Handle("GET /api/v1/stream/{trackID}", streamChain)
 	mux.Handle("HEAD /api/v1/stream/{trackID}", streamChain)
 
@@ -205,19 +305,22 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 		Config:        cfg,
 		Logger:        log,
 		DB:            db,
+		Auth:          authSvc,
 		Health:        healthHandler,
 		Server:        srv,
 		cancelStreams: cancelStreams,
+		cancelCleanup: cancelCleanup,
 		streamWG:      streamWG,
+		bgWG:          bgWG,
 	}, nil
 }
 
 // Shutdown executes the deterministic ADR-0003 / ARCH-013 lifecycle:
 //  1. Mark /readyz = 503 Not Ready immediately.
 //  2. Wait preDrainDelay (1s in prod) so proxies stop sending new traffic.
-//  3. Cancel dedicated streamShutdownCtx (active streams exit promptly) and call
-//     http.Server.Shutdown (short JSON requests drain cleanly under BaseContext).
-//  4. Wait for active stream goroutines.
+//  3. Cancel dedicated streamShutdownCtx (active streams exit promptly), cancel cleanup ticker,
+//     and call http.Server.Shutdown (short JSON requests drain cleanly under BaseContext).
+//  4. Wait for active stream & background goroutines.
 //  5. Close SQLite Reader -> wal_checkpoint(TRUNCATE) (2s) -> close Writer.
 func (a *Application) Shutdown(parent context.Context, preDrainDelay time.Duration) error {
 	a.Health.MarkNotReady()
@@ -231,11 +334,13 @@ func (a *Application) Shutdown(parent context.Context, preDrainDelay time.Durati
 	}
 
 	a.cancelStreams()
+	a.cancelCleanup()
 
 	shutdownCtx, cancel := context.WithTimeout(parent, a.Config.ShutdownTimeout)
 	defer cancel()
 	srvErr := a.Server.Shutdown(shutdownCtx)
 	a.streamWG.Wait()
+	a.bgWG.Wait()
 	dbErr := a.DB.Close(parent, a.Logger)
 	return errors.Join(srvErr, dbErr)
 }
@@ -311,11 +416,78 @@ func runHealthcheckCLI(args []string) int {
 	return 1
 }
 
-func runBootstrapAdminCLI(log *slog.Logger) int {
-	// G-004: Initial admin creation is CLI-only (never store passwords in .env).
-	// Persistent users/sessions tables ship in Phase 3 (00002_auth_users_sessions.sql).
-	log.Info("bootstrap-admin requires Phase 3 auth schema (00002_auth_users_sessions.sql); no changes made")
-	_ = bufio.NewReader(os.Stdin)
-	fmt.Fprintln(os.Stderr, "bootstrap-admin is reserved for Phase 3 once users/sessions migration is enabled.")
-	return 2
+func runBootstrapAdminCLI(args []string, log *slog.Logger) int {
+	if log == nil {
+		log = logger.New(io.Discard, slog.LevelInfo)
+	}
+	// G-004: Initial admin creation is CLI-only (never store plain admin passwords in .env).
+	fs := flag.NewFlagSet("bootstrap-admin", flag.ContinueOnError)
+	username := fs.String("username", "", "initial admin username (3-32 chars [a-zA-Z0-9._-])")
+	passwordFile := fs.String("password-file", "", "path to file containing initial admin password")
+	if err := fs.Parse(args); err != nil {
+		log.Error("invalid bootstrap-admin flags", slog.String("error", err.Error()))
+		return 2
+	}
+
+	user := strings.TrimSpace(*username)
+	if user == "" {
+		fmt.Fprintln(os.Stderr, "usage: server bootstrap-admin --username <name> [--password-file <path>]")
+		return 2
+	}
+
+	pwFile := strings.TrimSpace(*passwordFile)
+	if pwFile == "" {
+		pwFile = strings.TrimSpace(os.Getenv("MYPOP_BOOTSTRAP_PASSWORD_FILE"))
+	}
+
+	var password string
+	if pwFile != "" {
+		raw, err := os.ReadFile(pwFile)
+		if err != nil {
+			log.Error("failed to read password file", slog.String("error", err.Error()))
+			return 1
+		}
+		password = strings.TrimRight(string(raw), "\r\n")
+	} else {
+		fmt.Fprint(os.Stderr, "Enter initial admin password (12-128 chars): ")
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			log.Error("failed to read password from stdin", slog.String("error", err.Error()))
+			return 1
+		}
+		password = strings.TrimRight(line, "\r\n")
+	}
+
+	sqlitePath := strings.TrimSpace(os.Getenv("SQLITE_PATH"))
+	if sqlitePath == "" {
+		sqlitePath = "./data/app.db"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	db, err := sqlite.Open(ctx, sqlitePath, 2)
+	if err != nil {
+		log.Error("failed to open database", slog.String("error", err.Error()))
+		return 1
+	}
+	defer func() { _ = db.Close(context.Background(), log) }()
+
+	if err := migrations.Up(ctx, db.Writer); err != nil {
+		log.Error("failed to apply migrations", slog.String("error", err.Error()))
+		return 1
+	}
+
+	svc := identity.NewService(sqlite.NewAuthStore(db), identity.NewHasher(), 7*24*time.Hour, 30*24*time.Hour)
+	created, err := svc.BootstrapAdmin(ctx, user, password)
+	if err != nil {
+		log.Error("bootstrap-admin failed", slog.String("error", err.Error()))
+		return 1
+	}
+	log.Info("admin account bootstrapped",
+		slog.String("user_id", created.ID),
+		slog.String("username", created.Username),
+		slog.String("role", string(created.Role)),
+	)
+	return 0
 }

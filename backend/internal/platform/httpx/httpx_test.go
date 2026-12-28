@@ -222,3 +222,255 @@ func TestSPAHandlerStrictDenylistAndCacheHeaders(t *testing.T) {
 		t.Fatalf("expected SPA fallback, got %d %q %q", recRoute.Code, recRoute.Header().Get("Cache-Control"), recRoute.Body.String())
 	}
 }
+
+type memHandlerStore struct {
+	users    map[string]identity.User
+	sessions map[string]identity.SessionRecord
+}
+
+func (m *memHandlerStore) CreateUser(_ context.Context, u identity.User) error {
+	m.users[strings.ToLower(u.Username)] = u
+	return nil
+}
+
+func (m *memHandlerStore) FindUserByID(_ context.Context, userID string) (*identity.User, error) {
+	for _, u := range m.users {
+		if u.ID == userID {
+			cp := u
+			return &cp, nil
+		}
+	}
+	return nil, identity.ErrUserNotFound
+}
+
+func (m *memHandlerStore) FindUserByUsername(_ context.Context, username string) (*identity.User, error) {
+	u, ok := m.users[strings.ToLower(username)]
+	if !ok {
+		return nil, identity.ErrUserNotFound
+	}
+	cp := u
+	return &cp, nil
+}
+
+func (m *memHandlerStore) ListUsers(_ context.Context) ([]identity.User, error) {
+	out := make([]identity.User, 0, len(m.users))
+	for _, u := range m.users {
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+func (m *memHandlerStore) UpdateUserPassword(_ context.Context, userID, passwordHash string, updatedAt time.Time) error {
+	for k, u := range m.users {
+		if u.ID == userID {
+			u.PasswordHash = passwordHash
+			u.UpdatedAt = updatedAt
+			m.users[k] = u
+			return nil
+		}
+	}
+	return identity.ErrUserNotFound
+}
+
+func (m *memHandlerStore) SetUserDisabled(_ context.Context, userID string, disabledAt *time.Time, updatedAt time.Time) error {
+	for k, u := range m.users {
+		if u.ID == userID {
+			u.DisabledAt = disabledAt
+			u.UpdatedAt = updatedAt
+			m.users[k] = u
+			return nil
+		}
+	}
+	return identity.ErrUserNotFound
+}
+
+func (m *memHandlerStore) CountAdmins(_ context.Context) (int, error) {
+	return len(m.users), nil
+}
+
+func (m *memHandlerStore) CountActiveAdmins(_ context.Context) (int, error) {
+	count := 0
+	for _, u := range m.users {
+		if u.Role == identity.RoleAdmin && u.DisabledAt == nil {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (m *memHandlerStore) ListUserSessions(_ context.Context, userID string, now time.Time) ([]identity.SessionRecord, error) {
+	out := make([]identity.SessionRecord, 0)
+	for _, s := range m.sessions {
+		if s.UserID == userID && s.RevokedAt == nil && s.ExpiresAt.After(now) && s.IdleExpiresAt.After(now) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+func (m *memHandlerStore) RevokeUserSessionByID(_ context.Context, userID, sessionID string, revokedAt time.Time) error {
+	s, ok := m.sessions[sessionID]
+	if !ok || s.UserID != userID {
+		return identity.ErrSessionNotFound
+	}
+	s.RevokedAt = &revokedAt
+	m.sessions[sessionID] = s
+	return nil
+}
+
+func (m *memHandlerStore) RevokeOtherUserSessions(_ context.Context, userID, keepSessionID string, revokedAt time.Time) error {
+	for id, s := range m.sessions {
+		if s.UserID == userID && id != keepSessionID {
+			s.RevokedAt = &revokedAt
+			m.sessions[id] = s
+		}
+	}
+	return nil
+}
+
+func (m *memHandlerStore) CreateSession(_ context.Context, s identity.SessionRecord) error {
+	m.sessions[s.ID] = s
+	return nil
+}
+
+func (m *memHandlerStore) LookupByTokenHash(_ context.Context, tokenHash string) (*identity.SessionRecord, error) {
+	for _, s := range m.sessions {
+		if s.TokenHash == tokenHash {
+			cp := s
+			return &cp, nil
+		}
+	}
+	return nil, identity.ErrSessionNotFound
+}
+
+func (m *memHandlerStore) TouchLastSeen(_ context.Context, id string, now, idle time.Time) error {
+	s := m.sessions[id]
+	s.LastSeenAt = now
+	s.IdleExpiresAt = idle
+	m.sessions[id] = s
+	return nil
+}
+
+func (m *memHandlerStore) RevokeSession(_ context.Context, id string, at time.Time) error {
+	s := m.sessions[id]
+	s.RevokedAt = &at
+	m.sessions[id] = s
+	return nil
+}
+
+func (m *memHandlerStore) RevokeUserSessions(_ context.Context, _ string, _ time.Time) error {
+	return nil
+}
+
+func (m *memHandlerStore) DeleteExpiredSessions(_ context.Context, _ time.Time) (int64, error) {
+	return 0, nil
+}
+
+func TestAuthHandlersAndSameOriginPreAuthCSRF(t *testing.T) {
+	store := &memHandlerStore{
+		users:    make(map[string]identity.User),
+		sessions: make(map[string]identity.SessionRecord),
+	}
+	hasher := identity.NewHasherWithOptions(8192, 1, 1, 2, 2*time.Second)
+	svc := identity.NewService(store, hasher, time.Hour, 24*time.Hour)
+	if _, err := svc.BootstrapAdmin(context.Background(), "admin", "strong-password-123"); err != nil {
+		t.Fatalf("BootstrapAdmin: %v", err)
+	}
+
+	ah := NewAuthHandlers(svc, true, time.Hour, nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/auth/login", ah.HandleLogin)
+	mux.Handle("GET /api/v1/auth/me", RequireSession(store, true, time.Hour, nil)(http.HandlerFunc(ah.HandleMe)))
+	mux.Handle("POST /api/v1/auth/logout", Chain(
+		http.HandlerFunc(ah.HandleLogout),
+		RequireSession(store, true, time.Hour, nil),
+		PostAuthCSRF(),
+	))
+
+	// Empty allowedOrigins MUST still permit exact same-origin Origin == Host.
+	handler := PreAuthCSRF(nil)(mux)
+
+	// Bad credentials -> 401
+	badReq := httptest.NewRequest(http.MethodPost, "https://vibe.local/api/v1/auth/login", strings.NewReader(`{"username":"admin","password":"wrong-password-123"}`))
+	badReq.Header.Set("Origin", "https://vibe.local")
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	handler.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on bad password, got %d", badRec.Code)
+	}
+
+	// Valid credentials -> 200 + __Host- cookie + csrf_token
+	okReq := httptest.NewRequest(http.MethodPost, "https://vibe.local/api/v1/auth/login", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
+	okReq.Header.Set("Origin", "https://vibe.local")
+	okReq.Header.Set("Content-Type", "application/json")
+	okRec := httptest.NewRecorder()
+	handler.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on login, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+	cookies := okRec.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "__Host-mypop_session" || !cookies[0].HttpOnly || !cookies[0].Secure {
+		t.Fatalf("unexpected session cookie: %+v", cookies)
+	}
+	csrf := extractJSONString(t, okRec.Body.String(), "csrf_token")
+	if csrf == "" {
+		t.Fatalf("missing csrf_token in login response: %s", okRec.Body.String())
+	}
+
+	// /me restores same derived CSRF token
+	meReq := httptest.NewRequest(http.MethodGet, "https://vibe.local/api/v1/auth/me", nil)
+	meReq.AddCookie(cookies[0])
+	meRec := httptest.NewRecorder()
+	handler.ServeHTTP(meRec, meReq)
+	if meRec.Code != http.StatusOK || extractJSONString(t, meRec.Body.String(), "csrf_token") != csrf {
+		t.Fatalf("unexpected /me response: %d %s", meRec.Code, meRec.Body.String())
+	}
+
+	// Logout without CSRF -> 403
+	outNoCSRF := httptest.NewRequest(http.MethodPost, "https://vibe.local/api/v1/auth/logout", strings.NewReader(`{}`))
+	outNoCSRF.Header.Set("Origin", "https://vibe.local")
+	outNoCSRF.Header.Set("Content-Type", "application/json")
+	outNoCSRF.AddCookie(cookies[0])
+	outNoCSRFRec := httptest.NewRecorder()
+	handler.ServeHTTP(outNoCSRFRec, outNoCSRF)
+	if outNoCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 logout without CSRF, got %d", outNoCSRFRec.Code)
+	}
+
+	// Logout with CSRF -> 200
+	outReq := httptest.NewRequest(http.MethodPost, "https://vibe.local/api/v1/auth/logout", strings.NewReader(`{}`))
+	outReq.Header.Set("Origin", "https://vibe.local")
+	outReq.Header.Set("Content-Type", "application/json")
+	outReq.Header.Set(HeaderCSRFToken, csrf)
+	outReq.AddCookie(cookies[0])
+	outRec := httptest.NewRecorder()
+	handler.ServeHTTP(outRec, outReq)
+	if outRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 logout with CSRF, got %d", outRec.Code)
+	}
+
+	// Subsequent /me -> 401
+	meAfter := httptest.NewRequest(http.MethodGet, "https://vibe.local/api/v1/auth/me", nil)
+	meAfter.AddCookie(cookies[0])
+	meAfterRec := httptest.NewRecorder()
+	handler.ServeHTTP(meAfterRec, meAfter)
+	if meAfterRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after logout, got %d", meAfterRec.Code)
+	}
+}
+
+func extractJSONString(t *testing.T, body, key string) string {
+	t.Helper()
+	needle := `"` + key + `":"`
+	idx := strings.Index(body, needle)
+	if idx == -1 {
+		return ""
+	}
+	rest := body[idx+len(needle):]
+	end := strings.Index(rest, `"`)
+	if end == -1 {
+		return ""
+	}
+	return rest[:end]
+}

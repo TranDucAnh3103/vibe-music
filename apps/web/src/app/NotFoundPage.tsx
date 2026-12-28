@@ -3,7 +3,7 @@ import { A } from '@solidjs/router';
 
 export function NotFoundPage() {
   onMount(() => {
-    document.title = 'Not Found | MyPop-music';
+    document.title = 'Not Found | Vibe Music';
   });
 
   return (
@@ -12,7 +12,7 @@ export function NotFoundPage() {
         Page not found
       </h1>
       <p class="text-sm text-[var(--color-text-muted)]">
-        The requested route does not exist in the MyPop-music BaseCore shell.
+        The requested route does not exist in Vibe Music.
       </p>
       <A
         href="/"

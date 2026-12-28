@@ -11,11 +11,11 @@ export default defineConfig({
       registerType: 'prompt',
       injectRegister: false,
       manifest: {
-        name: 'MyPop-music',
-        short_name: 'MyPop',
+        name: 'Vibe Music',
+        short_name: 'Vibe',
         description: 'Self-hosted personal music streaming web application',
-        theme_color: '#1b1d20',
-        background_color: '#1b1d20',
+        theme_color: '#0B1020',
+        background_color: '#0B1020',
         display: 'standalone',
         start_url: '/',
         icons: [

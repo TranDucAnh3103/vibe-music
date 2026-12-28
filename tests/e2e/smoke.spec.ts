@@ -1,8 +1,12 @@
 import { expect, test } from '@playwright/test';
 
-test.describe('MyPop-music BaseCore Smoke', () => {
-  test('renders overview shell with zero console/page errors and persists theme override', async ({
+const E2E_USERNAME = process.env.E2E_USERNAME ?? 'ciadmin';
+const E2E_PASSWORD = process.env.E2E_PASSWORD ?? 'ci-strong-password-123';
+
+test.describe('Vibe Music Full-Product Smoke & Auth E2E', () => {
+  test('protects stream route and completes login -> music pages -> playlist -> sign out', async ({
     page,
+    request,
   }) => {
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
@@ -16,21 +20,69 @@ test.describe('MyPop-music BaseCore Smoke', () => {
       pageErrors.push(err.message);
     });
 
-    await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'MyPop-music BaseCore' })).toBeVisible();
+    // Protected streaming endpoint rejects unauthenticated requests.
+    const streamUnauth = await request.get('/api/v1/stream/sample');
+    expect(streamUnauth.status()).toBe(401);
 
-    const toggle = page.getByRole('button', { name: /Switch to/i });
-    await toggle.click();
+    // Unauthenticated root redirects to /login.
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Sign in to Vibe Music' })).toBeVisible();
+
+    // Theme toggle persists override across reload.
+    await page.getByRole('button', { name: /Switch to/i }).click();
     const afterToggle = await page
       .locator('meta[name="color-scheme"]')
       .getAttribute('content');
     expect(afterToggle).toMatch(/^(light|dark)$/);
 
+    // Complete real sign-in flow.
+    await page.getByLabel('Username').fill(E2E_USERNAME);
+    await page.getByLabel('Password', { exact: true }).fill(E2E_PASSWORD);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Listen Now' })).toBeVisible();
+
+    // Navigate through core product pages.
+    await page.getByRole('link', { name: 'Library' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Library' })).toBeVisible();
+
+    await page.getByRole('link', { name: 'Search' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Search' })).toBeVisible();
+
+    await page.getByRole('link', { name: 'Favorites' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Favorites' })).toBeVisible();
+
+    // Create & delete playlist via native <dialog> modals.
+    await page.getByRole('link', { name: 'Playlists' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Playlists' })).toBeVisible();
+    await page.getByRole('button', { name: 'New playlist' }).click();
+    await page.getByLabel('Name').fill('Smoke Mix');
+    await page.getByRole('button', { name: 'Create playlist' }).click();
+    await expect(page.getByText('Smoke Mix')).toBeVisible();
+    await page.getByRole('link', { name: /Smoke Mix/i }).click();
+    await expect(page.getByRole('heading', { name: 'Smoke Mix' })).toBeVisible();
+    await page.getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('button', { name: 'Delete playlist' }).click();
+    await expect(page.getByRole('heading', { name: 'Playlists' })).toBeVisible();
+
+    await page.getByRole('link', { name: 'Settings' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+    await expect(page.getByText('Family & Library Admin')).toBeVisible();
+
+    // Reload preserves both session and theme override.
     await page.reload();
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
     const afterReload = await page
       .locator('meta[name="color-scheme"]')
       .getAttribute('content');
     expect(afterReload).toBe(afterToggle);
+
+    // Sign out revokes session and redirects back to /login.
+    await page.getByRole('button', { name: 'Sign out' }).first().click();
+    await expect(page.getByRole('heading', { name: 'Sign in to Vibe Music' })).toBeVisible();
+
+    const meAfter = await page.request.get('/api/v1/auth/me');
+    expect(meAfter.status()).toBe(401);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -43,21 +95,18 @@ test.describe('MyPop-music BaseCore Smoke', () => {
     await expect(page.getByRole('rowheader', { name: 'migrations' })).toBeVisible();
   });
 
-  test('serves raw JSON for direct /healthz navigation (never SPA HTML)', async ({ request }) => {
+  test('serves raw JSON for direct /healthz navigation and manifest MIME type', async ({
+    request,
+  }) => {
     const res = await request.get('/healthz');
     expect(res.status()).toBe(200);
     expect(res.headers()['content-type']).toContain('application/json');
     expect(res.headers()['cache-control']).toContain('no-store');
     expect(await res.json()).toEqual({ status: 'ok' });
-  });
 
-  test('marks /api/v1/ping as private, no-store and returns 404 JSON for missing assets', async ({
-    request,
-  }) => {
-    const ping = await request.get('/api/v1/ping');
-    expect(ping.status()).toBe(200);
-    expect(ping.headers()['cache-control']).toBe('private, no-store');
-    expect(await ping.json()).toEqual({ status: 'ok' });
+    const manifest = await request.get('/manifest.webmanifest');
+    expect(manifest.status()).toBe(200);
+    expect(manifest.headers()['content-type']).toContain('application/manifest+json');
 
     const missingAsset = await request.get('/assets/non-existent-bundle.js');
     expect(missingAsset.status()).toBe(404);

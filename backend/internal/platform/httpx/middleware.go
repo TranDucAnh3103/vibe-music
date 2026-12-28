@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,12 @@ func RequestIDFromContext(ctx context.Context) string {
 func ClientIPFromContext(ctx context.Context) string {
 	ip, _ := ctx.Value(ctxKeyClientIP{}).(string)
 	return ip
+}
+
+// SessionFromContext returns the authenticated SessionRecord placed by RequireSession.
+func SessionFromContext(ctx context.Context) (*identity.SessionRecord, bool) {
+	rec, ok := ctx.Value(ctxKeySession{}).(*identity.SessionRecord)
+	return rec, ok && rec != nil
 }
 
 // SessionCookieName returns __Host-mypop_session when Secure is enabled (ADR-0005).
@@ -336,8 +343,14 @@ func PreAuthCSRF(allowedOrigins []string) func(http.Handler) http.Handler {
 				origin := strings.TrimRight(strings.ToLower(strings.TrimSpace(r.Header.Get("Origin"))), "/")
 				if origin != "" {
 					if _, ok := allowed[origin]; !ok {
-						WriteError(w, r, http.StatusForbidden, "CSRF_ORIGIN_REJECTED", "origin not allowed")
-						return
+						sameOrigin := false
+						if u, err := url.Parse(origin); err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host) {
+							sameOrigin = true
+						}
+						if !sameOrigin {
+							WriteError(w, r, http.StatusForbidden, "CSRF_ORIGIN_REJECTED", "origin not allowed")
+							return
+						}
 					}
 				}
 				if r.ContentLength != 0 {
@@ -418,6 +431,24 @@ func PostAuthCSRF() func(http.Handler) http.Handler {
 					WriteError(w, r, http.StatusForbidden, "CSRF_TOKEN_INVALID", "invalid csrf token")
 					return
 				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireAdmin enforces RoleAdmin after RequireSession has verified identity.
+func RequireAdmin() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			principal, ok := identity.PrincipalFromContext(r.Context())
+			if !ok {
+				WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+				return
+			}
+			if principal.Role != identity.RoleAdmin {
+				WriteError(w, r, http.StatusForbidden, "FORBIDDEN", "administrator privileges required")
+				return
 			}
 			next.ServeHTTP(w, r)
 		})

@@ -137,3 +137,29 @@ export async function apiFetch<T>(
     requestId: resolvedRequestId,
   };
 }
+
+export async function apiJson<T>(
+  path: string,
+  options: {
+    method?: string | undefined;
+    body?: unknown;
+    csrfToken?: string | null | undefined;
+    signal?: AbortSignal | undefined;
+  } = {},
+): Promise<T> {
+  const method = options.method ?? 'GET';
+  const headers: Record<string, string> = {};
+  if (options.csrfToken) {
+    headers['X-CSRF-Token'] = options.csrfToken;
+  }
+  const init: RequestInit = { method, headers };
+  if (options.signal) {
+    init.signal = options.signal;
+  }
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(options.body);
+  }
+  const res = await apiFetch<T>(path, init);
+  return res.data;
+}

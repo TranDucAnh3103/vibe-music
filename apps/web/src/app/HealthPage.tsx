@@ -103,7 +103,7 @@ export function HealthPage() {
   };
 
   onMount(() => {
-    document.title = 'System Health | MyPop-music';
+    document.title = 'System Health | Vibe Music';
     void runChecks();
   });
 

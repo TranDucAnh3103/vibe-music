@@ -2,12 +2,15 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,11 +67,22 @@ func TestGracefulShutdownCancelsActiveStreamQuickly(t *testing.T) {
 	}
 	go func() { _ = application.Server.Serve(ln) }()
 
-	// Start an active long-running audio stream.
+	// Bootstrap admin & mint authenticated session for protected stream route (Phase 3).
+	if _, err := application.Auth.BootstrapAdmin(context.Background(), "admin", "strong-admin-pass-123"); err != nil {
+		t.Fatalf("BootstrapAdmin: %v", err)
+	}
+	loginRes, err := application.Auth.Login(context.Background(), "admin", "strong-admin-pass-123")
+	if err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+
+	// Start an active long-running authenticated audio stream.
 	streamDone := make(chan struct{})
 	go func() {
 		defer close(streamDone)
-		resp, err := http.Get("http://" + ln.Addr().String() + "/api/v1/stream/t1")
+		req, _ := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+"/api/v1/stream/t1", nil)
+		req.AddCookie(&http.Cookie{Name: "mypop_session", Value: loginRes.SessionToken})
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return
 		}
@@ -152,4 +166,311 @@ func TestRunHealthcheckCLI(t *testing.T) {
 	if code := runHealthcheckCLI(nil); code != 0 {
 		t.Fatalf("expected exit 0 for HTTP_ADDR=:%s, got %d", port, code)
 	}
+}
+
+func TestBootstrapAdminAndAuthProtectedStream(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "app.db")
+	pwFile := filepath.Join(dir, "pw.txt")
+	if err := os.WriteFile(pwFile, []byte("my-very-strong-admin-pass\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("SQLITE_PATH", dbPath)
+	if code := runBootstrapAdminCLI([]string{"--username", "owner", "--password-file", pwFile}, nil); code != 0 {
+		t.Fatalf("bootstrap-admin failed with exit %d", code)
+	}
+
+	// Second run must refuse duplicate admin.
+	if code := runBootstrapAdminCLI([]string{"--username", "owner2", "--password-file", pwFile}, nil); code != 1 {
+		t.Fatalf("expected exit 1 on duplicate admin bootstrap, got %d", code)
+	}
+
+	cfg := config.Config{
+		AppEnv:             "test",
+		HTTPAddr:           "127.0.0.1:0",
+		ShutdownTimeout:    5 * time.Second,
+		SQLitePath:         dbPath,
+		SQLiteMaxReadConns: 2,
+		CookieSecure:       false,
+		SessionIdleTTL:     time.Hour,
+		SessionAbsoluteTTL: 24 * time.Hour,
+		StreamMaxGlobal:    4,
+		StreamMaxPerUser:   2,
+	}
+	application, err := New(context.Background(), cfg, nil, nil)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = application.Shutdown(context.Background(), 0) }()
+
+	ts := httptest.NewServer(application.Server.Handler)
+	defer ts.Close()
+
+	// Unauthenticated stream request MUST return 401.
+	respUnauth, err := http.Get(ts.URL + "/api/v1/stream/t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respUnauth.Body.Close()
+	if respUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated stream, got %d", respUnauth.StatusCode)
+	}
+
+	// Login with bootstrapped admin credentials.
+	reqLogin, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/login", strings.NewReader(`{"username":"owner","password":"my-very-strong-admin-pass"}`))
+	reqLogin.Header.Set("Origin", ts.URL)
+	reqLogin.Header.Set("Content-Type", "application/json")
+	respLogin, err := http.DefaultClient.Do(reqLogin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respLogin.Body.Close()
+	if respLogin.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 login, got %d", respLogin.StatusCode)
+	}
+	var payload struct {
+		User      struct{ Username, Role string } `json:"user"`
+		CSRFToken string                          `json:"csrf_token"`
+	}
+	if err := json.NewDecoder(respLogin.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.User.Username != "owner" || payload.User.Role != "admin" || payload.CSRFToken == "" {
+		t.Fatalf("unexpected login payload: %+v", payload)
+	}
+	cookie := respLogin.Cookies()[0]
+
+	// Authenticated /api/v1/auth/me returns 200.
+	reqMe, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/auth/me", nil)
+	reqMe.AddCookie(cookie)
+	respMe, err := http.DefaultClient.Do(reqMe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respMe.Body.Close()
+	if respMe.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 /me, got %d", respMe.StatusCode)
+	}
+
+	// Logout without X-CSRF-Token returns 403.
+	reqBadOut, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/logout", strings.NewReader(`{}`))
+	reqBadOut.Header.Set("Origin", ts.URL)
+	reqBadOut.Header.Set("Content-Type", "application/json")
+	reqBadOut.AddCookie(cookie)
+	respBadOut, err := http.DefaultClient.Do(reqBadOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respBadOut.Body.Close()
+	if respBadOut.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 logout without CSRF, got %d", respBadOut.StatusCode)
+	}
+
+	// Logout with X-CSRF-Token returns 200 and revokes session.
+	reqOut, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/logout", strings.NewReader(`{}`))
+	reqOut.Header.Set("Origin", ts.URL)
+	reqOut.Header.Set("Content-Type", "application/json")
+	reqOut.Header.Set("X-CSRF-Token", payload.CSRFToken)
+	reqOut.AddCookie(cookie)
+	respOut, err := http.DefaultClient.Do(reqOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respOut.Body.Close()
+	if respOut.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 logout with CSRF, got %d", respOut.StatusCode)
+	}
+
+	reqMe2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/auth/me", nil)
+	reqMe2.AddCookie(cookie)
+	respMe2, err := http.DefaultClient.Do(reqMe2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respMe2.Body.Close()
+	if respMe2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after logout, got %d", respMe2.StatusCode)
+	}
+}
+
+type fakeCatalogAndStreamPort struct{}
+
+func (f *fakeCatalogAndStreamPort) OpenStream(_ context.Context, _ ports.StreamRequest) (*ports.StreamResponse, error) {
+	return &ports.StreamResponse{StatusCode: http.StatusOK, Headers: make(http.Header), Body: io.NopCloser(strings.NewReader("MP3"))}, nil
+}
+func (f *fakeCatalogAndStreamPort) Ping(_ context.Context) error { return nil }
+func (f *fakeCatalogAndStreamPort) GetArtists(_ context.Context) ([]ports.Artist, error) {
+	return []ports.Artist{{ID: "ar-1", Name: "Vibe Artist", AlbumCount: 1}}, nil
+}
+func (f *fakeCatalogAndStreamPort) GetArtist(_ context.Context, id string) (*ports.ArtistDetail, error) {
+	if id != "ar-1" {
+		return nil, ports.ErrNotFound
+	}
+	return &ports.ArtistDetail{Artist: ports.Artist{ID: "ar-1", Name: "Vibe Artist"}, Albums: []ports.Album{{ID: "al-1", Name: "Night"}}}, nil
+}
+func (f *fakeCatalogAndStreamPort) GetAlbumList(_ context.Context, _ ports.AlbumListQuery) ([]ports.Album, error) {
+	return []ports.Album{{ID: "al-1", Name: "Night", Artist: "Vibe Artist"}}, nil
+}
+func (f *fakeCatalogAndStreamPort) GetAlbum(_ context.Context, id string) (*ports.AlbumDetail, error) {
+	if id != "al-1" {
+		return nil, ports.ErrNotFound
+	}
+	return &ports.AlbumDetail{Album: ports.Album{ID: "al-1", Name: "Night"}, Tracks: []ports.Track{{ID: "tr-1", Title: "Pulse", DurationSec: 120}}}, nil
+}
+func (f *fakeCatalogAndStreamPort) GetTrack(_ context.Context, id string) (*ports.Track, error) {
+	if id != "tr-1" {
+		return nil, ports.ErrNotFound
+	}
+	return &ports.Track{ID: "tr-1", Title: "Pulse", DurationSec: 120}, nil
+}
+func (f *fakeCatalogAndStreamPort) Search(_ context.Context, _ string, _ int) (*ports.SearchResult, error) {
+	return &ports.SearchResult{Tracks: []ports.Track{{ID: "tr-1", Title: "Pulse"}}}, nil
+}
+func (f *fakeCatalogAndStreamPort) GetCoverArt(_ context.Context, id string, _ int) (*ports.CoverArtResponse, error) {
+	if id != "al-1" {
+		return nil, ports.ErrNotFound
+	}
+	return &ports.CoverArtResponse{ContentType: "image/png", Body: io.NopCloser(strings.NewReader("PNG"))}, nil
+}
+func (f *fakeCatalogAndStreamPort) StartScan(_ context.Context) (*ports.ScanStatus, error) {
+	return &ports.ScanStatus{Scanning: true, Count: 1}, nil
+}
+func (f *fakeCatalogAndStreamPort) GetScanStatus(_ context.Context) (*ports.ScanStatus, error) {
+	return &ports.ScanStatus{Scanning: false, Count: 1}, nil
+}
+
+func TestFullProductRoutesRBACIDORAndCatalog(t *testing.T) {
+	cfg := config.Config{
+		AppEnv:             "test",
+		HTTPAddr:           "127.0.0.1:0",
+		ShutdownTimeout:    5 * time.Second,
+		SQLitePath:         filepath.Join(t.TempDir(), "full.db"),
+		SQLiteMaxReadConns: 2,
+		CookieSecure:       false,
+		SessionIdleTTL:     time.Hour,
+		SessionAbsoluteTTL: 24 * time.Hour,
+		StreamMaxGlobal:    4,
+		StreamMaxPerUser:   2,
+	}
+	application, err := New(context.Background(), cfg, nil, &fakeCatalogAndStreamPort{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = application.Shutdown(context.Background(), 0) }()
+
+	ts := httptest.NewServer(application.Server.Handler)
+	defer ts.Close()
+
+	// Create admin and login via service directly (fast & clean).
+	if _, err := application.Auth.BootstrapAdmin(context.Background(), "admin", "strong-admin-pass-123"); err != nil {
+		t.Fatalf("BootstrapAdmin: %v", err)
+	}
+	adminSess, err := application.Auth.Login(context.Background(), "admin", "strong-admin-pass-123")
+	if err != nil {
+		t.Fatalf("admin Login: %v", err)
+	}
+	adminCookie := &http.Cookie{Name: "mypop_session", Value: adminSess.SessionToken}
+
+	doJSON := func(method, path string, body string, cookie *http.Cookie, csrf string) *http.Response {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, rdr)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", ts.URL)
+		}
+		if csrf != "" {
+			req.Header.Set("X-CSRF-Token", csrf)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		return resp
+	}
+
+	// Catalog + Cover Art work when authenticated.
+	resp := doJSON(http.MethodGet, "/api/v1/library/albums", "", adminCookie, "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("albums status=%d", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	coverResp := doJSON(http.MethodGet, "/api/v1/library/cover/al-1?size=300", "", adminCookie, "")
+	if coverResp.StatusCode != http.StatusOK || coverResp.Header.Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("unexpected cover art response: %d cc=%q", coverResp.StatusCode, coverResp.Header.Get("Cache-Control"))
+	}
+	_ = coverResp.Body.Close()
+
+	// Admin creates a playlist and a member user.
+	plResp := doJSON(http.MethodPost, "/api/v1/playlists", `{"name":"Roadtrip","description":"Fun"}`, adminCookie, adminSess.CSRFToken)
+	if plResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create playlist status=%d", plResp.StatusCode)
+	}
+	var plOut struct {
+		Playlist struct {
+			ID string `json:"id"`
+		} `json:"playlist"`
+	}
+	_ = json.NewDecoder(plResp.Body).Decode(&plOut)
+	_ = plResp.Body.Close()
+
+	userResp := doJSON(http.MethodPost, "/api/v1/admin/users", `{"username":"member1","password":"member-password-123","role":"member"}`, adminCookie, adminSess.CSRFToken)
+	if userResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create member status=%d", userResp.StatusCode)
+	}
+	_ = userResp.Body.Close()
+
+	// Member logs in.
+	memberSess, err := application.Auth.Login(context.Background(), "member1", "member-password-123")
+	if err != nil {
+		t.Fatalf("member Login: %v", err)
+	}
+	memberCookie := &http.Cookie{Name: "mypop_session", Value: memberSess.SessionToken}
+
+	// RBAC: member blocked from admin endpoints (403).
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/v1/admin/users", ""},
+		{http.MethodPost, "/api/v1/admin/library/scan", `{}`},
+		{http.MethodGet, "/api/v1/admin/library/scan/status", ""},
+	} {
+		r := doJSON(tc.method, tc.path, tc.body, memberCookie, memberSess.CSRFToken)
+		if r.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for member on %s %s, got %d", tc.method, tc.path, r.StatusCode)
+		}
+		_ = r.Body.Close()
+	}
+
+	// IDOR: member cannot read/update/delete admin playlist (404).
+	idorGet := doJSON(http.MethodGet, "/api/v1/playlists/"+plOut.Playlist.ID, "", memberCookie, "")
+	if idorGet.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 IDOR GET playlist, got %d", idorGet.StatusCode)
+	}
+	_ = idorGet.Body.Close()
+
+	// Favorites + history work for member with CSRF.
+	favResp := doJSON(http.MethodPut, "/api/v1/favorites/tr-1", `{"title":"Pulse","artist":"Vibe","duration_sec":120}`, memberCookie, memberSess.CSRFToken)
+	if favResp.StatusCode != http.StatusOK {
+		t.Fatalf("add favorite status=%d", favResp.StatusCode)
+	}
+	_ = favResp.Body.Close()
+
+	histResp := doJSON(http.MethodPost, "/api/v1/history", `{"track_id":"tr-1","title":"Pulse","artist":"Vibe","duration_sec":120}`, memberCookie, memberSess.CSRFToken)
+	if histResp.StatusCode != http.StatusCreated {
+		t.Fatalf("record history status=%d", histResp.StatusCode)
+	}
+	_ = histResp.Body.Close()
+
+	// Admin scan works (200).
+	scanResp := doJSON(http.MethodPost, "/api/v1/admin/library/scan", `{}`, adminCookie, adminSess.CSRFToken)
+	if scanResp.StatusCode != http.StatusOK {
+		t.Fatalf("admin scan status=%d", scanResp.StatusCode)
+	}
+	_ = scanResp.Body.Close()
 }

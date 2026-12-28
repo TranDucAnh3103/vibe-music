@@ -1,6 +1,6 @@
 import { splitProps, type JSX } from 'solid-js';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'ghost';
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
 export interface ButtonProps extends JSX.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
@@ -14,6 +14,8 @@ export function Button(props: ButtonProps) {
     switch (variant()) {
       case 'primary':
         return 'bg-[var(--color-accent)] text-[var(--color-accent-contrast)] border border-transparent hover:opacity-92';
+      case 'danger':
+        return 'bg-[var(--color-status-error-bg)] text-[var(--color-status-error-fg)] border border-[var(--color-status-error-fg)]/30 hover:opacity-90';
       case 'ghost':
         return 'bg-transparent text-[var(--color-text)] border border-transparent hover:bg-[var(--color-surface-subtle)]';
       default:

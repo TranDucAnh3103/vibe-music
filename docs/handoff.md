@@ -1,43 +1,37 @@
-# Project Handoff — MyPop-music (BaseCore Foundation)
+# Project Handoff — Vibe Music (formerly MyPop-music)
 
 - **Last Updated:** `2026-12-28`
 - **Canonical Path:** `F:\Build\MyPop-music\docs\handoff.md` (`DECISION-003` Option A)
-- **Phase 1 Status:** **`CLOSED / APPROVED` (2026-12-28)** — `ADR-0001`–`ADR-0010` = **`Accepted`**
-- **Phase 2 Status:** **`COMPLETED / VERIFIED` (Local + Docker Hardening Verified)** — Slices 1–4 (`AC-1`–`AC-12`), `backend.Dockerfile` (`5.9 MB` distroless), hardened non-root `read_only` + zero-`cap_add` boots (`backend 65532:65532` & `gonic 1000:1000 :4747`), in-container UID `65532` SQLite backup, and Gonic `@sha256` digest pin all **`PASS`**. Remaining checks (`go test -race`, `golangci-lint`, `govulncheck`, Playwright Chromium E2E, multi-arch `buildx`) run in GitHub Actions CI ([ci.yml](file:///F:/Build/MyPop-music/.github/workflows/ci.yml)).
+- **Git Baseline (committed & pushed):** `53f8f1e` on `https://github.com/TranDucAnh3103/vibe-music.git` (`main`) — Phase 2 BaseCore Foundation.
+- **Current Status:** **`FULL PRODUCT COMPLETE & VERIFIED` (Uncommitted working tree)** — Brand SVG reconstruction + Auth & Session Core + Full Music Streaming Product (Catalog/Cover Art/Search facade, Favorites, Playlists CRUD & Reorder, Play History, Account Self-Service & Family Admin Console, Persistent HTML5 Audio Player & Queue, Responsive Desktop/Mobile PWA Shell).
 
 ---
 
-## (Completed)
+## Completed
 
-- **`T-001`–`T-007` — Phase 0 & Phase 1 Closure:** `COMPLETED` (`VERIFIED`). All 10 ADRs `Accepted`, `DECISION-001..003` Option A, `G-001`–`G-006` locked.
-- **`T-009` — Phase 2 Slice 1 (Repo Foundation, 4 Root Docs, Runbooks — `AC-1`, `AC-2`):** `COMPLETED` (`VERIFIED`).
-- **`T-010` — Phase 2 Slice 2 (Go `1.27.5` Backend BaseCore — `AC-3`–`AC-9`):** `COMPLETED` (`VERIFIED`). Includes `healthcheck` CLI subcommand and `/manifest.webmanifest` `application/manifest+json` MIME fix.
-- **`T-011` — Phase 2 Slice 3 (`apps/web/` SolidJS + Vite + TS Strict + Tailwind v4 + Strict App-Shell PWA — `AC-10`):** `COMPLETED` (`VERIFIED`). Anti-slop gate (`detect.js`): 17 files scanned, 0 findings.
-- **`T-012` — Phase 2 Slice 4 (`infra/`, `scripts/`, `tests/e2e/`, `.github/workflows/ci.yml` — `AC-11`, `AC-12`):** `COMPLETED` (`VERIFIED`).
-- **`T-013` — Local Docker Validation, Hardened Boot & Digest Pinning:** `COMPLETED` (`VERIFIED`).
-  - Pinned `sentriz/gonic:v0.23.0@sha256:7b2298d905149ecb7e57cdd3bf7a40082758b9bda2e24454b41c17c99bf25e8f` in `infra/compose/docker-compose.yml`.
-  - **3 real container bugs caught & fixed during Docker verification:**
-    1. `infra/docker/backend.Dockerfile`: `node:26.15.1-alpine` no longer bundles `corepack` → switched to `npm install -g pnpm@10.34.10 --no-audit --no-fund`.
-    2. Added `.dockerignore` → shrank Docker build context from `30.7 MB` to `385 KB`.
-    3. `infra/compose/docker-compose.yml`: `sentriz/gonic:v0.23.0` requires existing `GONIC_PLAYLISTS_PATH` and `GONIC_PODCAST_PATH` directories on startup → set `GONIC_PLAYLISTS_PATH: /data` and `GONIC_PODCAST_PATH: /cache`.
-  - Verified `mypop-backend:phase2-verify` (`5.9 MB` image) under `--user 65532:65532 --read-only --cap-drop=ALL --security-opt no-new-privileges:true` (zero `cap_add`): `healthcheck` CLI exit `0`, 7/7 HTTP routes `PASS`, live in-container `VACUUM INTO` backup `PASS` (`8 ms`, verified `.sha256`).
-  - Verified `sentriz/gonic:v0.23.0` under `--user 1000:1000 --read-only --cap-drop=ALL --security-opt no-new-privileges:true` listening on `0.0.0.0:4747` (`starting job "http"`, zero `CAP_NET_BIND_SERVICE`).
+- **Phase 0–2 (`T-001`–`T-013`):** `COMPLETED` (`VERIFIED`, committed at `53f8f1e`).
+- **Phase 3 (`T-014`–`T-016`):** `COMPLETED` (`VERIFIED`). Brand SVGs, `00002_auth_users_sessions.sql`, `identity.Service`, `AuthStore`, two-layer CSRF, `bootstrap-admin` CLI, stream AuthN guard, Login UI.
+- **Full-Product Music Features (`T-017`–`T-020`):** `COMPLETED` (`VERIFIED`).
+  - **Backend Domain & SQLite (`00003_music_user_features.sql`):** Extended `internal/ports/{media.go, music.go}` (stdlib-only); created `favorites`, `playlists`, `playlist_tracks`, `play_history` (auto-trimmed to 500 rows/user); extended `identity/{types.go, service.go}` with `ChangePassword`, `ListUserSessions`, `RevokeOwnSession`, `ListUsers`, `CreateUser`, `SetUserDisabled` (blocks self-disable & last-admin disable), `AdminResetPassword`; implemented `sqlite.MusicStore` with strict `user_id` ownership (zero IDOR).
+  - **Gonic Subsonic v1.16.1 Adapter (`internal/platform/gonic/catalog.go`):** `GetArtists`, `GetArtist`, `GetAlbumList`, `GetAlbum`, `GetTrack`, `Search`, `GetCoverArt` (`image/*` validated, `<= 4 MiB`, `private, no-store`), `StartScan`, `GetScanStatus`, all via `doSanitized` (zero `u`/`t`/`s`/`p` leaks) with `flexString` ID decoding.
+  - **HTTP Handlers & Composition Root (`internal/platform/httpx/`, `internal/app/app.go`):** Added `RequireAdmin()`, `AccountHandlers`, `LibraryHandlers`, `MusicHandlers`, wired all `/api/v1/{auth,library,favorites,playlists,history,admin}/*` routes with exact rate-limit, AuthN, RBAC, and Step 10 CSRF middleware chains.
+  - **Frontend Primitives & Persistent Player (`apps/web/src/`):** Added `CoverArt.tsx`, `ModalDialog.tsx` (native `<dialog>`), `RangeSlider.tsx` (native `<input type="range">`), `lib/format.ts`, `lib/http.ts` `apiJson`, `MusicDataProvider`, `PlayerProvider` (HTML5 `<audio>` above Router, HTTP `206` seek, queue CRUD/reorder, shuffle, repeat, volume/mute, Media Session API, guarded shortcuts, auto history, reset on logout), `PlayerBar.tsx`, and `QueuePage.tsx`.
+  - **Complete Pages & Operate-Mode Shell:** `HomePage` (`Listen Now`), `LibraryPage` (Albums/Artists + sort chips), `AlbumDetailPage`, `ArtistDetailPage`, `SearchPage` (semantic `<search>` + IME-safe Enter), `FavoritesPage`, `PlaylistsPage`, `PlaylistDetailPage` (create/edit/delete/reorder), `SettingsPage` (Appearance, Change Password, Active Sessions, Admin Family Users & Library Scan), responsive `Layout.tsx` (desktop sidebar + mobile bottom nav + fixed double-mount auth gate across all routes).
+  - **Hardening & QA Fixes Found Live:** Fixed `Layout.tsx` premature child mount during `auth.status() === 'loading'`; moved inline theme bootstrap script from `index.html` into `public/theme-init.js` to eliminate `script-src 'self'` CSP console error (with `/* global localStorage, document */` for ESLint); fixed pluralization in `HomePage` & `AlbumDetailPage` and `welcome-back` anti-slop copy.
+  - **Tests & E2E:** Added `music_store_test.go`, `catalog_test.go`, `TestFullProductRoutesRBACIDORAndCatalog`, `music.test.tsx`, jsdom shims in `setup.ts`, and expanded `tests/e2e/smoke.spec.ts`.
 
-## (Verification Evidence — 2026-12-28)
+## Verification Evidence (`2026-12-28`)
 
 | Check | Result | Notes |
 | :--- | :---: | :--- |
-| `scripts/verify.ps1` (Go `vet`/`test`/`build`, Web `typecheck`/`lint`/`test`/`build`, 3× `docker compose config`) | **`PASS`** | 10/10 runnable checks green |
-| `unslop-anything/scripts/detect.js` | **`PASS`** | 17 files, 0 findings (exit `0`) |
-| Live single-origin smoke (host Go + `apps/web/dist`) | **`PASS`** | 10/10 assertions |
-| `docker build -f infra/docker/backend.Dockerfile` | **`PASS`** | `28s`, `5.9 MB` compressed image, `385 KB` context |
-| Distroless `backend` hardened boot (`65532:65532`, `read_only`, `cap_drop=ALL`) | **`PASS`** | `healthcheck` exit `0`, 7/7 routes, `backup` CLI `8 ms` + SHA256 |
-| `sentriz/gonic:v0.23.0` hardened boot (`1000:1000`, `read_only`, `cap_drop=ALL`, `:4747`) | **`PASS`** | Migrated cleanly and started `http` job on `0.0.0.0:4747` |
-| `CGO_ENABLED=1 go test -race ./...` | **`CI`** | No local `gcc` on Windows; runs in `ci.yml` |
-| `golangci-lint` (`v2.16.0`) / `govulncheck` | **`CI`** | Not installed locally; runs in `ci.yml` |
-| Playwright browser E2E (`tests/e2e/smoke.spec.ts`) | **`CI`** | Spec ready; runs in `ci.yml` |
+| `scripts/verify.ps1` (Go `vet`/`test`/`build`, Web `typecheck`/`test`/`build`, 3× `docker compose config`) | **`PASS`** | 9/9 Go pkgs, 6/6 web suites (21/21 tests), 3× Compose config |
+| `apps/web` `pnpm run lint` (`eslint .`) | **`PASS`** | Re-run green after `public/theme-init.js` globals comment |
+| `unslop-anything/scripts/detect.js` | **`PASS`** (w/ Brand Keep) | 42 files scanned, 0 UI violations (2 brand logo gradient lines documented in `.unslop-anything/chart.md`) |
+| Hardened Docker + real `sentriz/gonic:v0.23.0` + MP3 E2E | **`PASS`** | 37/37 assertions: scan, artists/albums/search, HTTP `206` Range (`512` bytes, `X-Accel-Buffering: no`, `no-store`), CSRF, favorites, history, playlists CRUD/reorder, RBAC `403`, IDOR `404`, password change, sessions (zero `token_hash`), logout, UID `65532` `VACUUM INTO` backup (`16 ms`, SHA-256) |
+| Live Chromium Playwright visual QA | **`PASS`** | 5/5 viewport/theme combos (`375x812`, `768x1024`, `1280x800` dark/light, `1920x1080`), 0 overflow, 0 CSP errors; inspected screenshots |
+| `golangci-lint`, `govulncheck`, `CGO_ENABLED=1 go test -race` | **`CI`** | Not installed locally on Windows; configured in `.github/workflows/ci.yml` |
 
-## (Next Phase — Phase 3: Authentication & Session Core)
+## Pending
 
-- `00002_auth_users_sessions.sql`, CLI `bootstrap-admin` (`G-004`), `/api/v1/auth/{login,logout,me}`, Step 9 AuthN (`__Host-` cookie + `last_seen_at` 10m throttle), Step 10 `X-CSRF-Token`, session expiry `time.Ticker` (`G-006`), lock `/api/v1/stream/{trackID}` behind AuthN, and `apps/web/src/features/auth/`.
-- Remote Git repository: `https://github.com/TranDucAnh3103/vibe-music.git` (`main`).
+- **Git Commit & Push:** Working tree has verified Phase 3 + full-product feature changes awaiting explicit user approval before committing/pushing.
+- **Target Host Production Deployment:** Provision target server (`uname -m`, local disk, reverse proxy, Gonic `admin:admin` rotation & dedicated non-admin service account, `bootstrap-admin`).

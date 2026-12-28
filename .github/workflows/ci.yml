@@ -127,14 +127,20 @@ jobs:
           npm install --no-audit --no-fund
           npx playwright install --with-deps chromium
 
-      - name: Run smoke tests against single-origin Go server
+      - name: Run smoke & auth E2E tests against single-origin Go server
         env:
           APP_ENV: test
           COOKIE_SECURE: "false"
           HTTP_ADDR: "127.0.0.1:8080"
           SQLITE_PATH: /tmp/mypop-e2e.db
           STATIC_DIR: ${{ github.workspace }}/apps/web/dist
+          E2E_USERNAME: ciadmin
+          E2E_PASSWORD: ci-strong-password-123
         run: |
+          printf '%s\n' "$E2E_PASSWORD" > /tmp/ci-pw.txt
+          chmod 600 /tmp/ci-pw.txt
+          /tmp/mypop-server bootstrap-admin --username "$E2E_USERNAME" --password-file /tmp/ci-pw.txt
+          rm -f /tmp/ci-pw.txt
           /tmp/mypop-server &
           SERVER_PID=$!
           trap 'kill $SERVER_PID || true' EXIT

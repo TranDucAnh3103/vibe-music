@@ -2,20 +2,34 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
 import { App } from '../app/App';
 
-describe('App BaseCore shell', () => {
+function jsonResp(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('App Vibe Music shell & auth redirect', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     window.history.pushState({}, '', '/');
   });
 
-  it('renders BaseCore overview shell and toggles theme cleanly', async () => {
+  it('redirects unauthenticated root visits to /login and toggles theme cleanly', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      jsonResp(
+        { error: { code: 'UNAUTHORIZED', message: 'authentication required', details: [] } },
+        401,
+      ),
+    );
+
     render(() => <App />);
-    expect(screen.getByRole('heading', { name: /MyPop-music BaseCore/i })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('heading', { name: /Sign in to Vibe Music/i }),
+    ).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'System Health' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Open System Health' })).toBeInTheDocument();
 
     const toggle = screen.getByRole('button', { name: /Switch to/i });
-    expect(toggle).toBeInTheDocument();
     fireEvent.click(toggle);
     await waitFor(() => {
       const meta = document.querySelector('meta[name="color-scheme"]');
@@ -23,23 +37,53 @@ describe('App BaseCore shell', () => {
     });
   });
 
+  it('renders authenticated home shell with sidebar navigation', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return jsonResp({
+          user: { id: 'u-1', username: 'owner', role: 'admin' },
+          csrf_token: 'csrf-tok',
+        });
+      }
+      if (url.startsWith('/api/v1/library/albums')) {
+        return jsonResp({
+          albums: [{ id: 'al-1', name: 'Night Drive', artist: 'Vibe', song_count: 1, duration_sec: 180 }],
+        });
+      }
+      if (url.startsWith('/api/v1/history')) {
+        return jsonResp({ history: [] });
+      }
+      if (url === '/api/v1/favorites') {
+        return jsonResp({ favorites: [] });
+      }
+      if (url === '/api/v1/playlists') {
+        return jsonResp({ playlists: [] });
+      }
+      return jsonResp({});
+    });
+
+    render(() => <App />);
+    expect(await screen.findByRole('heading', { name: 'Listen Now' })).toBeInTheDocument();
+    expect(await screen.findByText('Night Drive')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Queue' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Sign out' }).length).toBeGreaterThan(0);
+  });
+
   it('renders live dependency status table on /health', async () => {
     window.history.pushState({}, '', '/health');
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/healthz') {
-        return new Response(JSON.stringify({ status: 'ok' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+      if (url === '/api/v1/auth/me') {
+        return jsonResp({ error: { code: 'UNAUTHORIZED', message: 'no' } }, 401);
       }
-      return new Response(
-        JSON.stringify({
-          status: 'ready',
-          dependencies: { database: 'ok', migrations: 'ok', gonic: 'disabled' },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
+      if (url === '/healthz') {
+        return jsonResp({ status: 'ok' });
+      }
+      return jsonResp({
+        status: 'ready',
+        dependencies: { database: 'ok', migrations: 'ok', gonic: 'disabled' },
+      });
     });
 
     render(() => <App />);
