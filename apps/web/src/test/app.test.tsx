@@ -65,8 +65,8 @@ describe('App Vibe Music shell & auth redirect', () => {
 
     render(() => <App />);
     expect(await screen.findByRole('heading', { name: 'Listen Now' })).toBeInTheDocument();
-    expect(await screen.findByText('Night Drive')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Queue' })).toBeInTheDocument();
+    expect((await screen.findAllByText('Night Drive')).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('link', { name: /Queue/i })).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Sign out' }).length).toBeGreaterThan(0);
   });
 

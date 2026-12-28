@@ -1,15 +1,17 @@
 import { For, Show, createSignal, onMount } from 'solid-js';
-import { A } from '@solidjs/router';
 import { Button } from '../../components/Button';
-import { CoverArt } from '../../components/CoverArt';
 import { ModalDialog } from '../../components/ModalDialog';
 import { StateView } from '../../components/StateView';
 import { PlusIcon } from '../../components/Icons';
-import { coverArtUrl } from '../library/libraryApi';
+import { MediaCard } from '../library/MediaCard';
 import { useMusicData } from '../library/musicDataContext';
+import { usePlayer } from '../player/playerContext';
+import type { PlayableTrack } from '../player/playerTypes';
+import { fetchPlaylistDetail } from './playlistsApi';
 
 export function PlaylistsPage() {
   const musicData = useMusicData();
+  const player = usePlayer();
   const [createOpen, setCreateOpen] = createSignal(false);
   const [name, setName] = createSignal('');
   const [description, setDescription] = createSignal('');
@@ -39,19 +41,34 @@ export function PlaylistsPage() {
     }
   };
 
+  const playPlaylistDirect = async (playlistId: string) => {
+    const detail = await fetchPlaylistDetail(playlistId);
+    const list: PlayableTrack[] = detail.tracks.map((t) => ({
+      id: t.track_id,
+      title: t.title || t.track_id,
+      artist: t.artist,
+      album: t.album,
+      album_id: t.album_id,
+      cover_art_id: t.cover_art_id,
+      duration_sec: t.duration_sec,
+    }));
+    if (list[0]) player.playTrack(list[0], list);
+  };
+
   return (
-    <div class="motion-fade-in flex flex-col gap-6">
-      <div class="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--color-border)] pb-4">
+    <div class="motion-stage-in flex flex-col gap-6">
+      <div class="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1
             id="main-heading"
             tabindex="-1"
-            class="text-2xl font-semibold tracking-tight text-[var(--color-text)]"
+            class="text-2xl font-bold tracking-tight text-[var(--color-text)] sm:text-3xl"
           >
             Playlists
           </h1>
-          <p class="tabular-nums text-sm text-[var(--color-text-muted)]">
-            {musicData.playlists().length} personal {musicData.playlists().length === 1 ? 'playlist' : 'playlists'}
+          <p class="tabular-nums mt-0.5 text-sm text-[var(--color-text-muted)]">
+            {musicData.playlists().length} personal{' '}
+            {musicData.playlists().length === 1 ? 'playlist' : 'playlists'}
           </p>
         </div>
 
@@ -71,26 +88,17 @@ export function PlaylistsPage() {
           />
         }
       >
-        <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+        <div class="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4">
           <For each={musicData.playlists()}>
             {(pl) => (
-              <A
+              <MediaCard
                 href={`/playlists/${encodeURIComponent(pl.id)}`}
-                class="flex flex-col gap-2 rounded-xl p-2 transition-colors hover:bg-[var(--color-surface-subtle)]"
-              >
-                <CoverArt
-                  src={coverArtUrl(pl.cover_art_id, 300)}
-                  alt={`${pl.name} cover`}
-                  size={300}
-                  class="w-full"
-                />
-                <div class="min-w-0">
-                  <p class="truncate text-sm font-medium text-[var(--color-text)]">{pl.name}</p>
-                  <p class="tabular-nums truncate text-xs text-[var(--color-text-muted)]">
-                    {pl.track_count} {pl.track_count === 1 ? 'track' : 'tracks'}
-                  </p>
-                </div>
-              </A>
+                title={pl.name}
+                subtitle={`${pl.track_count} ${pl.track_count === 1 ? 'track' : 'tracks'}`}
+                coverArtId={pl.cover_art_id}
+                variant="playlist"
+                onPlay={pl.track_count > 0 ? () => void playPlaylistDirect(pl.id) : undefined}
+              />
             )}
           </For>
         </div>
@@ -107,7 +115,10 @@ export function PlaylistsPage() {
         <form onSubmit={(e) => void handleCreate(e)} class="flex flex-col gap-4">
           <Show when={error()}>
             {(msg) => (
-              <p role="alert" class="rounded-lg bg-[var(--color-status-error-bg)] px-3 py-2 text-xs text-[var(--color-status-error-fg)]">
+              <p
+                role="alert"
+                class="rounded-xl bg-[var(--color-status-error-bg)] px-3.5 py-2 text-xs font-medium text-[var(--color-status-error-fg)]"
+              >
                 {msg()}
               </p>
             )}

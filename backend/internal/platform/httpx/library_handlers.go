@@ -174,7 +174,7 @@ func (h *LibraryHandlers) HandleCoverArt(w http.ResponseWriter, r *http.Request)
 		h.handleCatalogError(w, r, "cover_art", err)
 		return
 	}
-	defer art.Body.Close()
+	defer func() { _ = art.Body.Close() }()
 
 	ct := art.ContentType
 	if !strings.HasPrefix(strings.ToLower(ct), "image/") {

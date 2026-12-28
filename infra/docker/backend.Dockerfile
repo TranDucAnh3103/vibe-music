@@ -1,7 +1,7 @@
 # Unified multi-stage build (DECISION-001 Option A + G-005):
 #   Stage 1: Build SolidJS SPA + strict app-shell PWA into apps/web/dist
-#   Stage 2: Compile static pure-Go binary (CGO_ENABLED=0) + prepare /data & /backups dirs
-#   Stage 3: Distroless nonroot runtime (UID/GID 65532:65532, zero shell, read_only compatible)
+#   Stage 2: Compile static pure-Go binary (CGO_ENABLED=0) + prepare /data, /backups & /music dirs
+#   Stage 3: Hardened Alpine nonroot runtime (UID/GID 65532:65532, read_only compatible, yt-dlp + ffmpeg)
 
 # Stage 1 — Web build (Node.js 26.15.1 Active LTS + pnpm 10.34.10)
 FROM --platform=$BUILDPLATFORM node:26.15.1-alpine AS web-builder
@@ -27,22 +27,39 @@ RUN go mod download
 COPY backend/ ./
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server \
-    && mkdir -p /out/data /out/backups
+    && mkdir -p /out/data /out/backups /out/music
 
-# Stage 3 — Distroless static nonroot runtime (65532:65532)
-FROM gcr.io/distroless/static-debian12:nonroot
+# Stage 3 — Hardened nonroot runtime (65532:65532) with yt-dlp + ffmpeg for music import
+FROM alpine:3.21
+LABEL org.opencontainers.image.source="https://github.com/TranDucAnh3103/vibe-music" \
+      org.opencontainers.image.title="Vibe Music" \
+      org.opencontainers.image.description="Self-hosted personal music streaming web application with Liquid Glass UI, YouTube/file import, and configurable VPS storage quota." \
+      org.opencontainers.image.licenses="MIT"
+RUN apk add --no-cache ca-certificates tzdata ffmpeg yt-dlp \
+    && addgroup -g 65532 -S nonroot \
+    && adduser -u 65532 -G nonroot -S -D -H -s /sbin/nologin nonroot
+
 USER 65532:65532
 WORKDIR /app
 
 COPY --from=go-builder /out/server /app/server
 COPY --from=go-builder --chown=65532:65532 /out/data /data
 COPY --from=go-builder --chown=65532:65532 /out/backups /backups
+COPY --from=go-builder --chown=65532:65532 /out/music /music
 COPY --from=web-builder /src/apps/web/dist /web/dist
 
 ENV APP_ENV=production \
     HTTP_ADDR=:8080 \
     STATIC_DIR=/web/dist \
     SQLITE_PATH=/data/app.db \
+    VPS_STORAGE_ROOT=/srv/vibe-music \
+    MUSIC_ROOT_DIR=/music \
+    MUSIC_IMPORT_DIR=/music/imports \
+    BACKUPS_DIR=/backups \
+    STORAGE_QUOTA_BYTES=10737418240 \
+    IMPORT_MAX_UPLOAD_BYTES=67108864 \
+    HOME=/tmp \
+    XDG_CACHE_HOME=/tmp/.cache \
     GOMEMLIMIT=360MiB
 
 EXPOSE 8080

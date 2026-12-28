@@ -1,5 +1,11 @@
 export type RepeatMode = 'off' | 'all' | 'one';
 
+export type SleepTimerMode = 'off' | 'track' | number;
+
+export type CrossfadeSeconds = 0 | 2 | 4 | 6;
+
+export type RightSidebarTab = 'now' | 'queue' | 'recent';
+
 export interface PlayableTrack {
   id: string;
   title: string;

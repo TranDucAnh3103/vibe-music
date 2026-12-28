@@ -74,16 +74,23 @@ describe('Vibe Music full-product flows', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Play all' }));
     expect(await screen.findByRole('complementary', { name: 'Audio player' })).toBeInTheDocument();
+    expect(screen.getByRole('complementary', { name: 'Now playing details' })).toBeInTheDocument();
     expect(screen.getAllByText('Pulse').length).toBeGreaterThan(0);
 
     // Toggle favorite sends PUT with CSRF header.
-    fireEvent.click(screen.getByRole('button', { name: 'Add to favorites' }));
+    const favBtns = screen.getAllByRole('button', { name: 'Add to favorites' });
+    fireEvent.click(favBtns[0]!);
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Remove from favorites' })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      );
+      expect(
+        screen.getAllByRole('button', { name: 'Remove from favorites' })[0],
+      ).toHaveAttribute('aria-pressed', 'true');
     });
+
+    // Toggle right Now Playing sidebar off and back on.
+    const npToggle = screen.getByRole('button', { name: 'Toggle now playing panel' });
+    expect(npToggle).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(npToggle);
+    expect(npToggle).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('creates a playlist via native modal dialog', async () => {
@@ -119,7 +126,7 @@ describe('Vibe Music full-product flows', () => {
     fireEvent.submit(form);
 
     await waitFor(() => {
-      expect(screen.getByText('Focus Mix')).toBeInTheDocument();
+      expect(screen.getAllByText('Focus Mix').length).toBeGreaterThanOrEqual(1);
     });
     expect(createdPayload).toContain('Focus Mix');
   });
@@ -143,7 +150,8 @@ describe('Vibe Music full-product flows', () => {
     fireEvent.submit(input.closest('form')!);
 
     expect(await screen.findByText('Tracks')).toBeInTheDocument();
-    expect(screen.getByText('Pulse')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Top result' })).toBeInTheDocument();
+    expect(screen.getAllByText('Pulse').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Night Drive').length).toBeGreaterThanOrEqual(2);
   });
 
@@ -172,10 +180,45 @@ describe('Vibe Music full-product flows', () => {
       if (url === '/api/v1/admin/library/scan/status') {
         return jsonResp({ scanning: false, count: 42 });
       }
+      if (url === '/api/v1/admin/storage') {
+        return jsonResp({
+          settings: {
+            vps_root_path: '/srv/vibe-music',
+            import_subpath: 'imports',
+            quota_bytes: 10 * 1024 * 1024 * 1024,
+            max_upload_bytes: 64 * 1024 * 1024,
+          },
+          usage: {
+            music_bytes: 0,
+            imports_bytes: 0,
+            data_bytes: 0,
+            backups_bytes: 0,
+            total_used_bytes: 0,
+            quota_bytes: 10 * 1024 * 1024 * 1024,
+            remaining_bytes: 10 * 1024 * 1024 * 1024,
+            used_percent: 0,
+            quota_exceeded: false,
+            music_file_count: 0,
+          },
+          paths: {
+            container_music_root: '/music',
+            container_import_dir: '/music/imports',
+            container_data_dir: '/data',
+            container_backups_dir: '/backups',
+            vps_music_dir: '/srv/vibe-music/music',
+            vps_imports_dir: '/srv/vibe-music/music/imports',
+            vps_data_dir: '/srv/vibe-music/data',
+            vps_backups_dir: '/srv/vibe-music/backups',
+            vps_gonic_data_dir: '/srv/vibe-music/gonic/data',
+            vps_gonic_cache_dir: '/srv/vibe-music/gonic/cache',
+          },
+        });
+      }
       return null;
     });
 
     render(() => <App />);
+    expect(await screen.findByText('VPS Storage & Quota')).toBeInTheDocument();
     expect(await screen.findByText('Family & Library Admin')).toBeInTheDocument();
     expect(await screen.findByText('42 indexed')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Scan library' })).toBeInTheDocument();

@@ -160,7 +160,7 @@ func (p *StreamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.writeJSONErr(w, r, http.StatusBadGateway, "UPSTREAM_ERROR", "failed to open audio stream")
 		return
 	}
-	defer upstreamResp.Body.Close()
+	defer func() { _ = upstreamResp.Body.Close() }()
 
 	switch upstreamResp.StatusCode {
 	case http.StatusOK, http.StatusPartialContent, http.StatusNotModified, http.StatusRequestedRangeNotSatisfiable:

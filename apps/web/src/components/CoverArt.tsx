@@ -7,11 +7,12 @@ export interface CoverArtProps {
   size?: number | undefined;
   class?: string | undefined;
   priority?: 'high' | 'normal' | undefined;
+  zoomOnHover?: boolean | undefined;
 }
 
 /**
- * Fixed-aspect cover art image with graceful SVG fallback and proper fetch priority.
- * Never pairs fetchpriority="high" with loading="lazy" (modern-web-guidance: optimize-image-priority).
+ * Fixed-aspect frosted cover art frame with graceful SVG disc fallback.
+ * Uses overflow-clip and never pairs fetchpriority="high" with loading="lazy".
  */
 export function CoverArt(props: CoverArtProps) {
   const [failed, setFailed] = createSignal(false);
@@ -26,7 +27,9 @@ export function CoverArt(props: CoverArtProps) {
 
   return (
     <div
-      class={`relative flex aspect-square shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-subtle)] ${props.class ?? 'h-12 w-12'}`}
+      class={`relative flex aspect-square shrink-0 items-center justify-center overflow-clip rounded-xl border border-[var(--color-glass-border)]/70 bg-[var(--color-glass-subtle)] shadow-[inset_0_1px_0_var(--color-glass-specular)] ${
+        props.zoomOnHover ? 'cover-zoom' : ''
+      } ${props.class ?? 'h-12 w-12'}`}
     >
       <Show
         when={!failed() ? props.src : undefined}
@@ -42,7 +45,7 @@ export function CoverArt(props: CoverArtProps) {
             fetchpriority={isHero() ? 'high' : undefined}
             decoding="async"
             onError={() => setFailed(true)}
-            class="h-full w-full object-cover"
+            class="block h-full w-full object-cover"
           />
         )}
       </Show>

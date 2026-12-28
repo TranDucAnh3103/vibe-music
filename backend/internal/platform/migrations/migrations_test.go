@@ -15,7 +15,7 @@ func TestUpAppliesBaselineSchemaOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	defer db.Close(ctx, nil)
+	defer func() { _ = db.Close(ctx, nil) }()
 
 	if err := Up(ctx, db.Writer); err != nil {
 		t.Fatalf("Up failed: %v", err)

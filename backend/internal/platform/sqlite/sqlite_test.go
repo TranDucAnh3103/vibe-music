@@ -75,7 +75,7 @@ func TestOpenEnforcesQueryOnlyOnReaderAndBackupRestore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open restored db: %v", err)
 	}
-	defer restoredDB.Close(ctx, nil)
+	defer func() { _ = restoredDB.Close(ctx, nil) }()
 
 	if _, err := restoredDB.Writer.ExecContext(ctx, "INSERT INTO notes (body) VALUES (?)", "after-restore"); err != nil {
 		t.Fatalf("write after restore failed: %v", err)

@@ -13,22 +13,28 @@ import (
 
 // Config holds validated runtime settings for the MyPop-music server.
 type Config struct {
-	AppEnv             string
-	HTTPAddr           string
-	ShutdownTimeout    time.Duration
-	StaticDir          string
-	SQLitePath         string
-	SQLiteMaxReadConns int
-	GonicBaseURL       string
-	GonicUser          string
-	GonicPassword      string
-	TrustedProxies     []netip.Prefix
-	AllowedOrigins     []string
-	CookieSecure       bool
-	SessionIdleTTL     time.Duration
-	SessionAbsoluteTTL time.Duration
-	StreamMaxGlobal    int
-	StreamMaxPerUser   int
+	AppEnv               string
+	HTTPAddr             string
+	ShutdownTimeout      time.Duration
+	StaticDir            string
+	SQLitePath           string
+	SQLiteMaxReadConns   int
+	GonicBaseURL         string
+	GonicUser            string
+	GonicPassword        string
+	TrustedProxies       []netip.Prefix
+	AllowedOrigins       []string
+	CookieSecure         bool
+	SessionIdleTTL       time.Duration
+	SessionAbsoluteTTL   time.Duration
+	StreamMaxGlobal      int
+	StreamMaxPerUser     int
+	VPSStorageRoot       string
+	MusicRootDir         string
+	MusicImportDir       string
+	BackupsDir           string
+	StorageQuotaBytes    int64
+	ImportMaxUploadBytes int64
 }
 
 // String redacts secret fields so Config can never leak credentials into logs.
@@ -45,19 +51,25 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 
 	cfg := Config{
-		AppEnv:             defaultString(getenv("APP_ENV"), "development"),
-		HTTPAddr:           defaultString(getenv("HTTP_ADDR"), ":8080"),
-		StaticDir:          strings.TrimSpace(getenv("STATIC_DIR")),
-		SQLitePath:         defaultString(getenv("SQLITE_PATH"), "./data/app.db"),
-		SQLiteMaxReadConns: 4,
-		GonicBaseURL:       strings.TrimRight(strings.TrimSpace(getenv("GONIC_BASE_URL")), "/"),
-		GonicUser:          strings.TrimSpace(getenv("GONIC_USER")),
-		CookieSecure:       true,
-		SessionIdleTTL:     7 * 24 * time.Hour,
-		SessionAbsoluteTTL: 30 * 24 * time.Hour,
-		StreamMaxGlobal:    16,
-		StreamMaxPerUser:   4,
-		ShutdownTimeout:    10 * time.Second,
+		AppEnv:               defaultString(getenv("APP_ENV"), "development"),
+		HTTPAddr:             defaultString(getenv("HTTP_ADDR"), ":8080"),
+		StaticDir:            strings.TrimSpace(getenv("STATIC_DIR")),
+		SQLitePath:           defaultString(getenv("SQLITE_PATH"), "./data/app.db"),
+		SQLiteMaxReadConns:   4,
+		GonicBaseURL:         strings.TrimRight(strings.TrimSpace(getenv("GONIC_BASE_URL")), "/"),
+		GonicUser:            strings.TrimSpace(getenv("GONIC_USER")),
+		CookieSecure:         true,
+		SessionIdleTTL:       7 * 24 * time.Hour,
+		SessionAbsoluteTTL:   30 * 24 * time.Hour,
+		StreamMaxGlobal:      16,
+		StreamMaxPerUser:     4,
+		ShutdownTimeout:      10 * time.Second,
+		VPSStorageRoot:       defaultString(getenv("VPS_STORAGE_ROOT"), "/srv/vibe-music"),
+		MusicRootDir:         strings.TrimSpace(getenv("MUSIC_ROOT_DIR")),
+		MusicImportDir:       strings.TrimSpace(getenv("MUSIC_IMPORT_DIR")),
+		BackupsDir:           strings.TrimSpace(getenv("BACKUPS_DIR")),
+		StorageQuotaBytes:    10 << 30, // 10 GiB default shared storage quota
+		ImportMaxUploadBytes: 64 << 20,
 	}
 
 	var err error
@@ -101,6 +113,18 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.StreamMaxPerUser, err = strconv.Atoi(v)
 		if err != nil {
 			return Config{}, fmt.Errorf("invalid STREAM_MAX_PER_USER: %w", err)
+		}
+	}
+	if v := strings.TrimSpace(getenv("STORAGE_QUOTA_BYTES")); v != "" {
+		cfg.StorageQuotaBytes, err = strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid STORAGE_QUOTA_BYTES: %w", err)
+		}
+	}
+	if v := strings.TrimSpace(getenv("IMPORT_MAX_UPLOAD_BYTES")); v != "" {
+		cfg.ImportMaxUploadBytes, err = strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid IMPORT_MAX_UPLOAD_BYTES: %w", err)
 		}
 	}
 
@@ -176,6 +200,17 @@ func (c Config) Validate() error {
 	}
 	if c.StreamMaxPerUser > c.StreamMaxGlobal {
 		errs = append(errs, errors.New("STREAM_MAX_PER_USER must not exceed STREAM_MAX_GLOBAL"))
+	}
+	if c.StorageQuotaBytes < (1<<30) || c.StorageQuotaBytes > (10<<40) {
+		errs = append(errs, errors.New("STORAGE_QUOTA_BYTES must be between 1 GiB and 10 TiB"))
+	}
+	if root := strings.TrimSpace(c.VPSStorageRoot); root != "" {
+		if !strings.HasPrefix(root, "/") || strings.Contains(root, "..") || strings.ContainsAny(root, "\r\n\t") {
+			errs = append(errs, errors.New("VPS_STORAGE_ROOT must be an absolute Unix path without '..'"))
+		}
+	}
+	if c.ImportMaxUploadBytes > 0 && (c.ImportMaxUploadBytes < (1<<20) || c.ImportMaxUploadBytes > (256<<20)) {
+		errs = append(errs, errors.New("IMPORT_MAX_UPLOAD_BYTES must be between 1 MiB and 256 MiB"))
 	}
 
 	if c.GonicBaseURL != "" {

@@ -102,9 +102,12 @@ if ($dockerAvailable) {
   $base = Join-Path $RootDir "infra\compose\docker-compose.yml"
   $dev = Join-Path $RootDir "infra\compose\docker-compose.dev.yml"
   $caddy = Join-Path $RootDir "infra\compose\docker-compose.caddy.yml"
+  $vps = Join-Path $RootDir "infra\compose\docker-compose.vps.yml"
   Invoke-Check "docker compose config (base)" { docker compose -f $base config -q }
   Invoke-Check "docker compose config (dev)" { docker compose -f $base -f $dev config -q }
   Invoke-Check "docker compose config (caddy)" { docker compose -f $base -f $caddy --profile caddy config -q }
+  Invoke-Check "docker compose config (vps)" { docker compose -f $vps config -q }
+  Invoke-Check "docker compose config (vps + caddy)" { docker compose -f $vps --profile caddy config -q }
 } else {
   $Results += "[BLOCKED] infra docker compose config (Docker daemon offline)"
 }

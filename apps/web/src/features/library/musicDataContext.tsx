@@ -7,6 +7,7 @@ import {
   type JSX,
 } from 'solid-js';
 import { useAuth } from '../auth/authContext';
+import { useToast } from '../../components/ToastContext';
 import {
   addFavorite,
   createPlaylist,
@@ -32,6 +33,7 @@ const MusicDataContext = createContext<MusicDataContextValue>();
 
 export function MusicDataProvider(props: { children: JSX.Element }) {
   const auth = useAuth();
+  const toast = useToast();
   const [favorites, setFavorites] = createSignal<FavoriteTrack[]>([]);
   const [playlists, setPlaylists] = createSignal<Playlist[]>([]);
   const [favSet, setFavSet] = createSignal<Set<string>>(new Set());
@@ -80,18 +82,22 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
     if (isFavorite(track.track_id)) {
       const next = favorites().filter((f) => f.track_id !== track.track_id);
       syncFavorites(next);
+      toast.showToast(`Removed "${track.title}" from Favorites`);
       try {
         await removeFavorite(track.track_id, csrf);
       } catch {
         await refreshFavorites();
+        toast.showToast({ message: 'Failed to update Favorites.', tone: 'error' });
       }
     } else {
       const optimistic: FavoriteTrack = { ...track, created_at: new Date().toISOString() };
       syncFavorites([optimistic, ...favorites()]);
+      toast.showToast(`Saved "${track.title}" to Favorites`);
       try {
         await addFavorite(track, csrf);
       } catch {
         await refreshFavorites();
+        toast.showToast({ message: 'Failed to save to Favorites.', tone: 'error' });
       }
     }
   };

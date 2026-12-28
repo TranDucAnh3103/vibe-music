@@ -31,6 +31,8 @@ apps/web/coverage/
 # Playwright & test artifacts
 node_modules/
 infra/compose/music/
+.playwright-artifacts/
+playwright-artifacts/
 tests/e2e/playwright-report/
 tests/e2e/test-results/
 playwright-report/

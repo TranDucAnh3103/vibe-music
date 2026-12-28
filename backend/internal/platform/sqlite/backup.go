@@ -43,7 +43,7 @@ func BackupAndVerify(ctx context.Context, sourcePath, destPath string) (string, 
 	if err != nil {
 		return "", fmt.Errorf("open source sqlite: %w", err)
 	}
-	defer srcDB.Close()
+	defer func() { _ = srcDB.Close() }()
 	srcDB.SetMaxOpenConns(1)
 
 	if _, err := srcDB.ExecContext(ctx, "VACUUM INTO ?", tmpPath); err != nil {
@@ -88,7 +88,7 @@ func IntegrityCheck(ctx context.Context, dbPath string) error {
 	if err != nil {
 		return fmt.Errorf("open db for integrity check: %w", err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	db.SetMaxOpenConns(1)
 
 	var result string
@@ -120,7 +120,7 @@ func fileSHA256(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {

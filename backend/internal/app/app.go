@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,9 +22,11 @@ import (
 	"github.com/mypop-music/mypop-music/backend/internal/identity"
 	"github.com/mypop-music/mypop-music/backend/internal/platform/gonic"
 	"github.com/mypop-music/mypop-music/backend/internal/platform/httpx"
+	"github.com/mypop-music/mypop-music/backend/internal/platform/importer"
 	"github.com/mypop-music/mypop-music/backend/internal/platform/logger"
 	"github.com/mypop-music/mypop-music/backend/internal/platform/migrations"
 	"github.com/mypop-music/mypop-music/backend/internal/platform/sqlite"
+	"github.com/mypop-music/mypop-music/backend/internal/platform/storage"
 	"github.com/mypop-music/mypop-music/backend/internal/ports"
 )
 
@@ -151,15 +154,40 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	cleanupCtx, cancelCleanup := context.WithCancel(context.Background())
 	bgWG := &sync.WaitGroup{}
 
-	// AuthN/AuthZ + user music stores wiring (ADR-0005 / G-003 / G-004 / G-006).
+	// AuthN/AuthZ + user music stores + shared storage policy + media import engine wiring.
 	authStore := sqlite.NewAuthStore(db)
 	musicStore := sqlite.NewMusicStore(db)
+	importStore := sqlite.NewImportStore(db)
+	storageStore := sqlite.NewStorageStore(db)
+	storageMgr := storage.NewManager(storage.Config{
+		Store:             storageStore,
+		DefaultVPSRoot:    cfg.VPSStorageRoot,
+		DefaultQuotaBytes: cfg.StorageQuotaBytes,
+		DefaultMaxUpload:  cfg.ImportMaxUploadBytes,
+		MusicRootDir:      cfg.MusicRootDir,
+		FallbackImportDir: cfg.MusicImportDir,
+		DataDir:           filepath.Dir(cfg.SQLitePath),
+		BackupsDir:        cfg.BackupsDir,
+	})
 	hasher := identity.NewHasher()
 	authSvc := identity.NewService(authStore, hasher, cfg.SessionIdleTTL, cfg.SessionAbsoluteTTL)
+	importMgr := importer.NewManager(importer.ManagerConfig{
+		Store:          importStore,
+		Catalog:        catalogPort,
+		Storage:        storageMgr,
+		ImportDir:      cfg.MusicImportDir,
+		MaxUploadBytes: cfg.ImportMaxUploadBytes,
+		Logger:         log,
+	})
 	authHandlers := httpx.NewAuthHandlers(authSvc, cfg.CookieSecure, cfg.SessionIdleTTL, log)
 	accountHandlers := httpx.NewAccountHandlers(authSvc, log)
 	libraryHandlers := httpx.NewLibraryHandlers(catalogPort, log)
 	musicHandlers := httpx.NewMusicHandlers(musicStore, log)
+	importHandlers := httpx.NewImportHandlers(importMgr, cfg.ImportMaxUploadBytes, log)
+	storageHandlers := httpx.NewStorageHandlers(storageMgr, log)
+
+	// Start sequential YouTube/MP3 import queue worker (cancels cleanly on Shutdown).
+	importMgr.Start(cleanupCtx, bgWG)
 
 	// Lightweight periodic expired-session cleanup goroutine (G-006: no worker package).
 	bgWG.Add(1)
@@ -239,6 +267,14 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("GET /api/v1/history", authRead(musicHandlers.HandleListHistory))
 	mux.Handle("POST /api/v1/history", authMut(musicHandlers.HandleRecordHistory))
 
+	// Music import endpoints (file/folder uploads & YouTube-to-MP3 queue).
+	mux.Handle("GET /api/v1/imports", authRead(importHandlers.HandleListImports))
+	mux.Handle("POST /api/v1/imports/upload", authMut(importHandlers.HandleUpload))
+	mux.Handle("POST /api/v1/imports/youtube", authMut(importHandlers.HandleEnqueueYouTube))
+	mux.Handle("POST /api/v1/imports/{id}/cancel", authMut(importHandlers.HandleCancelImport))
+	mux.Handle("POST /api/v1/imports/{id}/retry", authMut(importHandlers.HandleRetryImport))
+	mux.Handle("DELETE /api/v1/imports/completed", authMut(importHandlers.HandleClearCompleted))
+
 	// Admin-only family management & Gonic library scan endpoints.
 	mux.Handle("GET /api/v1/admin/users", adminRead(accountHandlers.HandleListUsers))
 	mux.Handle("POST /api/v1/admin/users", adminMut(accountHandlers.HandleCreateUser))
@@ -246,6 +282,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("POST /api/v1/admin/users/{id}/password", adminMut(accountHandlers.HandleResetUserPassword))
 	mux.Handle("POST /api/v1/admin/library/scan", adminMut(libraryHandlers.HandleStartScan))
 	mux.Handle("GET /api/v1/admin/library/scan/status", adminRead(libraryHandlers.HandleScanStatus))
+	mux.Handle("GET /api/v1/admin/storage", adminRead(storageHandlers.HandleGetStorage))
+	mux.Handle("PUT /api/v1/admin/storage", adminMut(storageHandlers.HandleUpdateStorage))
 
 	// Streaming proxy route is now protected behind Step 9 AuthN (Phase 3) and seek rate limiter.
 	streamProxy := gonic.NewStreamProxy(gonic.StreamProxyConfig{

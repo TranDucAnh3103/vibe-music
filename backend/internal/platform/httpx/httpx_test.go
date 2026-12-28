@@ -60,7 +60,7 @@ func TestTwoLayerCSRFAndSessionAuth(t *testing.T) {
 	)
 
 	// 1. Step 8 blocks bad Origin BEFORE session lookup.
-	reqBadOrigin := httptest.NewRequest(http.MethodPost, "/api/v1/test", strings.NewReader(`{}`))
+	reqBadOrigin := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/test", strings.NewReader(`{}`))
 	reqBadOrigin.Header.Set("Origin", "https://evil.example")
 	reqBadOrigin.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -70,7 +70,7 @@ func TestTwoLayerCSRFAndSessionAuth(t *testing.T) {
 	}
 
 	// 2. Step 8 blocks non-JSON Content-Type.
-	reqBadCT := httptest.NewRequest(http.MethodPost, "/api/v1/test", strings.NewReader(`a=1`))
+	reqBadCT := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/test", strings.NewReader(`a=1`))
 	reqBadCT.Header.Set("Origin", "https://music.example.com")
 	reqBadCT.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec2 := httptest.NewRecorder()
@@ -80,7 +80,7 @@ func TestTwoLayerCSRFAndSessionAuth(t *testing.T) {
 	}
 
 	// 3. Step 9 rejects missing session cookie.
-	reqNoAuth := httptest.NewRequest(http.MethodPost, "/api/v1/test", strings.NewReader(`{}`))
+	reqNoAuth := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/test", strings.NewReader(`{}`))
 	reqNoAuth.Header.Set("Origin", "https://music.example.com")
 	reqNoAuth.Header.Set("Content-Type", "application/json")
 	rec3 := httptest.NewRecorder()
@@ -90,7 +90,7 @@ func TestTwoLayerCSRFAndSessionAuth(t *testing.T) {
 	}
 
 	// 4. Step 10 rejects missing/wrong X-CSRF-Token after valid session.
-	reqNoCSRF := httptest.NewRequest(http.MethodPost, "/api/v1/test", strings.NewReader(`{}`))
+	reqNoCSRF := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/test", strings.NewReader(`{}`))
 	reqNoCSRF.Header.Set("Origin", "https://music.example.com")
 	reqNoCSRF.Header.Set("Content-Type", "application/json")
 	reqNoCSRF.AddCookie(&http.Cookie{Name: "__Host-mypop_session", Value: rawSess})
@@ -101,7 +101,7 @@ func TestTwoLayerCSRFAndSessionAuth(t *testing.T) {
 	}
 
 	// 5. All valid passes cleanly and does not touch throttled last_seen_at.
-	reqOK := httptest.NewRequest(http.MethodPost, "/api/v1/test", strings.NewReader(`{}`))
+	reqOK := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/test", strings.NewReader(`{}`))
 	reqOK.Header.Set("Origin", "https://music.example.com")
 	reqOK.Header.Set("Content-Type", "application/json")
 	reqOK.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -114,6 +114,38 @@ func TestTwoLayerCSRFAndSessionAuth(t *testing.T) {
 	}
 	if store.touched != 0 {
 		t.Fatalf("expected last_seen_at write throttled, got %d touches", store.touched)
+	}
+
+	// 6. multipart/form-data is allowed ONLY on /api/v1/imports/upload with same-origin + CSRF.
+	reqUploadBadOrigin := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/imports/upload", strings.NewReader("--b--"))
+	reqUploadBadOrigin.Header.Set("Origin", "https://evil.example")
+	reqUploadBadOrigin.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	recUploadBadOrigin := httptest.NewRecorder()
+	h.ServeHTTP(recUploadBadOrigin, reqUploadBadOrigin)
+	if recUploadBadOrigin.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin upload, got %d", recUploadBadOrigin.Code)
+	}
+
+	reqUploadOK := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/imports/upload", strings.NewReader("--b--"))
+	reqUploadOK.Header.Set("Origin", "https://music.example.com")
+	reqUploadOK.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	reqUploadOK.Header.Set("Sec-Fetch-Site", "same-origin")
+	reqUploadOK.Header.Set(HeaderCSRFToken, rawCSRF)
+	reqUploadOK.AddCookie(&http.Cookie{Name: "__Host-mypop_session", Value: rawSess})
+	recUploadOK := httptest.NewRecorder()
+	h.ServeHTTP(recUploadOK, reqUploadOK)
+	if recUploadOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 for same-origin multipart upload with CSRF, got %d (%s)", recUploadOK.Code, recUploadOK.Body.String())
+	}
+
+	// 7. Non-upload endpoints MUST still reject multipart/form-data with 415.
+	reqNonUploadMultipart := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/test", strings.NewReader("--b--"))
+	reqNonUploadMultipart.Header.Set("Origin", "https://music.example.com")
+	reqNonUploadMultipart.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	recNonUpload := httptest.NewRecorder()
+	h.ServeHTTP(recNonUpload, reqNonUploadMultipart)
+	if recNonUpload.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for multipart on non-upload route, got %d", recNonUpload.Code)
 	}
 }
 
@@ -133,7 +165,7 @@ func TestRateLimiterEnforcesHardCapAndRealIPTrustsOnlyCIDR(t *testing.T) {
 	}))
 
 	// Spoofed X-Forwarded-For from untrusted peer MUST be ignored.
-	reqUntrusted := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqUntrusted := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 	reqUntrusted.RemoteAddr = "203.0.113.5:1234"
 	reqUntrusted.Header.Set("X-Forwarded-For", "198.51.100.9")
 	mw.ServeHTTP(httptest.NewRecorder(), reqUntrusted)
@@ -142,7 +174,7 @@ func TestRateLimiterEnforcesHardCapAndRealIPTrustsOnlyCIDR(t *testing.T) {
 	}
 
 	// Trusted proxy forwards real client IP.
-	reqTrusted := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqTrusted := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
 	reqTrusted.RemoteAddr = "10.0.0.2:5555"
 	reqTrusted.Header.Set("X-Forwarded-For", "198.51.100.9, 10.0.0.3")
 	mw.ServeHTTP(httptest.NewRecorder(), reqTrusted)
@@ -182,42 +214,42 @@ func TestSPAHandlerStrictDenylistAndCacheHeaders(t *testing.T) {
 
 	// Reserved API route MUST return 404 (never index.html).
 	recAPI := httptest.NewRecorder()
-	h.ServeHTTP(recAPI, httptest.NewRequest(http.MethodGet, "/api/v1/unknown", nil))
+	h.ServeHTTP(recAPI, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/unknown", nil))
 	if recAPI.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for /api/v1/unknown, got %d", recAPI.Code)
 	}
 
 	// /healthz MUST return 404 from SPA fallback.
 	recHealth := httptest.NewRecorder()
-	h.ServeHTTP(recHealth, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	h.ServeHTTP(recHealth, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/healthz", nil))
 	if recHealth.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for /healthz, got %d", recHealth.Code)
 	}
 
 	// Missing .js file MUST return 404 (never index.html).
 	recMissing := httptest.NewRecorder()
-	h.ServeHTTP(recMissing, httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil))
+	h.ServeHTTP(recMissing, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/assets/missing.js", nil))
 	if recMissing.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for missing asset, got %d", recMissing.Code)
 	}
 
 	// Hashed asset gets immutable cache header.
 	recAsset := httptest.NewRecorder()
-	h.ServeHTTP(recAsset, httptest.NewRequest(http.MethodGet, "/assets/app-abc123.js", nil))
+	h.ServeHTTP(recAsset, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/assets/app-abc123.js", nil))
 	if recAsset.Code != http.StatusOK || !strings.Contains(recAsset.Header().Get("Cache-Control"), "immutable") {
 		t.Fatalf("expected 200 immutable asset, got %d %q", recAsset.Code, recAsset.Header().Get("Cache-Control"))
 	}
 
 	// sw.js gets no-cache.
 	recSW := httptest.NewRecorder()
-	h.ServeHTTP(recSW, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+	h.ServeHTTP(recSW, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/sw.js", nil))
 	if recSW.Code != http.StatusOK || recSW.Header().Get("Cache-Control") != "no-cache" {
 		t.Fatalf("expected 200 no-cache sw.js, got %d %q", recSW.Code, recSW.Header().Get("Cache-Control"))
 	}
 
 	// Extensionless client route falls back to index.html with no-cache.
 	recRoute := httptest.NewRecorder()
-	h.ServeHTTP(recRoute, httptest.NewRequest(http.MethodGet, "/settings/appearance", nil))
+	h.ServeHTTP(recRoute, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/settings/appearance", nil))
 	if recRoute.Code != http.StatusOK || recRoute.Header().Get("Cache-Control") != "no-cache" || !strings.Contains(recRoute.Body.String(), "SPA") {
 		t.Fatalf("expected SPA fallback, got %d %q %q", recRoute.Code, recRoute.Header().Get("Cache-Control"), recRoute.Body.String())
 	}
@@ -391,7 +423,7 @@ func TestAuthHandlersAndSameOriginPreAuthCSRF(t *testing.T) {
 	handler := PreAuthCSRF(nil)(mux)
 
 	// Bad credentials -> 401
-	badReq := httptest.NewRequest(http.MethodPost, "https://vibe.local/api/v1/auth/login", strings.NewReader(`{"username":"admin","password":"wrong-password-123"}`))
+	badReq := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "https://vibe.local/api/v1/auth/login", strings.NewReader(`{"username":"admin","password":"wrong-password-123"}`))
 	badReq.Header.Set("Origin", "https://vibe.local")
 	badReq.Header.Set("Content-Type", "application/json")
 	badRec := httptest.NewRecorder()
@@ -401,7 +433,7 @@ func TestAuthHandlersAndSameOriginPreAuthCSRF(t *testing.T) {
 	}
 
 	// Valid credentials -> 200 + __Host- cookie + csrf_token
-	okReq := httptest.NewRequest(http.MethodPost, "https://vibe.local/api/v1/auth/login", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
+	okReq := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "https://vibe.local/api/v1/auth/login", strings.NewReader(`{"username":"admin","password":"strong-password-123"}`))
 	okReq.Header.Set("Origin", "https://vibe.local")
 	okReq.Header.Set("Content-Type", "application/json")
 	okRec := httptest.NewRecorder()
@@ -419,7 +451,7 @@ func TestAuthHandlersAndSameOriginPreAuthCSRF(t *testing.T) {
 	}
 
 	// /me restores same derived CSRF token
-	meReq := httptest.NewRequest(http.MethodGet, "https://vibe.local/api/v1/auth/me", nil)
+	meReq := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "https://vibe.local/api/v1/auth/me", nil)
 	meReq.AddCookie(cookies[0])
 	meRec := httptest.NewRecorder()
 	handler.ServeHTTP(meRec, meReq)
@@ -428,7 +460,7 @@ func TestAuthHandlersAndSameOriginPreAuthCSRF(t *testing.T) {
 	}
 
 	// Logout without CSRF -> 403
-	outNoCSRF := httptest.NewRequest(http.MethodPost, "https://vibe.local/api/v1/auth/logout", strings.NewReader(`{}`))
+	outNoCSRF := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "https://vibe.local/api/v1/auth/logout", strings.NewReader(`{}`))
 	outNoCSRF.Header.Set("Origin", "https://vibe.local")
 	outNoCSRF.Header.Set("Content-Type", "application/json")
 	outNoCSRF.AddCookie(cookies[0])
@@ -439,7 +471,7 @@ func TestAuthHandlersAndSameOriginPreAuthCSRF(t *testing.T) {
 	}
 
 	// Logout with CSRF -> 200
-	outReq := httptest.NewRequest(http.MethodPost, "https://vibe.local/api/v1/auth/logout", strings.NewReader(`{}`))
+	outReq := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "https://vibe.local/api/v1/auth/logout", strings.NewReader(`{}`))
 	outReq.Header.Set("Origin", "https://vibe.local")
 	outReq.Header.Set("Content-Type", "application/json")
 	outReq.Header.Set(HeaderCSRFToken, csrf)
@@ -451,7 +483,7 @@ func TestAuthHandlersAndSameOriginPreAuthCSRF(t *testing.T) {
 	}
 
 	// Subsequent /me -> 401
-	meAfter := httptest.NewRequest(http.MethodGet, "https://vibe.local/api/v1/auth/me", nil)
+	meAfter := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "https://vibe.local/api/v1/auth/me", nil)
 	meAfter.AddCookie(cookies[0])
 	meAfterRec := httptest.NewRecorder()
 	handler.ServeHTTP(meAfterRec, meAfter)

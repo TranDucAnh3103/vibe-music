@@ -129,6 +129,18 @@ export function toggleTheme(): EffectiveScheme {
   return target;
 }
 
+/**
+ * Explicitly apply Light, Dark, or System (null) color scheme.
+ */
+export function setTheme(mode: SchemeOverride): void {
+  const system = getSystemScheme();
+  const nextOverride: SchemeOverride = mode === null || mode === system ? null : mode;
+  setOverrideSignal(nextOverride);
+  setSystemSignal(system);
+  writeStoredOverride(nextOverride);
+  applyMetaColorScheme(nextOverride);
+}
+
 export function resetThemeForTest(): void {
   setOverrideSignal(null);
   setSystemSignal(getSystemScheme());

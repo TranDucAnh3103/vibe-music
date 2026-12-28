@@ -141,7 +141,7 @@ func (s *AuthStore) ListUsers(ctx context.Context) ([]identity.User, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	users := make([]identity.User, 0)
 	for rows.Next() {
@@ -317,7 +317,7 @@ func (s *AuthStore) ListUserSessions(ctx context.Context, userID string, now tim
 	if err != nil {
 		return nil, fmt.Errorf("list user sessions: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]identity.SessionRecord, 0)
 	for rows.Next() {

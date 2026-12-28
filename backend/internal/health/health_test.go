@@ -18,7 +18,7 @@ func TestHealthzAlwaysOK(t *testing.T) {
 	h.MarkNotReady()
 
 	rec := httptest.NewRecorder()
-	h.Healthz(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	h.Healthz(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on /healthz, got %d", rec.Code)
 	}
@@ -44,7 +44,7 @@ func TestReadyzGonicDegradedStays200AndCaches(t *testing.T) {
 
 	for i := 0; i < 3; i++ {
 		rec := httptest.NewRecorder()
-		h.Readyz(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		h.Readyz(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/readyz", nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected /readyz 200 when only Gonic degraded, got %d", rec.Code)
 		}
@@ -69,7 +69,7 @@ func TestReadyzFailsOnDBErrorOrShutdown(t *testing.T) {
 		DBCheck: func(context.Context) error { return errors.New("sqlite error") },
 	})
 	rec := httptest.NewRecorder()
-	h.Readyz(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	h.Readyz(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/readyz", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 on DB error, got %d", rec.Code)
 	}
@@ -77,7 +77,7 @@ func TestReadyzFailsOnDBErrorOrShutdown(t *testing.T) {
 	h2 := New(Options{DBCheck: func(context.Context) error { return nil }})
 	h2.MarkNotReady()
 	rec2 := httptest.NewRecorder()
-	h2.Readyz(rec2, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	h2.Readyz(rec2, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/readyz", nil))
 	if rec2.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 after MarkNotReady, got %d", rec2.Code)
 	}

@@ -5,7 +5,7 @@ import { formatDuration } from '../../lib/format';
 import { CoverArt } from '../../components/CoverArt';
 import { Button } from '../../components/Button';
 import { StateView } from '../../components/StateView';
-import { PlayIcon, QueueIcon, ShuffleIcon } from '../../components/Icons';
+import { ClockIcon, PlayIcon, QueueIcon, ShuffleIcon } from '../../components/Icons';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
@@ -78,7 +78,7 @@ export function AlbumDetailPage() {
   };
 
   return (
-    <div class="motion-fade-in flex flex-col gap-6">
+    <div class="motion-stage-in flex flex-col gap-6">
       <Show when={loading()}>
         <StateView kind="loading" title="Loading album" description="Fetching track listing." />
       </Show>
@@ -98,31 +98,35 @@ export function AlbumDetailPage() {
       <Show when={!loading() && !error() && album()}>
         {(al) => (
           <>
-            <div class="flex flex-col gap-5 sm:flex-row sm:items-end">
+            {/* Immersive Spotify Header Hero */}
+            <section class="hero-wash glass-card flex flex-col gap-5 rounded-3xl p-6 sm:flex-row sm:items-end sm:p-7">
               <CoverArt
                 src={coverArtUrl(al().cover_art_id, 512)}
                 alt={`${al().name} cover`}
-                size={220}
+                size={240}
                 priority="high"
-                class="h-44 w-44 sm:h-52 sm:w-52"
+                class="h-44 w-44 rounded-2xl shadow-[var(--color-shadow-lg)] sm:h-52 sm:w-52"
               />
               <div class="flex min-w-0 flex-1 flex-col gap-2">
+                <p class="text-xs font-medium text-[var(--color-text-muted)]">Album</p>
                 <h1
                   id="main-heading"
                   tabindex="-1"
-                  class="text-2xl font-semibold tracking-tight text-[var(--color-text)] sm:text-3xl"
+                  class="text-3xl font-bold tracking-tight text-[var(--color-text)] sm:text-5xl"
                 >
                   {al().name}
                 </h1>
-                <p class="text-sm text-[var(--color-text-muted)]">
+                <p class="mt-1 text-sm text-[var(--color-text-muted)]">
                   <Show
                     when={al().artist_id}
-                    fallback={<span class="font-medium text-[var(--color-text)]">{al().artist}</span>}
+                    fallback={
+                      <span class="font-semibold text-[var(--color-text)]">{al().artist}</span>
+                    }
                   >
                     {(arId) => (
                       <A
                         href={`/artists/${encodeURIComponent(arId())}`}
-                        class="font-medium text-[var(--color-text)] hover:underline"
+                        class="font-semibold text-[var(--color-text)] hover:underline"
                       >
                         {al().artist}
                       </A>
@@ -136,44 +140,77 @@ export function AlbumDetailPage() {
                   </Show>
                   <span class="tabular-nums">
                     {' '}
-                    &middot; {al().tracks.length} {al().tracks.length === 1 ? 'track' : 'tracks'} &middot; {formatDuration(al().duration_sec)}
+                    &middot; {al().tracks.length} {al().tracks.length === 1 ? 'track' : 'tracks'}
+                    , {formatDuration(al().duration_sec)}
                   </span>
                 </p>
-                <div class="mt-2 flex flex-wrap items-center gap-2">
-                  <Button variant="primary" onClick={handlePlayAll} disabled={al().tracks.length === 0}>
-                    <PlayIcon class="h-4 w-4" />
-                    <span>Play all</span>
-                  </Button>
-                  <Button variant="secondary" onClick={handleShufflePlay} disabled={al().tracks.length === 0}>
-                    <ShuffleIcon class="h-4 w-4" />
-                    <span>Shuffle</span>
-                  </Button>
-                  <Button variant="ghost" onClick={handleQueueAll} disabled={al().tracks.length === 0}>
-                    <QueueIcon class="h-4 w-4" />
-                    <span>Add to queue</span>
-                  </Button>
-                </div>
               </div>
+            </section>
+
+            {/* Spotify Action Toolbar */}
+            <div class="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                aria-label="Play all"
+                disabled={al().tracks.length === 0}
+                onClick={handlePlayAll}
+                class="touch-target pressable inline-flex h-13 w-13 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[inset_0_1px_0_oklch(100%_0_0/0.32),0_8px_20px_oklch(20%_0.06_200/0.28)] hover:opacity-92 disabled:opacity-45"
+              >
+                <PlayIcon class="h-6 w-6 translate-x-[1px]" />
+              </button>
+              <Button
+                variant="secondary"
+                onClick={handleShufflePlay}
+                disabled={al().tracks.length === 0}
+              >
+                <ShuffleIcon class="h-4 w-4" />
+                <span>Shuffle</span>
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={handleQueueAll}
+                disabled={al().tracks.length === 0}
+              >
+                <QueueIcon class="h-4 w-4" />
+                <span>Add to queue</span>
+              </Button>
             </div>
 
             <Show
               when={playableTracks().length > 0}
               fallback={
-                <StateView kind="empty" title="Empty album" description="No playable tracks were reported for this album." />
+                <StateView
+                  kind="empty"
+                  title="Empty album"
+                  description="No playable tracks were reported for this album."
+                />
               }
             >
-              <ol class="flex flex-col divide-y divide-[var(--color-border)]/50">
-                <For each={playableTracks()}>
-                  {(tr, idx) => (
-                    <TrackRow
-                      track={tr}
-                      index={idx()}
-                      queueContext={playableTracks()}
-                      onAddToPlaylist={(t) => setPlaylistTarget(t)}
-                    />
-                  )}
-                </For>
-              </ol>
+              <div class="rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2 sm:p-3">
+                <div
+                  aria-hidden="true"
+                  class="hidden grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-[var(--color-glass-border)]/60 px-2 pb-2 text-xs font-medium text-[var(--color-text-muted)] sm:grid"
+                >
+                  <span class="w-9 text-center">#</span>
+                  <span>Title</span>
+                  <span class="flex w-36 items-center justify-end pr-8">
+                    <ClockIcon class="h-3.5 w-3.5" />
+                  </span>
+                </div>
+
+                <ol class="mt-1 flex flex-col gap-0.5">
+                  <For each={playableTracks()}>
+                    {(tr, idx) => (
+                      <TrackRow
+                        track={tr}
+                        index={idx()}
+                        queueContext={playableTracks()}
+                        onAddToPlaylist={(t) => setPlaylistTarget(t)}
+                      />
+                    )}
+                  </For>
+                </ol>
+              </div>
             </Show>
           </>
         )}

@@ -14,7 +14,7 @@ export function StateView(props: StateViewProps) {
   return (
     <div
       role={props.kind === 'error' ? 'alert' : props.kind === 'offline' ? 'status' : undefined}
-      class="flex flex-col items-start gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5"
+      class="glass-panel flex flex-col items-start gap-3 rounded-2xl p-6"
     >
       <div class="flex items-center gap-2.5">
         <Show when={props.kind === 'error'}>

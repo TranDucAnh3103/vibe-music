@@ -115,7 +115,7 @@ func isValidRequestID(id string) bool {
 	}
 	for i := 0; i < len(id); i++ {
 		c := id[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' {
 			return false
 		}
 	}
@@ -206,11 +206,12 @@ func SecurityHeaders() func(http.Handler) http.Handler {
 	}
 }
 
-// MaxBytes limits request body size on non-streaming routes (1 MiB for JSON API).
+// MaxBytes limits request body size on non-streaming JSON routes (1 MiB for JSON API).
+// The dedicated audio upload endpoint enforces its own larger limit in HandleUpload.
 func MaxBytes(limit int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Body != nil && limit > 0 {
+			if r.Body != nil && limit > 0 && r.URL.Path != "/api/v1/imports/upload" {
 				r.Body = http.MaxBytesReader(w, r.Body, limit)
 			}
 			next.ServeHTTP(w, r)
@@ -356,7 +357,8 @@ func PreAuthCSRF(allowedOrigins []string) func(http.Handler) http.Handler {
 				if r.ContentLength != 0 {
 					ct := r.Header.Get("Content-Type")
 					mediaType, _, err := mime.ParseMediaType(ct)
-					if err != nil || mediaType != "application/json" {
+					allowMultipart := r.URL.Path == "/api/v1/imports/upload" && mediaType == "multipart/form-data"
+					if err != nil || (mediaType != "application/json" && !allowMultipart) {
 						WriteError(w, r, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
 						return
 					}

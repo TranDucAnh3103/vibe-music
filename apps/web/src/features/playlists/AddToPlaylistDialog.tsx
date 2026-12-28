@@ -91,7 +91,7 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
               {(msg) => (
                 <p
                   role="alert"
-                  class="rounded-lg bg-[var(--color-status-error-bg)] px-3 py-2 text-xs text-[var(--color-status-error-fg)]"
+                  class="rounded-xl bg-[var(--color-status-error-bg)] px-3.5 py-2 text-xs font-medium text-[var(--color-status-error-fg)]"
                 >
                   {msg()}
                 </p>
@@ -102,7 +102,7 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
               {(msg) => (
                 <p
                   role="status"
-                  class="rounded-lg bg-[var(--color-status-ok-bg)] px-3 py-2 text-xs text-[var(--color-status-ok-fg)]"
+                  class="rounded-xl bg-[var(--color-status-ok-bg)] px-3.5 py-2 text-xs font-medium text-[var(--color-status-ok-fg)]"
                 >
                   {msg()}
                 </p>
@@ -125,9 +125,9 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
                         type="button"
                         disabled={busy()}
                         onClick={() => void handleSelect(pl.id, pl.name)}
-                        class="touch-target flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors hover:bg-[var(--color-surface-subtle)] disabled:opacity-60"
+                        class="touch-target flex w-full cursor-pointer items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-[var(--color-glass-subtle)] disabled:opacity-60"
                       >
-                        <ListMusicIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />
+                        <ListMusicIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />
                         <span class="min-w-0 flex-1 truncate font-medium text-[var(--color-text)]">
                           {pl.name}
                         </span>
@@ -141,8 +141,14 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
               </ul>
             </Show>
 
-            <form onSubmit={(e) => void handleCreateAndAdd(e)} class="flex flex-col gap-2 border-t border-[var(--color-border)] pt-4">
-              <label for="new-playlist-inline" class="text-xs font-medium text-[var(--color-text-muted)]">
+            <form
+              onSubmit={(e) => void handleCreateAndAdd(e)}
+              class="flex flex-col gap-2 border-t border-[var(--color-glass-border)] pt-4"
+            >
+              <label
+                for="new-playlist-inline"
+                class="text-xs font-medium text-[var(--color-text-muted)]"
+              >
                 New playlist
               </label>
               <div class="flex gap-2">
@@ -154,7 +160,7 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
                   value={newName()}
                   onInput={(e) => setNewName(e.currentTarget.value)}
                   placeholder="Playlist name"
-                  class="form-input min-h-11 flex-1"
+                  class="form-input min-h-11 flex-1 rounded-full px-4"
                 />
                 <Button type="submit" variant="primary" disabled={busy() || !newName().trim()}>
                   <PlusIcon class="h-4 w-4" />

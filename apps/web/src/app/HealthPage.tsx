@@ -115,7 +115,7 @@ export function HealthPage() {
 
   return (
     <div class="motion-fade-in flex flex-col gap-6">
-      <div class="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--color-border)] pb-5">
+      <div class="glass-panel flex flex-wrap items-start justify-between gap-4 rounded-3xl p-5 sm:p-6">
         <div class="flex flex-col gap-1.5">
           <h1
             id="main-heading"
@@ -130,11 +130,7 @@ export function HealthPage() {
           </p>
         </div>
 
-        <Button
-          variant="secondary"
-          disabled={loading()}
-          onClick={() => void runChecks()}
-        >
+        <Button variant="secondary" disabled={loading()} onClick={() => void runChecks()}>
           <RefreshIcon class="h-4 w-4" />
           <span>{loading() ? 'Checking…' : 'Refresh probes'}</span>
         </Button>
@@ -167,13 +163,13 @@ export function HealthPage() {
       <Show when={snapshot()}>
         {(data) => (
           <div class="flex flex-col gap-6">
-            <div class="flex flex-wrap items-center gap-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-5 py-4">
+            <div class="glass-panel flex flex-wrap items-center gap-6 rounded-2xl px-6 py-4">
               <div class="flex flex-col gap-1">
                 <span class="text-xs text-[var(--color-text-muted)]">Liveness (/healthz)</span>
                 <div class="flex items-center gap-2">
                   <StatusBadge
                     tone={data().healthzOk ? 'ok' : 'error'}
-                    label={data().healthzOk ? `HTTP ${data().healthzStatus}` : `HTTP ${data().healthzStatus}`}
+                    label={`HTTP ${data().healthzStatus}`}
                   />
                   <span class="tabular-nums font-mono text-xs text-[var(--color-text-muted)]">
                     {data().healthzMs} ms
@@ -202,38 +198,38 @@ export function HealthPage() {
               </div>
             </div>
 
-            <div class="overflow-x-auto rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]">
+            <div class="glass-panel overflow-x-auto rounded-2xl">
               <table class="w-full border-collapse text-left text-sm">
-                <caption class="border-b border-[var(--color-border)] px-5 py-3 text-left text-sm font-semibold text-[var(--color-text)]">
+                <caption class="border-b border-[var(--color-glass-border)] px-6 py-3.5 text-left text-sm font-semibold text-[var(--color-text)]">
                   Dependency Status
                 </caption>
                 <thead>
-                  <tr class="border-b border-[var(--color-border)] bg-[var(--color-surface-subtle)]/60 text-xs font-medium text-[var(--color-text-muted)]">
-                    <th scope="col" class="px-5 py-2.5">
+                  <tr class="border-b border-[var(--color-glass-border)] bg-[var(--color-glass-subtle)] text-xs font-medium text-[var(--color-text-muted)]">
+                    <th scope="col" class="px-6 py-2.5">
                       Component
                     </th>
-                    <th scope="col" class="px-5 py-2.5">
+                    <th scope="col" class="px-6 py-2.5">
                       State
                     </th>
-                    <th scope="col" class="px-5 py-2.5">
+                    <th scope="col" class="px-6 py-2.5">
                       Raw value
                     </th>
                   </tr>
                 </thead>
-                <tbody class="divide-y divide-[var(--color-border)]">
+                <tbody class="divide-y divide-[var(--color-glass-border)]/70">
                   <For each={data().dependencies}>
                     {(dep) => (
                       <tr>
-                        <th scope="row" class="px-5 py-3 font-medium text-[var(--color-text)]">
+                        <th scope="row" class="px-6 py-3.5 font-medium text-[var(--color-text)]">
                           {dep.name}
                         </th>
-                        <td class="px-5 py-3">
+                        <td class="px-6 py-3.5">
                           <StatusBadge
                             tone={dependencyTone(dep.state)}
                             label={dependencyLabel(dep.state)}
                           />
                         </td>
-                        <td class="px-5 py-3 font-mono text-xs text-[var(--color-text-muted)]">
+                        <td class="px-6 py-3.5 font-mono text-xs text-[var(--color-text-muted)]">
                           {dep.state}
                         </td>
                       </tr>

@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -25,7 +27,7 @@ type blockingStreamPort struct {
 func (b *blockingStreamPort) OpenStream(ctx context.Context, _ ports.StreamRequest) (*ports.StreamResponse, error) {
 	pr, pw := io.Pipe()
 	go func() {
-		defer pw.Close()
+		defer func() { _ = pw.Close() }()
 		_, _ = pw.Write([]byte("initial-audio-chunk"))
 		close(b.started)
 		<-ctx.Done()
@@ -61,7 +63,7 @@ func TestGracefulShutdownCancelsActiveStreamQuickly(t *testing.T) {
 		t.Fatalf("New failed: %v", err)
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -80,7 +82,7 @@ func TestGracefulShutdownCancelsActiveStreamQuickly(t *testing.T) {
 	streamDone := make(chan struct{})
 	go func() {
 		defer close(streamDone)
-		req, _ := http.NewRequest(http.MethodGet, "http://"+ln.Addr().String()+"/api/v1/stream/t1", nil)
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+ln.Addr().String()+"/api/v1/stream/t1", nil)
 		req.AddCookie(&http.Cookie{Name: "mypop_session", Value: loginRes.SessionToken})
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -97,7 +99,8 @@ func TestGracefulShutdownCancelsActiveStreamQuickly(t *testing.T) {
 	}
 
 	// Verify /readyz is 200 before shutdown and short JSON /api/v1/ping works.
-	pingResp, err := http.Get("http://" + ln.Addr().String() + "/api/v1/ping")
+	pingReq, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+ln.Addr().String()+"/api/v1/ping", nil)
+	pingResp, err := http.DefaultClient.Do(pingReq)
 	if err != nil || pingResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected /api/v1/ping 200, err=%v resp=%v", err, pingResp)
 	}
@@ -145,7 +148,7 @@ func TestRunHealthcheckCLI(t *testing.T) {
 	}
 
 	// Closed listener ensures unreachable URL returns 1.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
@@ -208,7 +211,8 @@ func TestBootstrapAdminAndAuthProtectedStream(t *testing.T) {
 	defer ts.Close()
 
 	// Unauthenticated stream request MUST return 401.
-	respUnauth, err := http.Get(ts.URL + "/api/v1/stream/t1")
+	unauthReq, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/api/v1/stream/t1", nil)
+	respUnauth, err := http.DefaultClient.Do(unauthReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,14 +222,14 @@ func TestBootstrapAdminAndAuthProtectedStream(t *testing.T) {
 	}
 
 	// Login with bootstrapped admin credentials.
-	reqLogin, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/login", strings.NewReader(`{"username":"owner","password":"my-very-strong-admin-pass"}`))
+	reqLogin, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/api/v1/auth/login", strings.NewReader(`{"username":"owner","password":"my-very-strong-admin-pass"}`))
 	reqLogin.Header.Set("Origin", ts.URL)
 	reqLogin.Header.Set("Content-Type", "application/json")
 	respLogin, err := http.DefaultClient.Do(reqLogin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer respLogin.Body.Close()
+	defer func() { _ = respLogin.Body.Close() }()
 	if respLogin.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 login, got %d", respLogin.StatusCode)
 	}
@@ -242,7 +246,7 @@ func TestBootstrapAdminAndAuthProtectedStream(t *testing.T) {
 	cookie := respLogin.Cookies()[0]
 
 	// Authenticated /api/v1/auth/me returns 200.
-	reqMe, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/auth/me", nil)
+	reqMe, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/api/v1/auth/me", nil)
 	reqMe.AddCookie(cookie)
 	respMe, err := http.DefaultClient.Do(reqMe)
 	if err != nil {
@@ -254,7 +258,7 @@ func TestBootstrapAdminAndAuthProtectedStream(t *testing.T) {
 	}
 
 	// Logout without X-CSRF-Token returns 403.
-	reqBadOut, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/logout", strings.NewReader(`{}`))
+	reqBadOut, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/api/v1/auth/logout", strings.NewReader(`{}`))
 	reqBadOut.Header.Set("Origin", ts.URL)
 	reqBadOut.Header.Set("Content-Type", "application/json")
 	reqBadOut.AddCookie(cookie)
@@ -268,7 +272,7 @@ func TestBootstrapAdminAndAuthProtectedStream(t *testing.T) {
 	}
 
 	// Logout with X-CSRF-Token returns 200 and revokes session.
-	reqOut, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/logout", strings.NewReader(`{}`))
+	reqOut, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/api/v1/auth/logout", strings.NewReader(`{}`))
 	reqOut.Header.Set("Origin", ts.URL)
 	reqOut.Header.Set("Content-Type", "application/json")
 	reqOut.Header.Set("X-CSRF-Token", payload.CSRFToken)
@@ -282,7 +286,7 @@ func TestBootstrapAdminAndAuthProtectedStream(t *testing.T) {
 		t.Fatalf("expected 200 logout with CSRF, got %d", respOut.StatusCode)
 	}
 
-	reqMe2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/auth/me", nil)
+	reqMe2, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/api/v1/auth/me", nil)
 	reqMe2.AddCookie(cookie)
 	respMe2, err := http.DefaultClient.Do(reqMe2)
 	if err != nil {
@@ -377,7 +381,7 @@ func TestFullProductRoutesRBACIDORAndCatalog(t *testing.T) {
 		if body != "" {
 			rdr = strings.NewReader(body)
 		}
-		req, _ := http.NewRequest(method, ts.URL+path, rdr)
+		req, _ := http.NewRequestWithContext(context.Background(), method, ts.URL+path, rdr)
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Origin", ts.URL)
@@ -473,4 +477,200 @@ func TestFullProductRoutesRBACIDORAndCatalog(t *testing.T) {
 		t.Fatalf("admin scan status=%d", scanResp.StatusCode)
 	}
 	_ = scanResp.Body.Close()
+
+	// Import list route works when authenticated.
+	impResp := doJSON(http.MethodGet, "/api/v1/imports", "", memberCookie, "")
+	if impResp.StatusCode != http.StatusOK {
+		t.Fatalf("list imports status=%d", impResp.StatusCode)
+	}
+	_ = impResp.Body.Close()
+}
+
+func TestImportUploadEndpointWithCSRFAndIDOR(t *testing.T) {
+	importDir := t.TempDir()
+	cfg := config.Config{
+		AppEnv:               "test",
+		HTTPAddr:             "127.0.0.1:0",
+		ShutdownTimeout:      5 * time.Second,
+		SQLitePath:           filepath.Join(t.TempDir(), "imp.db"),
+		SQLiteMaxReadConns:   2,
+		CookieSecure:         false,
+		SessionIdleTTL:       time.Hour,
+		SessionAbsoluteTTL:   24 * time.Hour,
+		StreamMaxGlobal:      4,
+		StreamMaxPerUser:     2,
+		MusicImportDir:       importDir,
+		ImportMaxUploadBytes: 10 << 20,
+	}
+	application, err := New(context.Background(), cfg, nil, &fakeCatalogAndStreamPort{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = application.Shutdown(context.Background(), 0) }()
+
+	ts := httptest.NewServer(application.Server.Handler)
+	defer ts.Close()
+
+	if _, err := application.Auth.BootstrapAdmin(context.Background(), "admin", "strong-admin-pass-123"); err != nil {
+		t.Fatal(err)
+	}
+	sess, err := application.Auth.Login(context.Background(), "admin", "strong-admin-pass-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := &http.Cookie{Name: "mypop_session", Value: sess.SessionToken}
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("folder", "Test Album")
+	fw, err := mw.CreateFormFile("file", "demo.mp3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("ID3-DEMO-AUDIO"))
+	_ = mw.Close()
+
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/api/v1/imports/upload", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Origin", ts.URL)
+	req.Header.Set("X-CSRF-Token", sess.CSRFToken)
+	req.AddCookie(cookie)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("upload failed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 201 on upload, got %d: %s", resp.StatusCode, string(body))
+	}
+	var out struct {
+		Job struct {
+			ID         string `json:"id"`
+			Status     string `json:"status"`
+			OutputPath string `json:"output_path"`
+		} `json:"job"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Job.Status != "completed" || !strings.HasSuffix(out.Job.OutputPath, "demo.mp3") {
+		t.Fatalf("unexpected upload job: %+v", out.Job)
+	}
+}
+
+func TestAdminStorageSettingsEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	musicRoot := filepath.Join(dir, "music")
+	backupsDir := filepath.Join(dir, "backups")
+	if err := os.MkdirAll(musicRoot, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(backupsDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Config{
+		AppEnv:               "test",
+		HTTPAddr:             "127.0.0.1:0",
+		ShutdownTimeout:      5 * time.Second,
+		SQLitePath:           filepath.Join(dir, "data", "app.db"),
+		SQLiteMaxReadConns:   2,
+		CookieSecure:         false,
+		SessionIdleTTL:       time.Hour,
+		SessionAbsoluteTTL:   24 * time.Hour,
+		StreamMaxGlobal:      4,
+		StreamMaxPerUser:     2,
+		VPSStorageRoot:       "/srv/vibe-music",
+		MusicRootDir:         musicRoot,
+		MusicImportDir:       filepath.Join(musicRoot, "imports"),
+		BackupsDir:           backupsDir,
+		StorageQuotaBytes:    10 << 30,
+		ImportMaxUploadBytes: 64 << 20,
+	}
+	application, err := New(context.Background(), cfg, nil, &fakeCatalogAndStreamPort{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = application.Shutdown(context.Background(), 0) }()
+
+	ts := httptest.NewServer(application.Server.Handler)
+	defer ts.Close()
+
+	if _, err := application.Auth.BootstrapAdmin(context.Background(), "admin", "strong-admin-pass-123"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := application.Auth.CreateUser(context.Background(), "member", "strong-member-pass-123", "member"); err != nil {
+		t.Fatal(err)
+	}
+	adminSess, err := application.Auth.Login(context.Background(), "admin", "strong-admin-pass-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberSess, err := application.Auth.Login(context.Background(), "member", "strong-member-pass-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-admin MUST receive 403 Forbidden.
+	reqMember, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/api/v1/admin/storage", nil)
+	reqMember.AddCookie(&http.Cookie{Name: "mypop_session", Value: memberSess.SessionToken})
+	respMember, err := http.DefaultClient.Do(reqMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respMember.Body.Close()
+	if respMember.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin, got %d", respMember.StatusCode)
+	}
+
+	// Admin GET returns default 10 GiB quota and /srv/vibe-music root.
+	reqGet, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/api/v1/admin/storage", nil)
+	reqGet.AddCookie(&http.Cookie{Name: "mypop_session", Value: adminSess.SessionToken})
+	respGet, err := http.DefaultClient.Do(reqGet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = respGet.Body.Close() }()
+	if respGet.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on admin GET storage, got %d", respGet.StatusCode)
+	}
+	var st struct {
+		Settings ports.StorageSettings `json:"settings"`
+		Paths    ports.StoragePaths    `json:"paths"`
+	}
+	if err := json.NewDecoder(respGet.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Settings.QuotaBytes != 10<<30 || st.Settings.VPSRootPath != "/srv/vibe-music" {
+		t.Fatalf("unexpected default storage settings: %+v", st.Settings)
+	}
+
+	// Admin PUT expands quota to 25 GiB and changes VPS root path + import subpath.
+	body := `{"vps_root_path":"/mnt/storage/vibe","import_subpath":"inbox","quota_bytes":26843545600,"max_upload_bytes":134217728}`
+	reqPut, _ := http.NewRequestWithContext(context.Background(), http.MethodPut, ts.URL+"/api/v1/admin/storage", strings.NewReader(body))
+	reqPut.Header.Set("Origin", ts.URL)
+	reqPut.Header.Set("Content-Type", "application/json")
+	reqPut.Header.Set("X-CSRF-Token", adminSess.CSRFToken)
+	reqPut.AddCookie(&http.Cookie{Name: "mypop_session", Value: adminSess.SessionToken})
+	respPut, err := http.DefaultClient.Do(reqPut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = respPut.Body.Close() }()
+	if respPut.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(respPut.Body)
+		t.Fatalf("expected 200 on admin PUT storage, got %d: %s", respPut.StatusCode, string(raw))
+	}
+	var updated struct {
+		Settings ports.StorageSettings `json:"settings"`
+		Paths    ports.StoragePaths    `json:"paths"`
+	}
+	if err := json.NewDecoder(respPut.Body).Decode(&updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Settings.QuotaBytes != 25<<30 || updated.Paths.VPSImportsDir != "/mnt/storage/vibe/music/inbox" {
+		t.Fatalf("unexpected updated storage status: %+v", updated)
+	}
 }

@@ -38,7 +38,7 @@ func (s *MusicStore) ListFavorites(ctx context.Context, userID string) ([]ports.
 	if err != nil {
 		return nil, fmt.Errorf("list favorites: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]ports.FavoriteTrack, 0)
 	for rows.Next() {
@@ -107,7 +107,7 @@ func (s *MusicStore) ListPlaylists(ctx context.Context, userID string) ([]ports.
 	if err != nil {
 		return nil, fmt.Errorf("list playlists: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]ports.Playlist, 0)
 	for rows.Next() {
@@ -189,7 +189,7 @@ func (s *MusicStore) GetPlaylist(ctx context.Context, userID, playlistID string)
 	if err != nil {
 		return nil, fmt.Errorf("list playlist tracks: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	tracks := make([]ports.PlaylistTrack, 0)
 	for rows.Next() {
@@ -333,24 +333,10 @@ func (s *MusicStore) RemovePlaylistTrack(ctx context.Context, userID, playlistID
 		return ports.ErrNotFound
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM playlist_tracks WHERE playlist_id = ? ORDER BY position ASC, added_at ASC`, playlistID)
+	ids, err := listPlaylistTrackIDs(ctx, tx, playlistID, true)
 	if err != nil {
-		return fmt.Errorf("list remaining playlist tracks: %w", err)
+		return err
 	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("scan remaining track id: %w", err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return fmt.Errorf("iterate remaining tracks: %w", err)
-	}
-	_ = rows.Close()
 
 	for i, id := range ids {
 		if _, err := tx.ExecContext(ctx, `UPDATE playlist_tracks SET position = ? WHERE id = ? AND playlist_id = ?`, i, id, playlistID); err != nil {
@@ -380,24 +366,14 @@ func (s *MusicStore) ReorderPlaylistTracks(ctx context.Context, userID, playlist
 		return fmt.Errorf("verify playlist owner: %w", err)
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM playlist_tracks WHERE playlist_id = ?`, playlistID)
+	existingIDs, err := listPlaylistTrackIDs(ctx, tx, playlistID, false)
 	if err != nil {
-		return fmt.Errorf("read playlist entries: %w", err)
+		return err
 	}
-	existing := make(map[string]struct{})
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("scan playlist entry id: %w", err)
-		}
+	existing := make(map[string]struct{}, len(existingIDs))
+	for _, id := range existingIDs {
 		existing[id] = struct{}{}
 	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return fmt.Errorf("iterate playlist entry ids: %w", err)
-	}
-	_ = rows.Close()
 
 	if len(orderedEntryIDs) != len(existing) {
 		return fmt.Errorf("entry count mismatch: expected %d, got %d", len(existing), len(orderedEntryIDs))
@@ -439,7 +415,7 @@ func (s *MusicStore) ListHistory(ctx context.Context, userID string, limit int) 
 	if err != nil {
 		return nil, fmt.Errorf("list play history: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	out := make([]ports.HistoryEntry, 0)
 	for rows.Next() {
@@ -506,4 +482,29 @@ func (s *MusicStore) RecordPlay(ctx context.Context, userID string, t ports.Trac
 		TrackSnapshot: t,
 		PlayedAt:      now,
 	}, nil
+}
+
+func listPlaylistTrackIDs(ctx context.Context, tx *sql.Tx, playlistID string, ordered bool) ([]string, error) {
+	query := `SELECT id FROM playlist_tracks WHERE playlist_id = ?`
+	if ordered {
+		query += ` ORDER BY position ASC, added_at ASC`
+	}
+	rows, err := tx.QueryContext(ctx, query, playlistID)
+	if err != nil {
+		return nil, fmt.Errorf("list playlist track ids: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan playlist track id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate playlist track ids: %w", err)
+	}
+	return ids, nil
 }

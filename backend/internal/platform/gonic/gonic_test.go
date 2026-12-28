@@ -88,7 +88,7 @@ func TestStreamProxyRangeHeadersStrippingAndStatusCodes(t *testing.T) {
 	})
 
 	// 1. 206 Partial Content + header stripping + X-Accel-Buffering: no
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/stream/t1", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/stream/t1", nil)
 	req.SetPathValue("trackID", "t1")
 	req.Header.Set("Range", "bytes=0-3")
 	rec := httptest.NewRecorder()
@@ -107,7 +107,7 @@ func TestStreamProxyRangeHeadersStrippingAndStatusCodes(t *testing.T) {
 	}
 
 	// 2. HEAD probe compatibility (Safari)
-	reqHead := httptest.NewRequest(http.MethodHead, "/api/v1/stream/t1", nil)
+	reqHead := httptest.NewRequestWithContext(context.Background(), http.MethodHead, "/api/v1/stream/t1", nil)
 	reqHead.SetPathValue("trackID", "t1")
 	reqHead.Header.Set("Range", "bytes=0-3")
 	recHead := httptest.NewRecorder()
@@ -117,7 +117,7 @@ func TestStreamProxyRangeHeadersStrippingAndStatusCodes(t *testing.T) {
 	}
 
 	// 3. 416 Range Not Satisfiable
-	req416 := httptest.NewRequest(http.MethodGet, "/api/v1/stream/t1", nil)
+	req416 := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/stream/t1", nil)
 	req416.SetPathValue("trackID", "t1")
 	req416.Header.Set("Range", "bytes=999-")
 	rec416 := httptest.NewRecorder()
@@ -127,7 +127,7 @@ func TestStreamProxyRangeHeadersStrippingAndStatusCodes(t *testing.T) {
 	}
 
 	// 4. 200 OK transcode cache-miss
-	req200 := httptest.NewRequest(http.MethodGet, "/api/v1/stream/t1", nil)
+	req200 := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/stream/t1", nil)
 	req200.SetPathValue("trackID", "t1")
 	rec200 := httptest.NewRecorder()
 	proxy.ServeHTTP(rec200, req200)
@@ -160,7 +160,7 @@ func TestStreamProxyCancelsUpstreamOnShutdownAndEnforcesSemaphore(t *testing.T) 
 		MaxPerUser:     1,
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/stream/live", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/stream/live", nil)
 	req.SetPathValue("trackID", "live")
 	done := make(chan struct{})
 	go func() {
@@ -171,7 +171,7 @@ func TestStreamProxyCancelsUpstreamOnShutdownAndEnforcesSemaphore(t *testing.T) 
 	time.Sleep(50 * time.Millisecond)
 
 	// 2nd stream should be rejected by MaxGlobal=1 semaphore.
-	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/stream/live2", nil)
+	req2 := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/stream/live2", nil)
 	req2.SetPathValue("trackID", "live2")
 	rec2 := httptest.NewRecorder()
 	proxy.ServeHTTP(rec2, req2)

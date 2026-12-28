@@ -11,13 +11,13 @@ export function StatusBadge(props: StatusBadgeProps) {
   const styles = () => {
     switch (props.tone) {
       case 'ok':
-        return 'bg-[var(--color-status-ok-bg)] text-[var(--color-status-ok-fg)] border-[var(--color-status-ok-fg)]/25';
+        return 'bg-[var(--color-status-ok-bg)] text-[var(--color-status-ok-fg)] border-[var(--color-status-ok-fg)]/28';
       case 'warn':
-        return 'bg-[var(--color-status-warn-bg)] text-[var(--color-status-warn-fg)] border-[var(--color-status-warn-fg)]/25';
+        return 'bg-[var(--color-status-warn-bg)] text-[var(--color-status-warn-fg)] border-[var(--color-status-warn-fg)]/28';
       case 'error':
-        return 'bg-[var(--color-status-error-bg)] text-[var(--color-status-error-fg)] border-[var(--color-status-error-fg)]/25';
+        return 'bg-[var(--color-status-error-bg)] text-[var(--color-status-error-fg)] border-[var(--color-status-error-fg)]/28';
       default:
-        return 'bg-[var(--color-surface-subtle)] text-[var(--color-text-muted)] border-[var(--color-border)]';
+        return 'glass-pill text-[var(--color-text-muted)]';
     }
   };
 
@@ -35,7 +35,7 @@ export function StatusBadge(props: StatusBadgeProps) {
 
   return (
     <span
-      class={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${styles()}`}
+      class={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium shadow-[inset_0_1px_0_var(--color-glass-specular)] ${styles()}`}
     >
       {renderIcon()}
       <span>{props.label}</span>

@@ -1,10 +1,13 @@
-import { Show } from 'solid-js';
+import { Show, createSignal, type JSX } from 'solid-js';
 import { A } from '@solidjs/router';
 import { formatDuration } from '../../lib/format';
 import { CoverArt } from '../../components/CoverArt';
+import { EqualizerBars } from '../../components/EqualizerBars';
+import { useToast } from '../../components/ToastContext';
 import {
   HeartFilledIcon,
   HeartIcon,
+  MoreHorizontalIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -12,6 +15,7 @@ import {
 } from '../../components/Icons';
 import { coverArtUrl } from './libraryApi';
 import { useMusicData } from './musicDataContext';
+import { useTrackMenu } from './TrackContextMenu';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 
@@ -19,14 +23,31 @@ export interface TrackRowProps {
   track: PlayableTrack;
   index?: number | undefined;
   showCover?: boolean | undefined;
+  showAlbumCol?: boolean | undefined;
   queueContext?: PlayableTrack[] | undefined;
   onAddToPlaylist?: ((track: PlayableTrack) => void) | undefined;
-  extraActions?: import('solid-js').JSX.Element;
+  extraActions?: JSX.Element;
+  leadingHandle?: JSX.Element;
+  draggable?: boolean | undefined;
+  onDragStart?: ((e: DragEvent) => void) | undefined;
+  onDragOver?: ((e: DragEvent) => void) | undefined;
+  onDragLeave?: ((e: DragEvent) => void) | undefined;
+  onDrop?: ((e: DragEvent) => void) | undefined;
+  dragOver?: boolean | undefined;
 }
 
 export function TrackRow(props: TrackRowProps) {
   const player = usePlayer();
   const musicData = useMusicData();
+  const trackMenu = useTrackMenu();
+  const toast = useToast();
+
+  // Touch swipe-right to queue
+  const [swipeX, setSwipeX] = createSignal(0);
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchActive = false;
+  let touchLockedHoriz = false;
 
   const isCurrent = () => player.currentTrack()?.id === props.track.id;
   const isPlayingCurrent = () => isCurrent() && player.isPlaying();
@@ -40,7 +61,23 @@ export function TrackRow(props: TrackRowProps) {
     player.playTrack(props.track, props.queueContext);
   };
 
-  const handleLike = () => {
+  const handleContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+    trackMenu.openTrackMenu(props.track, { x: e.clientX, y: e.clientY }, props.queueContext);
+  };
+
+  const handleMoreClick = (e: MouseEvent) => {
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    trackMenu.openTrackMenu(
+      props.track,
+      { x: rect.left - 180, y: rect.bottom + 6 },
+      props.queueContext,
+    );
+  };
+
+  const handleLike = (e: MouseEvent) => {
+    e.stopPropagation();
     void musicData.toggleFavorite({
       track_id: props.track.id,
       title: props.track.title,
@@ -52,124 +89,244 @@ export function TrackRow(props: TrackRowProps) {
     });
   };
 
+  const handleQueue = (e: MouseEvent) => {
+    e.stopPropagation();
+    player.addToQueue(props.track);
+    toast.showToast(`Added "${props.track.title}" to queue`);
+  };
+
   return (
     <li
-      class={`group grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-lg px-2 py-2 transition-colors hover:bg-[var(--color-surface-subtle)] ${
-        isCurrent() ? 'bg-[var(--color-surface-subtle)]' : ''
+      draggable={props.draggable}
+      onDragStart={props.onDragStart}
+      onDragOver={props.onDragOver}
+      onDragLeave={props.onDragLeave}
+      onDrop={props.onDrop}
+      onContextMenu={handleContextMenu}
+      onPointerDown={(e) => {
+        if (e.pointerType !== 'touch') return;
+        touchActive = true;
+        touchLockedHoriz = false;
+        touchStartX = e.clientX;
+        touchStartY = e.clientY;
+      }}
+      onPointerMove={(e) => {
+        if (!touchActive) return;
+        const dx = e.clientX - touchStartX;
+        const dy = e.clientY - touchStartY;
+        if (!touchLockedHoriz) {
+          if (dx > 12 && dx > Math.abs(dy) * 1.4) {
+            touchLockedHoriz = true;
+          } else {
+            return;
+          }
+        }
+        setSwipeX(Math.max(0, Math.min(84, dx * 0.78)));
+      }}
+      onPointerUp={() => {
+        if (!touchActive) return;
+        const dx = swipeX();
+        touchActive = false;
+        touchLockedHoriz = false;
+        setSwipeX(0);
+        if (dx >= 58) {
+          player.addToQueue(props.track);
+          toast.showToast(`Queued "${props.track.title}"`);
+        }
+      }}
+      onPointerCancel={() => {
+        touchActive = false;
+        touchLockedHoriz = false;
+        setSwipeX(0);
+      }}
+      class={`swipe-pan-y group relative cursor-pointer overflow-clip rounded-xl transition-colors ${
+        props.dragOver ? 'drag-over-row' : ''
+      } ${
+        isCurrent()
+          ? 'bg-[var(--color-accent-soft)]'
+          : 'hover:bg-[var(--color-glass-subtle)]'
       }`}
     >
-      <div class="flex items-center gap-2.5">
-        <button
-          type="button"
-          aria-label={isPlayingCurrent() ? `Pause ${props.track.title}` : `Play ${props.track.title}`}
-          onClick={handlePlay}
-          class={`touch-target inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-[var(--color-surface)] ${
-            isCurrent() ? 'text-[var(--color-accent)]' : 'text-[var(--color-text-muted)]'
-          }`}
+      {/* Touch swipe-right queue reveal cue */}
+      <Show when={swipeX() > 8}>
+        <div
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-y-0 left-0 flex items-center bg-[var(--color-accent-soft)] px-3 text-xs font-semibold text-[var(--color-accent)]"
         >
-          <Show
-            when={isPlayingCurrent()}
-            fallback={
-              <Show
-                when={props.index !== undefined && !isCurrent()}
-                fallback={<PlayIcon class="h-4 w-4 translate-x-[1px]" />}
-              >
-                <span class="tabular-nums text-xs font-medium group-hover:hidden">
-                  {(props.index ?? 0) + 1}
-                </span>
-                <PlayIcon class="hidden h-4 w-4 translate-x-[1px] group-hover:block" />
-              </Show>
-            }
+          <QueueIcon class="mr-1 h-3.5 w-3.5" />
+          <span>Queue</span>
+        </div>
+      </Show>
+
+      <div
+        style={
+          swipeX() > 0
+            ? { transform: `translateX(${swipeX()}px)`, transition: 'none' }
+            : { transition: 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)' }
+        }
+        class={`grid items-center gap-3 px-2 py-2 ${
+          props.showAlbumCol
+            ? 'grid-cols-[auto_minmax(0,1fr)_auto] md:grid-cols-[auto_minmax(0,2fr)_minmax(0,1.2fr)_auto]'
+            : 'grid-cols-[auto_minmax(0,1fr)_auto]'
+        }`}
+      >
+        <div class="flex items-center justify-center gap-1">
+          {props.leadingHandle}
+          <button
+            type="button"
+            aria-label={isPlayingCurrent() ? `Pause ${props.track.title}` : `Play ${props.track.title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              handlePlay();
+            }}
+            class={`touch-target pressable inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-glass-floating)] ${
+              isCurrent() ? 'text-[var(--color-accent)]' : 'text-[var(--color-text-muted)]'
+            }`}
           >
-            <PauseIcon class="h-4 w-4" />
-          </Show>
-        </button>
-
-        <Show when={props.showCover}>
-          <CoverArt
-            src={coverArtUrl(props.track.cover_art_id, 128)}
-            alt={`${props.track.album || props.track.title} artwork`}
-            size={44}
-            class="h-11 w-11"
-          />
-        </Show>
-      </div>
-
-      <div class="min-w-0">
-        <p
-          class={`truncate text-sm font-medium ${
-            isCurrent() ? 'text-[var(--color-accent)]' : 'text-[var(--color-text)]'
-          }`}
-        >
-          {props.track.title}
-        </p>
-        <p class="truncate text-xs text-[var(--color-text-muted)]">
-          <span>{props.track.artist || 'Unknown artist'}</span>
-          <Show when={props.track.album}>
-            <span> &middot; </span>
             <Show
-              when={props.track.album_id}
-              fallback={<span>{props.track.album}</span>}
-            >
-              {(alId) => (
-                <A
-                  href={`/albums/${encodeURIComponent(alId())}`}
-                  class="hover:text-[var(--color-text)] hover:underline"
+              when={isPlayingCurrent()}
+              fallback={
+                <Show
+                  when={props.index !== undefined && !isCurrent()}
+                  fallback={<PlayIcon class="h-4 w-4 translate-x-[1px]" />}
                 >
-                  {props.track.album}
+                  <span class="tabular-nums text-xs font-medium group-hover:hidden">
+                    {(props.index ?? 0) + 1}
+                  </span>
+                  <PlayIcon class="hidden h-4 w-4 translate-x-[1px] group-hover:block" />
+                </Show>
+              }
+            >
+              <span class="inline-flex group-hover:hidden">
+                <EqualizerBars playing={isPlayingCurrent()} />
+              </span>
+              <PauseIcon class="hidden h-4 w-4 group-hover:block" />
+            </Show>
+          </button>
+
+          <Show when={props.showCover && !props.showAlbumCol}>
+            <CoverArt
+              src={coverArtUrl(props.track.cover_art_id, 128)}
+              alt={`${props.track.album || props.track.title} artwork`}
+              size={40}
+              class="h-10 w-10 rounded-lg"
+            />
+          </Show>
+        </div>
+
+        <div class="flex min-w-0 items-center gap-3">
+          <Show when={props.showCover && props.showAlbumCol}>
+            <CoverArt
+              src={coverArtUrl(props.track.cover_art_id, 128)}
+              alt={`${props.track.album || props.track.title} artwork`}
+              size={40}
+              class="h-10 w-10 rounded-lg"
+            />
+          </Show>
+
+          <button
+            type="button"
+            onClick={handlePlay}
+            class="min-w-0 flex-1 cursor-pointer rounded-lg text-left"
+          >
+            <span
+              class={`block truncate text-sm font-medium ${
+                isCurrent() ? 'font-semibold text-[var(--color-accent)]' : 'text-[var(--color-text)]'
+              }`}
+            >
+              {props.track.title}
+            </span>
+            <span class="block truncate text-xs text-[var(--color-text-muted)]">
+              {props.track.artist || 'Unknown artist'}
+              {!props.showAlbumCol && props.track.album ? ` · ${props.track.album}` : ''}
+            </span>
+          </button>
+        </div>
+
+        <Show when={props.showAlbumCol}>
+          <div class="hidden min-w-0 md:block">
+            <Show
+              when={props.track.album_id && props.track.album}
+              fallback={
+                <span class="block truncate text-xs text-[var(--color-text-muted)]">
+                  {props.track.album || '—'}
+                </span>
+              }
+            >
+              {(alName) => (
+                <A
+                  href={`/albums/${encodeURIComponent(props.track.album_id!)}`}
+                  onClick={(e) => e.stopPropagation()}
+                  class="block truncate text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:underline"
+                >
+                  {alName()}
                 </A>
               )}
             </Show>
-          </Show>
-        </p>
-      </div>
-
-      <div class="flex items-center gap-0.5 sm:gap-1">
-        <span class="tabular-nums mr-1 hidden text-xs text-[var(--color-text-muted)] sm:inline">
-          {formatDuration(props.track.duration_sec)}
-        </span>
-
-        <button
-          type="button"
-          aria-label={liked() ? `Unlike ${props.track.title}` : `Like ${props.track.title}`}
-          aria-pressed={liked()}
-          onClick={handleLike}
-          class={`touch-target inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-[var(--color-surface)] ${
-            liked()
-              ? 'text-[var(--color-accent)]'
-              : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
-          }`}
-        >
-          <Show when={liked()} fallback={<HeartIcon class="h-4 w-4" />}>
-            <HeartFilledIcon class="h-4 w-4" />
-          </Show>
-        </button>
-
-        <button
-          type="button"
-          aria-label={`Add ${props.track.title} to queue`}
-          title="Add to queue"
-          onClick={() => player.addToQueue(props.track)}
-          class="touch-target hidden h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-surface)] hover:text-[var(--color-text)] sm:inline-flex"
-        >
-          <QueueIcon class="h-4 w-4" />
-        </button>
-
-        <Show when={props.onAddToPlaylist}>
-          {(cb) => (
-            <button
-              type="button"
-              aria-label={`Add ${props.track.title} to playlist`}
-              title="Add to playlist"
-              onClick={() => cb()(props.track)}
-              class="touch-target inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-surface)] hover:text-[var(--color-text)]"
-            >
-              <PlusIcon class="h-4 w-4" />
-            </button>
-          )}
+          </div>
         </Show>
 
-        {props.extraActions}
+        <div class="flex items-center gap-0.5 sm:gap-1">
+          <button
+            type="button"
+            aria-label={liked() ? `Unlike ${props.track.title}` : `Like ${props.track.title}`}
+            aria-pressed={liked()}
+            data-liked={liked() ? 'true' : 'false'}
+            onClick={handleLike}
+            class={`heart-pop touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-glass-floating)] ${
+              liked()
+                ? 'text-[var(--color-accent-warm)]'
+                : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
+            }`}
+          >
+            <Show when={liked()} fallback={<HeartIcon class="h-4 w-4" />}>
+              <HeartFilledIcon class="h-4 w-4" />
+            </Show>
+          </button>
+
+          <span class="tabular-nums mx-1 hidden w-10 text-right text-xs text-[var(--color-text-muted)] sm:inline">
+            {formatDuration(props.track.duration_sec)}
+          </span>
+
+          <button
+            type="button"
+            aria-label={`Add ${props.track.title} to queue`}
+            title="Add to queue"
+            onClick={handleQueue}
+            class="touch-target pressable hidden h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)] sm:inline-flex"
+          >
+            <QueueIcon class="h-4 w-4" />
+          </button>
+
+          <Show when={props.onAddToPlaylist}>
+            {(cb) => (
+              <button
+                type="button"
+                aria-label={`Add ${props.track.title} to playlist`}
+                title="Add to playlist"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  cb()(props.track);
+                }}
+                class="touch-target pressable hidden h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)] sm:inline-flex"
+              >
+                <PlusIcon class="h-4 w-4" />
+              </button>
+            )}
+          </Show>
+
+          {props.extraActions}
+
+          <button
+            type="button"
+            aria-label={`More options for ${props.track.title}`}
+            title="More options"
+            onClick={handleMoreClick}
+            class="touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)]"
+          >
+            <MoreHorizontalIcon class="h-4 w-4" />
+          </button>
+        </div>
       </div>
     </li>
   );

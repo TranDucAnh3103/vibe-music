@@ -1,6 +1,7 @@
 import { ErrorBoundary } from 'solid-js';
 import { Route, Router } from '@solidjs/router';
 import { AuthProvider } from '../features/auth/authContext';
+import { ToastProvider } from '../components/ToastContext';
 import { LoginPage } from '../features/auth/LoginPage';
 import { MusicDataProvider } from '../features/library/musicDataContext';
 import { LibraryPage } from '../features/library/LibraryPage';
@@ -12,6 +13,7 @@ import { PlaylistsPage } from '../features/playlists/PlaylistsPage';
 import { PlaylistDetailPage } from '../features/playlists/PlaylistDetailPage';
 import { PlayerProvider } from '../features/player/playerContext';
 import { QueuePage } from '../features/player/QueuePage';
+import { ImportPage } from '../features/import/ImportPage';
 import { SettingsPage } from '../features/settings/SettingsPage';
 import { Layout } from './Layout';
 import { HomePage } from './HomePage';
@@ -38,25 +40,28 @@ export function App() {
       )}
     >
       <AuthProvider>
-        <MusicDataProvider>
-          <PlayerProvider>
-            <Router root={Layout}>
-              <Route path="/" component={HomePage} />
-              <Route path="/login" component={LoginPage} />
-              <Route path="/library" component={LibraryPage} />
-              <Route path="/albums/:id" component={AlbumDetailPage} />
-              <Route path="/artists/:id" component={ArtistDetailPage} />
-              <Route path="/search" component={SearchPage} />
-              <Route path="/favorites" component={FavoritesPage} />
-              <Route path="/playlists" component={PlaylistsPage} />
-              <Route path="/playlists/:id" component={PlaylistDetailPage} />
-              <Route path="/queue" component={QueuePage} />
-              <Route path="/settings" component={SettingsPage} />
-              <Route path="/health" component={HealthPage} />
-              <Route path="*paramName" component={NotFoundPage} />
-            </Router>
-          </PlayerProvider>
-        </MusicDataProvider>
+        <ToastProvider>
+          <MusicDataProvider>
+            <PlayerProvider>
+              <Router root={Layout}>
+                <Route path="/" component={HomePage} />
+                <Route path="/login" component={LoginPage} />
+                <Route path="/library" component={LibraryPage} />
+                <Route path="/albums/:id" component={AlbumDetailPage} />
+                <Route path="/artists/:id" component={ArtistDetailPage} />
+                <Route path="/search" component={SearchPage} />
+                <Route path="/favorites" component={FavoritesPage} />
+                <Route path="/playlists" component={PlaylistsPage} />
+                <Route path="/playlists/:id" component={PlaylistDetailPage} />
+                <Route path="/queue" component={QueuePage} />
+                <Route path="/import" component={ImportPage} />
+                <Route path="/settings" component={SettingsPage} />
+                <Route path="/health" component={HealthPage} />
+                <Route path="*paramName" component={NotFoundPage} />
+              </Router>
+            </PlayerProvider>
+          </MusicDataProvider>
+        </ToastProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

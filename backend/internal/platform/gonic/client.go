@@ -71,7 +71,7 @@ func (c *Client) Ping(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("gonic ping returned status %d", resp.StatusCode)
@@ -129,6 +129,7 @@ func (c *Client) OpenStream(ctx context.Context, req ports.StreamRequest) (*port
 		httpReq.Header.Set("If-Range", req.IfRange)
 	}
 
+	//nolint:bodyclose // Caller takes ownership and closes StreamResponse.Body.
 	resp, err := c.doSanitized(httpReq)
 	if err != nil {
 		return nil, err
@@ -181,7 +182,7 @@ func (c *Client) buildURL(path string, extra url.Values) (string, error) {
 func sanitizeURLError(err error) error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
-		cleanURL := urlErr.URL
+		var cleanURL string
 		if parsed, parseErr := url.Parse(urlErr.URL); parseErr == nil {
 			parsed.RawQuery = ""
 			parsed.Fragment = ""

@@ -7,7 +7,7 @@ export function NotFoundPage() {
   });
 
   return (
-    <div class="motion-fade-in flex flex-col items-start gap-4">
+    <div class="glass-panel motion-fade-in flex max-w-lg flex-col items-start gap-4 rounded-3xl p-7">
       <h1 id="main-heading" tabindex="-1" class="text-2xl font-semibold text-[var(--color-text)]">
         Page not found
       </h1>
@@ -16,7 +16,7 @@ export function NotFoundPage() {
       </p>
       <A
         href="/"
-        class="touch-target inline-flex min-h-11 items-center rounded-lg bg-[var(--color-accent)] px-4 py-2 text-sm font-medium text-[var(--color-accent-contrast)] hover:opacity-92"
+        class="touch-target inline-flex min-h-11 items-center rounded-full bg-[var(--color-accent)] px-5 py-2 text-sm font-semibold text-[var(--color-accent-contrast)] shadow-sm hover:opacity-92"
       >
         Return to Overview
       </A>

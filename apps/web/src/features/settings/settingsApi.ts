@@ -104,3 +104,65 @@ export async function startLibraryScan(csrfToken: string): Promise<ScanStatus> {
 export async function fetchLibraryScanStatus(): Promise<ScanStatus> {
   return apiJson<ScanStatus>('/api/v1/admin/library/scan/status');
 }
+
+export interface StorageSettings {
+  vps_root_path: string;
+  import_subpath: string;
+  quota_bytes: number;
+  max_upload_bytes: number;
+  updated_at?: string | undefined;
+}
+
+export interface StorageUsage {
+  music_bytes: number;
+  imports_bytes: number;
+  data_bytes: number;
+  backups_bytes: number;
+  total_used_bytes: number;
+  quota_bytes: number;
+  remaining_bytes: number;
+  used_percent: number;
+  quota_exceeded: boolean;
+  music_file_count: number;
+}
+
+export interface StoragePaths {
+  container_music_root: string;
+  container_import_dir: string;
+  container_data_dir: string;
+  container_backups_dir: string;
+  vps_music_dir: string;
+  vps_imports_dir: string;
+  vps_data_dir: string;
+  vps_backups_dir: string;
+  vps_gonic_data_dir: string;
+  vps_gonic_cache_dir: string;
+}
+
+export interface StorageStatus {
+  settings: StorageSettings;
+  usage: StorageUsage;
+  paths: StoragePaths;
+}
+
+export interface StorageSettingsUpdate {
+  vps_root_path: string;
+  import_subpath: string;
+  quota_bytes: number;
+  max_upload_bytes: number;
+}
+
+export async function fetchAdminStorage(): Promise<StorageStatus> {
+  return apiJson<StorageStatus>('/api/v1/admin/storage');
+}
+
+export async function updateAdminStorage(
+  payload: StorageSettingsUpdate,
+  csrfToken: string,
+): Promise<StorageStatus> {
+  return apiJson<StorageStatus>('/api/v1/admin/storage', {
+    method: 'PUT',
+    body: payload,
+    csrfToken,
+  });
+}

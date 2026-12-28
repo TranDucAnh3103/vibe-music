@@ -6,16 +6,18 @@ export interface RangeSliderProps {
   max: number;
   step?: number | undefined;
   value: number;
+  bufferedValue?: number | undefined;
   ariaLabel: string;
   ariaValueText?: string | undefined;
   disabled?: boolean | undefined;
   onInput: (value: number) => void;
   onChange?: ((value: number) => void) | undefined;
+  onCommit?: ((value: number) => void) | undefined;
   class?: string | undefined;
 }
 
 /**
- * Native <input type="range"> syncing CSS custom properties for cross-browser fill styling
+ * Native <input type="range"> syncing CSS custom properties for cross-browser fill & buffer styling
  * (modern-web-guidance: slider).
  */
 export function RangeSlider(props: RangeSliderProps) {
@@ -24,9 +26,20 @@ export function RangeSlider(props: RangeSliderProps) {
   createEffect(() => {
     const el = inputRef;
     if (!el) return;
-    el.style.setProperty('--attr-min', String(props.min));
-    el.style.setProperty('--attr-max', String(Math.max(props.max, props.min)));
+    const min = props.min;
+    const max = Math.max(props.max, min);
+    const span = Math.max(0.0001, max - min);
+    const valPct = Math.max(0, Math.min(100, ((props.value - min) / span) * 100));
+    const bufPct =
+      props.bufferedValue !== undefined
+        ? Math.max(valPct, Math.min(100, ((props.bufferedValue - min) / span) * 100))
+        : valPct;
+
+    el.style.setProperty('--attr-min', String(min));
+    el.style.setProperty('--attr-max', String(max));
     el.style.setProperty('--control-value', String(props.value));
+    el.style.setProperty('--slider-progress', `${valPct}%`);
+    el.style.setProperty('--slider-buffer-progress', `${bufPct}%`);
   });
 
   return (
@@ -44,13 +57,17 @@ export function RangeSlider(props: RangeSliderProps) {
       class={`range-slider ${props.class ?? ''}`}
       onInput={(e) => {
         const next = Number(e.currentTarget.value);
+        const min = props.min;
+        const max = Math.max(props.max, min);
+        const pct = Math.max(0, Math.min(100, ((next - min) / Math.max(0.0001, max - min)) * 100));
         e.currentTarget.style.setProperty('--control-value', String(next));
+        e.currentTarget.style.setProperty('--slider-progress', `${pct}%`);
         props.onInput(next);
       }}
       onChange={(e) => {
-        if (props.onChange) {
-          props.onChange(Number(e.currentTarget.value));
-        }
+        const next = Number(e.currentTarget.value);
+        props.onChange?.(next);
+        props.onCommit?.(next);
       }}
     />
   );

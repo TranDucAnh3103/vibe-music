@@ -13,7 +13,12 @@ test.describe('Vibe Music Full-Product Smoke & Auth E2E', () => {
 
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
-        consoleErrors.push(msg.text());
+        const txt = msg.text();
+        // Stateless E2E runs without Gonic and probes /api/v1/auth/me before sign-in.
+        if (txt.includes('status of 401') || txt.includes('status of 503')) {
+          return;
+        }
+        consoleErrors.push(txt);
       }
     });
     page.on('pageerror', (err) => {
@@ -58,8 +63,8 @@ test.describe('Vibe Music Full-Product Smoke & Auth E2E', () => {
     await page.getByRole('button', { name: 'New playlist' }).click();
     await page.getByLabel('Name').fill('Smoke Mix');
     await page.getByRole('button', { name: 'Create playlist' }).click();
-    await expect(page.getByText('Smoke Mix')).toBeVisible();
-    await page.getByRole('link', { name: /Smoke Mix/i }).click();
+    await expect(page.getByText('Smoke Mix').first()).toBeVisible();
+    await page.getByRole('link', { name: /Smoke Mix/i }).first().click();
     await expect(page.getByRole('heading', { name: 'Smoke Mix' })).toBeVisible();
     await page.getByRole('button', { name: 'Delete' }).click();
     await page.getByRole('button', { name: 'Delete playlist' }).click();
@@ -67,6 +72,12 @@ test.describe('Vibe Music Full-Product Smoke & Auth E2E', () => {
 
     await page.getByRole('link', { name: 'Settings' }).first().click();
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+    await expect(page.getByText('VPS Storage & Quota')).toBeVisible();
+    await expect(page.getByLabel('Storage quota (GB)')).toHaveValue('10');
+    await page.getByRole('button', { name: '+10 GB' }).click();
+    await expect(page.getByLabel('Storage quota (GB)')).toHaveValue('20');
+    await page.getByRole('button', { name: 'Save storage policy' }).click();
+    await expect(page.getByText(/Active quota is 20 GB/)).toBeVisible();
     await expect(page.getByText('Family & Library Admin')).toBeVisible();
 
     // Reload preserves both session and theme override.
