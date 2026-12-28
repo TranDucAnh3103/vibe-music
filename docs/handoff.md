@@ -1,8 +1,8 @@
 # Handoff — Vibe Music (MyPop-music)
 
-- **Last Updated**: 2026-12-28 21:56+07:00
+- **Last Updated**: 2026-12-28 22:13+07:00
 - **Session ID**: `2026-12-28-799fb191`
-- **Status**: `IN_PROGRESS`
+- **Status**: `COMPLETED`
 
 ## 1. Thông tin dự án (Project Identity)
 - **Project**: Vibe Music (repo `MyPop-music`)
@@ -45,10 +45,12 @@
 - **Scope**: `backend/migrations/00005_storage_settings.sql`, `backend/internal/ports/{storage.go,importer.go}`, `backend/internal/platform/{storage/*,sqlite/storage_store*,importer/*,httpx/storage_handlers.go,httpx/import_handlers.go}`, `backend/internal/config/config.go`, `backend/internal/app/{app,app_test}.go`, `backend/` lint cleanup (`errcheck`, `bodyclose`, `sqlclosecheck`, `noctx`, `ineffassign`, `staticcheck`), `apps/web/src/features/{settings/*,import/*}`, `apps/web/src/test/{setup.ts,admin-storage.test.tsx,music.test.tsx}`, `infra/{docker/backend.Dockerfile,compose/docker-compose.yml,compose/docker-compose.vps.yml}`, `scripts/{init-vps-storage.sh,verify.ps1}`, `.env.example`, `.github/workflows/ci.yml`, `tests/e2e/smoke.spec.ts`.
 - **Result**: Default 10 GiB shared quota enforced on uploads/YouTube imports (HTTP 507), editable/expandable live in Admin Settings with derived VPS paths & copyable `.env`, standalone VPS Compose pulling GHCR image, and CI/CD publishing multi-arch images to `ghcr.io/tranducanh3103/vibe-music`.
 
-## 4. Đang làm dở (In Progress)
 ### T-023 — Commit, Push & Verify Live GHCR CI/CD
-- **Status**: `IN_PROGRESS`
-- **Goal**: Commit & push toàn bộ thay đổi (`T-021`, `T-022`, `T-025`, `T-026`) lên `origin/main` và theo dõi GitHub Actions đến khi 100% job `success` và image xuất hiện trên GHCR.
+- **Status**: `COMPLETED`
+- **Evidence**: `VERIFIED` — GitHub Actions run `52321549388` (`https://github.com/TranDucAnh3103/vibe-music/actions/runs/52321549388`) on commit `3967585`: **4/4 jobs `success`** (`Backend (Go 1.27.5)` 28s, `Frontend (Node 26.15.1 / pnpm 10.34.10)` 34s, `Playwright Smoke E2E` 5m3s, `Docker Compose & GHCR Image` 2m3s). Multi-arch image published: `ghcr.io/tranducanh3103/vibe-music:latest` & `ghcr.io/tranducanh3103/vibe-music:sha-3967585` (digest `sha256:66538b5409cb57c497b97c0ea82be28654103c454a5a18bf893ac220c5fe9b20`).
+
+## 4. Đang làm dở (In Progress)
+Không có.
 
 ## 5. Chờ thực hiện / Chờ xác minh (Pending)
 
@@ -70,7 +72,7 @@ Không có.
 ## 8. Trạng thái Git & Môi trường (Git & Environment)
 | Repo | Branch | HEAD | Sync / Tag | Working Tree |
 | :--- | :--- | :--- | :--- | :--- |
-| `.` | `main` | `3a0a794` | `origin/main` | `dirty (uncommitted Spotify Liquid Glass + UX v2/v3 + Import Engine)` |
+| `.` | `main` | `3967585` | `origin/main` | `clean` (CI run `52321549388` 4/4 PASS, GHCR image published) |
 
 - **Discrepancies**: Uncommitted local changes are verified work awaiting explicit approval (`T-023`).
 - **Runtime / Services**: Live Docker Compose at `http://localhost:8080` (`mypop-backend` healthy, `alpine:3.21`, `uid=65532`, `yt-dlp 2025.03.31`, `ffmpeg 6.1.2`, `read_only: true`, `cap_drop: [ALL]`, `/music:rw` backend / `:ro` Gonic). Always pass `--env-file f:\Build\MyPop-music\.env` when invoking `docker compose`.
