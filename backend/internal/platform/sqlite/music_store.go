@@ -559,24 +559,10 @@ func (s *MusicStore) DeleteTrackRefs(ctx context.Context, trackID string) error 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM play_history WHERE track_id = ?`, trackID); err != nil {
 		return fmt.Errorf("delete history track refs: %w", err)
 	}
-	pRows, err := tx.QueryContext(ctx, `SELECT DISTINCT playlist_id FROM playlist_tracks WHERE track_id = ?`, trackID)
+	affectedPlaylists, err := listAffectedPlaylistIDs(ctx, tx, trackID)
 	if err != nil {
-		return fmt.Errorf("find affected playlists: %w", err)
+		return err
 	}
-	var affectedPlaylists []string
-	for pRows.Next() {
-		var pid string
-		if sErr := pRows.Scan(&pid); sErr != nil {
-			_ = pRows.Close()
-			return fmt.Errorf("scan affected playlist: %w", sErr)
-		}
-		affectedPlaylists = append(affectedPlaylists, pid)
-	}
-	if rErr := pRows.Err(); rErr != nil {
-		_ = pRows.Close()
-		return fmt.Errorf("iterate affected playlists: %w", rErr)
-	}
-	_ = pRows.Close()
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM playlist_tracks WHERE track_id = ?`, trackID); err != nil {
 		return fmt.Errorf("delete playlist track refs: %w", err)
@@ -593,6 +579,27 @@ func (s *MusicStore) DeleteTrackRefs(ctx context.Context, trackID string) error 
 		}
 	}
 	return tx.Commit()
+}
+
+func listAffectedPlaylistIDs(ctx context.Context, tx *sql.Tx, trackID string) ([]string, error) {
+	pRows, err := tx.QueryContext(ctx, `SELECT DISTINCT playlist_id FROM playlist_tracks WHERE track_id = ?`, trackID)
+	if err != nil {
+		return nil, fmt.Errorf("find affected playlists: %w", err)
+	}
+	defer func() { _ = pRows.Close() }()
+
+	var affected []string
+	for pRows.Next() {
+		var pid string
+		if err := pRows.Scan(&pid); err != nil {
+			return nil, fmt.Errorf("scan affected playlist: %w", err)
+		}
+		affected = append(affected, pid)
+	}
+	if err := pRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate affected playlists: %w", err)
+	}
+	return affected, nil
 }
 
 // DeleteCollectionRefs removes stale saved album/artist rows after library deletion.
