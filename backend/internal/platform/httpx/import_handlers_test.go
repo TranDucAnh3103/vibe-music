@@ -96,7 +96,7 @@ func TestHandleUploadParsesMetadataAndCover(t *testing.T) {
 	_ = mw.WriteField("track_number", "5")
 	_ = mw.Close()
 
-	req := withTestPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/imports/upload", &body))
+	req := withTestPrincipal(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports/upload", &body))
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	rec := httptest.NewRecorder()
 	h.HandleUpload(rec, req)
@@ -120,7 +120,7 @@ func TestHandleUploadRejectsInvalidYear(t *testing.T) {
 	_ = mw.WriteField("year", "1800")
 	_ = mw.Close()
 
-	req := withTestPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/imports/upload", &body))
+	req := withTestPrincipal(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports/upload", &body))
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	rec := httptest.NewRecorder()
 	h.HandleUpload(rec, req)
@@ -135,7 +135,7 @@ func TestHandleYouTubeAndProbe(t *testing.T) {
 	h := NewImportHandlers(svc, 16<<20, nil)
 
 	ytBody := `{"urls":["https://youtu.be/abc"],"title":"T","artist":"A","album_artist":"AA","album":"Al","genre":"Jazz","year":2023,"track_number":2,"organize":false,"fetch_metadata":false}`
-	req := withTestPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/imports/youtube", strings.NewReader(ytBody)))
+	req := withTestPrincipal(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports/youtube", strings.NewReader(ytBody)))
 	rec := httptest.NewRecorder()
 	h.HandleEnqueueYouTube(rec, req)
 	if rec.Code != http.StatusAccepted {
@@ -145,7 +145,7 @@ func TestHandleYouTubeAndProbe(t *testing.T) {
 		t.Fatalf("unexpected youtube request: %+v", svc.lastYT)
 	}
 
-	probeReq := withTestPrincipal(httptest.NewRequest(http.MethodPost, "/api/v1/imports/youtube/probe", strings.NewReader(`{"url":"https://youtu.be/abc"}`)))
+	probeReq := withTestPrincipal(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/imports/youtube/probe", strings.NewReader(`{"url":"https://youtu.be/abc"}`)))
 	probeRec := httptest.NewRecorder()
 	h.HandleProbeYouTube(probeRec, probeReq)
 	if probeRec.Code != http.StatusOK {

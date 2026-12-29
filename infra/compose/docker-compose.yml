@@ -100,7 +100,7 @@ services:
       GONIC_PLAYLISTS_PATH: /data
       GONIC_CACHE_PATH: /cache
       GONIC_DB_PATH: /data/gonic.db
-      GONIC_SCAN_AT_START_ENABLED: "false"
+      GONIC_SCAN_AT_START_ENABLED: "true"
       GONIC_SCAN_WATCHER_ENABLED: "true"
       GONIC_SCAN_INTERVAL: "5"
       GONIC_SCAN_EMBEDDED_COVER_ENABLED: "true"

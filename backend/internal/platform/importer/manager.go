@@ -568,7 +568,7 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 	var (
 		coverJPGPath   string
 		extractedCover string
-		coverCleanup   = func() {}
+		coverCleanup   func()
 	)
 	if len(coverData) > 0 {
 		var cErr error
