@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   GOTOOLCHAIN: local
   GO_VERSION: "1.27.5"
@@ -59,6 +63,14 @@ jobs:
           CGO_ENABLED: "0"
         run: go build -trimpath -o /tmp/mypop-server ./cmd/server
 
+      - name: Upload backend binary for smoke tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-backend
+          path: /tmp/mypop-server
+          compression-level: 0
+          if-no-files-found: error
+
   web:
     name: Frontend (Node 26.15.1 / pnpm 10.34.10)
     runs-on: ubuntu-latest
@@ -106,11 +118,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: backend/go.sum
-
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -120,11 +127,10 @@ jobs:
           name: web-dist
           path: apps/web/dist
 
-      - name: Build backend binary
-        working-directory: backend
-        env:
-          CGO_ENABLED: "0"
-        run: go build -o /tmp/mypop-server ./cmd/server
+      - uses: actions/download-artifact@v4
+        with:
+          name: smoke-backend
+          path: /tmp
 
       - name: Install Playwright
         working-directory: tests/e2e
@@ -147,6 +153,7 @@ jobs:
           E2E_USERNAME: ciadmin
           E2E_PASSWORD: ci-strong-password-123
         run: |
+          chmod +x /tmp/mypop-server
           mkdir -p /tmp/mypop-e2e-music/imports /tmp/mypop-e2e-backups
           printf '%s\n' "$E2E_PASSWORD" > /tmp/ci-pw.txt
           chmod 600 /tmp/ci-pw.txt
