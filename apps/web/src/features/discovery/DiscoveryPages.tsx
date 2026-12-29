@@ -17,9 +17,16 @@ import { language, t } from '../../lib/i18n';
 
 export function DailyMixPage() {
   const auth = useAuth();
+  const musicData = useMusicData();
   const player = usePlayer();
-  const [tracks, { refetch }] = createResource(() => auth.user()?.id, loadDailyMix);
-  const queue = () => tracks.error ? [] : tracks() ?? [];
+  const [tracks, { refetch }] = createResource(
+    () => [auth.user()?.id, musicData.libraryVersion()] as const,
+    ([uid]) => (uid ? loadDailyMix(uid) : Promise.resolve([])),
+  );
+  const queue = () =>
+    (tracks.error ? [] : tracks() ?? []).filter(
+      (tr) => !musicData.isTrackDeleted(tr.id, tr.album_id),
+    );
   return (
     <section class="motion-stage-in mx-auto grid w-full max-w-4xl gap-4">
       <div class="glass-panel flex flex-wrap items-center justify-between gap-4 rounded-2xl p-5">
@@ -68,11 +75,16 @@ export function ListeningHistoryPage() {
   const [clearOpen, setClearOpen] = createSignal(false);
   const [clearBusy, setClearBusy] = createSignal(false);
   const dayKey = (raw: string) => new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short' }).format(new Date(raw));
-  const dates = createMemo(() => [...new Set((history.error ? [] : history() ?? []).map((entry) => dayKey(entry.played_at)))]);
+  const visibleHistory = createMemo(() =>
+    (history.error ? [] : history() ?? []).filter(
+      (entry) => !musicData.isTrackDeleted(entry.track_id, entry.album_id),
+    ),
+  );
+  const dates = createMemo(() => [...new Set(visibleHistory().map((entry) => dayKey(entry.played_at)))]);
   const days = () => date() ? dates().filter((key) => key === date()) : dates();
   const byDay = createMemo(() => {
     const map = new Map<string, { entry: HistoryEntry; track: PlayableTrack }[]>();
-    for (const entry of (history.error ? [] : history() ?? [])) {
+    for (const entry of visibleHistory()) {
       const key = dayKey(entry.played_at);
       const list = map.get(key) ?? [];
       list.push({ entry, track: playable(entry) });

@@ -69,6 +69,10 @@ export function LibraryPage() {
 
   createEffect(() => { document.title = `${t('library')} | Vibe Music`; });
 
+  const visibleAlbums = () =>
+    albums().filter((al) => !musicData.isAlbumDeleted(al.id) && (!al.artist_id || !musicData.isArtistDeleted(al.artist_id)));
+  const visibleArtists = () => artists().filter((ar) => !musicData.isArtistDeleted(ar.id));
+
   const switchTab = (next: 'albums' | 'artists') => {
     setTab(next);
     setSearchParams({ tab: next === 'artists' ? 'artists' : undefined }, { replace: true });
@@ -372,7 +376,7 @@ export function LibraryPage() {
 
       <Show when={!loading() && !error() && tab() === 'albums'}>
         <Show
-          when={albums().length > 0}
+          when={visibleAlbums().length > 0}
           fallback={
             <StateView
               kind="empty"
@@ -384,7 +388,7 @@ export function LibraryPage() {
           <Show
             when={view() === 'grid'}
             fallback={
-              <VirtualCollection as="ul" items={albums()} class="divide-y divide-[var(--color-glass-border)]/50 rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
+              <VirtualCollection as="ul" items={visibleAlbums()} class="divide-y divide-[var(--color-glass-border)]/50 rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
                 {(al) => {
                   const lp = createLongPress({
                     onOpen: (pos) =>
@@ -454,7 +458,7 @@ export function LibraryPage() {
               </VirtualCollection>
             }
           >
-            <VirtualCollection grid items={albums()} class="grid gap-4">
+            <VirtualCollection grid items={visibleAlbums()} class="grid gap-4">
               {(al) => (
                 <MediaCard
                   href={`/albums/${encodeURIComponent(al.id)}`}
@@ -497,7 +501,7 @@ export function LibraryPage() {
 
       <Show when={!loading() && !error() && tab() === 'artists'}>
         <Show
-          when={artists().length > 0}
+          when={visibleArtists().length > 0}
           fallback={
             <StateView
               kind="empty"
@@ -509,7 +513,7 @@ export function LibraryPage() {
           <Show
             when={view() === 'grid'}
             fallback={
-              <VirtualCollection as="ul" items={artists()} class="divide-y divide-[var(--color-glass-border)]/50 rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
+              <VirtualCollection as="ul" items={visibleArtists()} class="divide-y divide-[var(--color-glass-border)]/50 rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
                 {(ar) => {
                   const lp = createLongPress({
                     onOpen: (pos) =>
@@ -583,7 +587,7 @@ export function LibraryPage() {
               </VirtualCollection>
             }
           >
-            <VirtualCollection grid items={artists()} class="grid gap-4">
+            <VirtualCollection grid items={visibleArtists()} class="grid gap-4">
               {(ar) => (
                 <MediaCard
                   href={`/artists/${encodeURIComponent(ar.id)}`}

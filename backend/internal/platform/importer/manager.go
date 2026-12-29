@@ -174,6 +174,7 @@ type youtubeJobOpts struct {
 	organize       bool
 	fetchMetadata  bool
 	explicitFolder bool
+	isPlaylist     bool
 	userMeta       audioMeta
 }
 
@@ -897,6 +898,7 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 							organize:       organize,
 							fetchMetadata:  fetchMeta,
 							explicitFolder: safeFolder != "",
+							isPlaylist:     true,
 							userMeta:       jobOverride,
 						}
 						if len(jobs) > ports.MaxPendingImports {
@@ -923,7 +925,7 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 		}
 		targetFolder := safeFolder
 		if targetFolder == "" && organize && jobOverride.hasOrgFields() {
-			targetFolder = buildArtistAlbumFolder(jobOverride)
+			targetFolder = buildArtistAlbumFolder(applyDefaultSingleAlbum(jobOverride, false))
 		}
 		jobs = append(jobs, &ports.ImportJob{
 			ID:           id,
@@ -946,6 +948,7 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 			organize:       organize,
 			fetchMetadata:  fetchMeta,
 			explicitFolder: safeFolder != "",
+			isPlaylist:     false,
 			userMeta:       jobOverride,
 		}
 	}
@@ -1226,17 +1229,29 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 		}
 
 		// Read tags embedded by yt-dlp when metadata fetching is enabled.
+		var probed audioMeta
 		if fileExists && opts.fetchMetadata {
-			probed := probeAudioTags(jobCtx, m.runner, finalPath)
+			probed = probeAudioTags(jobCtx, m.runner, finalPath)
 			metaUpdate = mergeAudioMeta(opts.userMeta, mergeAudioMeta(probed, metaUpdate))
 		}
+		// Standalone YouTube videos without an album tag group under their artist
+		// name instead of falling into Gonic's "Unknown Album".
+		metaUpdate = applyDefaultSingleAlbum(metaUpdate, opts.isPlaylist)
 
-		// Re-tag audio cleanly via stream-copy if user provided metadata overrides.
+		retagMeta := opts.userMeta
+		if !opts.isPlaylist && retagMeta.Album == "" && probed.Album == "" && metaUpdate.Album != "" {
+			retagMeta.Album = metaUpdate.Album
+		}
+		if !opts.isPlaylist && retagMeta.AlbumArtist == "" && probed.AlbumArtist == "" && metaUpdate.AlbumArtist != "" {
+			retagMeta.AlbumArtist = metaUpdate.AlbumArtist
+		}
+
+		// Re-tag audio cleanly via stream-copy if user provided overrides or a single needs an artist album tag.
 		_, ffErr := m.runner.LookPath("ffmpeg")
 		ffmpegAvailable := ffErr == nil
-		if fileExists && ffmpegAvailable && opts.userMeta.hasAny() && strings.EqualFold(filepath.Ext(finalPath), ".mp3") {
+		if fileExists && ffmpegAvailable && retagMeta.hasAny() && strings.EqualFold(filepath.Ext(finalPath), ".mp3") {
 			taggedPath := filepath.Join(filepath.Dir(finalPath), "."+job.ID+".retag.mp3")
-			ffArgs := buildFFmpegMetadataArgs(finalPath, "", taggedPath, false, opts.userMeta)
+			ffArgs := buildFFmpegMetadataArgs(finalPath, "", taggedPath, false, retagMeta)
 			if _, tagErr := runOutputInDir(jobCtx, m.runner, filepath.Dir(finalPath), "ffmpeg", ffArgs...); tagErr == nil {
 				_ = chmodPublicFile(taggedPath)
 				if rErr := os.Rename(taggedPath, finalPath); rErr == nil {

@@ -3,7 +3,7 @@ import { localizeError, t } from '../../lib/i18n';
 import { createExitPresence } from '../../lib/motion';
 import { ModalDialog } from '../../components/ModalDialog';
 import { SleepTimerControls } from './SleepTimerControls';
-import { Show, createSignal } from 'solid-js';
+import { Show, createSignal, onCleanup } from 'solid-js';
 import { A } from '@solidjs/router';
 import { formatDuration } from '../../lib/format';
 import { CoverArt } from '../../components/CoverArt';
@@ -23,6 +23,7 @@ import {
   SkipBackIcon,
   SkipForwardIcon,
   TimerIcon,
+  TrashIcon,
   VolumeIcon,
   VolumeMuteIcon,
   XIcon,
@@ -44,21 +45,38 @@ export function PlayerBar(props: PlayerBarProps) {
   const [scrubPreview, setScrubPreview] = createSignal<number | null>(null);
   const presence = createExitPresence(player.currentTrack);
 
-  // Mobile mini-player swipe gesture state
+  // Mobile mini-player swipe & hold-to-dismiss gesture state
+  const HOLD_DISMISS_DELAY_MS = 280;
+  const HOLD_MOVE_CANCEL_PX = 10;
+  const DISMISS_DRAG_THRESHOLD = -72;
   const [dragX, setDragX] = createSignal(0);
   const [dragY, setDragY] = createSignal(0);
   const [dragging, setDragging] = createSignal(false);
+  const [dismissArmed, setDismissArmed] = createSignal(false);
   let startX = 0;
   let startY = 0;
   let pointerId: number | null = null;
   let movedEnough = false;
+  let suppressExpandClick = false;
+  let holdTimer: number | undefined;
+
+  const clearHoldTimer = () => {
+    if (holdTimer !== undefined) {
+      window.clearTimeout(holdTimer);
+      holdTimer = undefined;
+    }
+  };
 
   const resetGesture = () => {
+    clearHoldTimer();
     setDragging(false);
-    setDragX(0);
-    setDragY(0);
+    setDismissArmed(false);
+    if (dragX() !== 0) setDragX(0);
+    if (dragY() !== 0) setDragY(0);
     pointerId = null;
   };
+
+  onCleanup(clearHoldTimer);
 
   return (
     <Show when={presence.value()}>
@@ -91,49 +109,76 @@ export function PlayerBar(props: PlayerBarProps) {
         };
 
         const dragHint = () => {
-          if (dragX() < -42) return 'Next track →';
-          if (dragX() > 42) return '← Previous';
-          if (dragY() < -34) return '↑ Expand';
-          if (dragY() > 38) return '↓ Dismiss';
+          if (dismissArmed()) return null;
+          if (dragX() < -42) return t('uiNextTrackHint');
+          if (dragX() > 42) return t('uiPreviousTrackHint');
+          if (dragY() < -34) return t('uiExpandHint');
+          if (dragY() > 38) return t('uiDismissHint');
           return null;
         };
+
+        const pastDismissThreshold = () => dismissArmed() && dragX() <= DISMISS_DRAG_THRESHOLD;
 
         return (
           <>
             <aside
               aria-label={t('uiAudioPlayer')}
               data-nav-hidden={props.navHidden ? 'true' : 'false'}
+              data-dismiss-armed={dismissArmed() ? 'true' : 'false'}
               inert={presence.leaving()}
               aria-hidden={presence.leaving() ? 'true' : undefined}
               data-leaving={presence.leaving() ? 'true' : undefined}
-              style={
-                dragging()
-                  ? {
-                      transform: `translate3d(${dragX()}px, ${dragY()}px, 0)`,
-                      opacity: dragY() > 16 ? Math.max(0.55, 1 - dragY() / 160) : 1,
-                      transition: 'none',
-                    }
-                  : undefined
-              }
-              class="glass-floating chrome-player swipe-pan-y fixed right-3 bottom-[5.125rem] left-3 z-30 overflow-hidden rounded-2xl md:static md:right-auto md:bottom-auto md:left-auto md:shrink-0 md:rounded-2xl"
+              class="chrome-player swipe-pan-y long-press-target fixed right-3 bottom-[5.125rem] left-3 z-30 overflow-hidden rounded-2xl md:static md:right-auto md:bottom-auto md:left-auto md:shrink-0 md:rounded-2xl"
               onPointerDown={(e) => {
-                // Only engage swipe gestures on narrow mobile viewports and non-slider controls.
+                // Only engage swipe gestures on narrow mobile viewports and non-transport controls.
                 if (typeof window !== 'undefined' && window.innerWidth >= 768) return;
-                if ((e.target as HTMLElement).closest('input, button')) {
+                const target = e.target as HTMLElement;
+                const interactive = target.closest('input, button');
+                if (interactive && !interactive.hasAttribute('data-player-drag-handle')) {
                   return;
                 }
+                clearHoldTimer();
                 pointerId = e.pointerId;
                 startX = e.clientX;
                 startY = e.clientY;
                 movedEnough = false;
-                setDragging(true);
+                suppressExpandClick = false;
+                setDismissArmed(false);
+                holdTimer = window.setTimeout(() => {
+                  holdTimer = undefined;
+                  if (pointerId === null || movedEnough) return;
+                  suppressExpandClick = true;
+                  setDismissArmed(true);
+                  setDragging(true);
+                  try {
+                    navigator.vibrate?.(12);
+                  } catch {
+                    // Ignore browsers blocking haptics.
+                  }
+                }, HOLD_DISMISS_DELAY_MS);
               }}
               onPointerMove={(e) => {
                 if (pointerId !== e.pointerId) return;
                 const dx = e.clientX - startX;
                 const dy = e.clientY - startY;
+                if (dismissArmed()) {
+                  movedEnough = true;
+                  try {
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                  } catch {
+                    // Ignore synthetic pointer events without active capture.
+                  }
+                  setDragX(Math.max(-180, Math.min(0, dx * 0.92)));
+                  setDragY(0);
+                  return;
+                }
+                if (!movedEnough && Math.hypot(dx, dy) > HOLD_MOVE_CANCEL_PX) {
+                  clearHoldTimer();
+                }
                 if (!movedEnough && Math.hypot(dx, dy) < 8) return;
                 movedEnough = true;
+                suppressExpandClick = true;
+                if (!dragging()) setDragging(true);
                 if (Math.abs(dx) >= Math.abs(dy)) {
                   setDragX(Math.max(-100, Math.min(100, dx * 0.72)));
                   setDragY(0);
@@ -144,10 +189,17 @@ export function PlayerBar(props: PlayerBarProps) {
               }}
               onPointerUp={(e) => {
                 if (pointerId !== e.pointerId) return;
+                const wasArmed = dismissArmed();
                 const dx = dragX();
                 const dy = dragY();
                 const didSwipe = movedEnough;
                 resetGesture();
+                if (wasArmed) {
+                  if (dx <= DISMISS_DRAG_THRESHOLD) {
+                    player.dismissPlayer();
+                  }
+                  return;
+                }
                 if (!didSwipe) return;
                 if (dx < -50) player.next();
                 else if (dx > 50) player.previous();
@@ -156,6 +208,41 @@ export function PlayerBar(props: PlayerBarProps) {
               }}
               onPointerCancel={resetGesture}
             >
+              {/* Mobile hold-and-swipe-left red dismiss reveal layer */}
+              <Show when={dismissArmed()}>
+                <div
+                  aria-hidden="true"
+                  data-ready={pastDismissThreshold() ? 'true' : 'false'}
+                  class="player-dismiss-rail absolute inset-0 z-0 flex items-center justify-end gap-2 rounded-2xl px-4 text-xs font-semibold md:hidden"
+                >
+                  <TrashIcon class="h-4.5 w-4.5 shrink-0" />
+                  <span>
+                    {pastDismissThreshold() ? t('uiReleaseToDismiss') : t('uiSwipeLeftToDismiss')}
+                  </span>
+                </div>
+              </Show>
+
+              <div
+                style={
+                  dragging()
+                    ? {
+                        transform: `translate3d(${dragX()}px, ${dragY()}px, 0)`,
+                        opacity:
+                          dismissArmed()
+                            ? Math.max(0.72, 1 + dragX() / 420)
+                            : dragY() > 16
+                              ? Math.max(0.55, 1 - dragY() / 160)
+                              : 1,
+                        transition: 'none',
+                      }
+                    : {
+                        transition: 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease',
+                      }
+                }
+                class={`glass-floating relative z-10 overflow-hidden rounded-2xl ${
+                  dismissArmed() ? 'ring-2 ring-[oklch(52%_0.19_25/0.8)]' : ''
+                }`}
+              >
               {/* Directional swipe gesture hint overlay on mobile */}
               <Show when={dragHint()}>
                 {(hint) => (
@@ -215,11 +302,16 @@ export function PlayerBar(props: PlayerBarProps) {
                 <div class="flex min-w-0 items-center gap-2">
                   <button
                     type="button"
+                    data-player-drag-handle="true"
                     aria-label={t('uiExpandNowPlayingControls')}
                     onClick={() => {
-                      if (!movedEnough) setExpanded(true);
+                      if (suppressExpandClick) {
+                        suppressExpandClick = false;
+                        return;
+                      }
+                      setExpanded(true);
                     }}
-                    class="group flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl text-left md:hidden"
+                    class="group long-press-target flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl text-left md:hidden"
                   >
                     <CoverArt
                       src={coverArtUrl(track().cover_art_id, 128)}
@@ -476,6 +568,7 @@ export function PlayerBar(props: PlayerBarProps) {
                     <XIcon class="h-3.5 w-3.5" />
                   </button>
                 </div>
+              </div>
               </div>
             </aside>
 

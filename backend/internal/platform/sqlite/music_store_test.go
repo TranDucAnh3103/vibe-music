@@ -238,3 +238,102 @@ func TestPlayHistoryDeduplicatesPerTrack(t *testing.T) {
 		t.Fatal("expected unique index violation on duplicate (user_id, track_id)")
 	}
 }
+
+func TestDeleteTrackAndAlbumRefsCleansResumeAndHistory(t *testing.T) {
+	ctx := context.Background()
+	_, _, store := setupTestMusicDB(t)
+
+	tr := ports.TrackSnapshot{TrackID: "tr-36", Title: "jR song_phone.mp3", AlbumID: "al-3", DurationSec: 19}
+	if err := store.AddFavorite(ctx, "u-a", tr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordPlay(ctx, "u-a", tr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreatePlaylist(ctx, "u-a", "pl-r", "Mix", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetPlaylistKind(ctx, "u-a", "pl-r", "podcast"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddPlaylistTrack(ctx, "u-a", "pl-r", "e-1", tr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveResume(ctx, "u-a", ports.PlaybackResume{Track: tr, Position: 12, PlaylistID: "pl-r"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.DeleteTrackRefs(ctx, "tr-36"); err != nil {
+		t.Fatalf("DeleteTrackRefs: %v", err)
+	}
+	if hist, _ := store.ListHistory(ctx, "u-a", 10, 0); len(hist) != 0 {
+		t.Fatalf("expected history cleared, got %+v", hist)
+	}
+	if favs, _ := store.ListFavorites(ctx, "u-a"); len(favs) != 0 {
+		t.Fatalf("expected favorites cleared, got %+v", favs)
+	}
+	if res, _ := store.GetResume(ctx, "u-a"); res != nil {
+		t.Fatalf("expected playback resume cleared, got %+v", res)
+	}
+	if sres, _ := store.GetSpokenResume(ctx, "u-a", "pl-r"); sres != nil {
+		t.Fatalf("expected spoken resume cleared, got %+v", sres)
+	}
+
+	// Re-seed under album al-9 and verify DeleteCollectionRefs cascades by album_id too.
+	tr2 := ports.TrackSnapshot{TrackID: "tr-99", Title: "Ghost", AlbumID: "al-9", DurationSec: 30}
+	if err := store.SaveCollection(ctx, "u-a", ports.SavedCollection{Kind: "album", ID: "al-9", Name: "Ghost Album"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordPlay(ctx, "u-a", tr2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveResume(ctx, "u-a", ports.PlaybackResume{Track: tr2, Position: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteCollectionRefs(ctx, "album", "al-9"); err != nil {
+		t.Fatalf("DeleteCollectionRefs: %v", err)
+	}
+	if hist, _ := store.ListHistory(ctx, "u-a", 10, 0); len(hist) != 0 {
+		t.Fatalf("expected album history cleared, got %+v", hist)
+	}
+	if res, _ := store.GetResume(ctx, "u-a"); res != nil {
+		t.Fatalf("expected album resume cleared, got %+v", res)
+	}
+
+	// Verify PurgeAllMediaRefs clears every media reference table atomically.
+	tr3 := ports.TrackSnapshot{TrackID: "tr-p", Title: "Purge", AlbumID: "al-p", DurationSec: 20}
+	if err := store.AddFavorite(ctx, "u-a", tr3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordPlay(ctx, "u-a", tr3); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveCollection(ctx, "u-a", ports.SavedCollection{Kind: "album", ID: "al-p", Name: "Purge Album"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddPlaylistTrack(ctx, "u-a", "pl-r", "e-2", tr3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveResume(ctx, "u-a", ports.PlaybackResume{Track: tr3, Position: 3, PlaylistID: "pl-r"}); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := store.PurgeAllMediaRefs(ctx)
+	if err != nil {
+		t.Fatalf("PurgeAllMediaRefs: %v", err)
+	}
+	if removed < 5 {
+		t.Fatalf("expected at least 5 purged rows, got %d", removed)
+	}
+	if favs, _ := store.ListFavorites(ctx, "u-a"); len(favs) != 0 {
+		t.Fatalf("expected favorites empty after purge, got %+v", favs)
+	}
+	if hist, _ := store.ListHistory(ctx, "u-a", 10, 0); len(hist) != 0 {
+		t.Fatalf("expected history empty after purge, got %+v", hist)
+	}
+	if res, _ := store.GetResume(ctx, "u-a"); res != nil {
+		t.Fatalf("expected resume empty after purge, got %+v", res)
+	}
+	if sres, _ := store.GetSpokenResume(ctx, "u-a", "pl-r"); sres != nil {
+		t.Fatalf("expected spoken resume empty after purge, got %+v", sres)
+	}
+}

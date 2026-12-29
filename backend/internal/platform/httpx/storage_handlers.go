@@ -56,6 +56,10 @@ func (h *StorageHandlers) HandleUpdateStorage(w http.ResponseWriter, r *http.Req
 		MaxUploadBytes: req.MaxUploadBytes,
 	})
 	if err != nil {
+		if errors.Is(err, ports.ErrStoragePathLocked) {
+			WriteError(w, r, http.StatusConflict, "STORAGE_PATH_LOCKED", err.Error())
+			return
+		}
 		if errors.Is(err, ports.ErrInvalidStorageConfig) {
 			WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 			return
@@ -70,4 +74,78 @@ func (h *StorageHandlers) HandleUpdateStorage(w http.ResponseWriter, r *http.Req
 		return
 	}
 	WriteJSON(w, http.StatusOK, status)
+}
+
+// HandleListStorageFiles handles GET /api/v1/admin/storage/files.
+func (h *StorageHandlers) HandleListStorageFiles(w http.ResponseWriter, r *http.Request) {
+	list, err := h.svc.ListFiles(r.Context())
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("list storage files failed",
+				slog.String("request_id", RequestIDFromContext(r.Context())),
+				slog.String("error", err.Error()),
+			)
+		}
+		WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list storage files")
+		return
+	}
+	WriteJSON(w, http.StatusOK, list)
+}
+
+type deleteStorageFilesRequest struct {
+	Paths []string `json:"paths"`
+}
+
+// HandleDeleteStorageFiles handles POST /api/v1/admin/storage/files/delete.
+func (h *StorageHandlers) HandleDeleteStorageFiles(w http.ResponseWriter, r *http.Request) {
+	var req deleteStorageFilesRequest
+	if err := decodeStrictJSON(r, &req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid request body")
+		return
+	}
+	res, err := h.svc.DeleteFiles(r.Context(), req.Paths)
+	if err != nil {
+		if errors.Is(err, ports.ErrInvalidStorageConfig) {
+			WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+			return
+		}
+		if h.log != nil {
+			h.log.Error("delete storage files failed",
+				slog.String("request_id", RequestIDFromContext(r.Context())),
+				slog.String("error", err.Error()),
+			)
+		}
+		WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to delete storage files")
+		return
+	}
+	WriteJSON(w, http.StatusOK, res)
+}
+
+type purgeStorageRequest struct {
+	Confirm string `json:"confirm"`
+}
+
+// HandlePurgeStorage handles POST /api/v1/admin/storage/purge.
+func (h *StorageHandlers) HandlePurgeStorage(w http.ResponseWriter, r *http.Request) {
+	var req purgeStorageRequest
+	if err := decodeStrictJSON(r, &req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid request body")
+		return
+	}
+	if req.Confirm != "DELETE" {
+		WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "confirmation text must be exactly DELETE")
+		return
+	}
+	res, err := h.svc.PurgeMusicStorage(r.Context())
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("purge storage failed",
+				slog.String("request_id", RequestIDFromContext(r.Context())),
+				slog.String("error", err.Error()),
+			)
+		}
+		WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to purge VPS storage")
+		return
+	}
+	WriteJSON(w, http.StatusOK, res)
 }

@@ -81,7 +81,53 @@ func TestManagerDefaultsAndUpdates(t *testing.T) {
 		t.Fatalf("expected 1 music file, got %d", status.Usage.MusicFileCount)
 	}
 
-	// Update quota to 25 GiB and customize VPS root & import subfolder.
+	// While song.mp3 exists, changing either path must fail with ErrStoragePathLocked,
+	// while changing quota and upload limit remains allowed.
+	if !status.Usage.RootPathLocked || !status.Usage.ImportSubpathLocked {
+		t.Fatalf("expected both path locks true when files exist, got %+v", status.Usage)
+	}
+	if _, err := mgr.UpdateSettings(ctx, ports.StorageSettingsUpdate{
+		VPSRootPath:    "/mnt/media/vibe",
+		ImportSubpath:  "imports",
+		QuotaBytes:     25 << 30,
+		MaxUploadBytes: 128 << 20,
+	}); !errors.Is(err, ports.ErrStoragePathLocked) {
+		t.Fatalf("expected ErrStoragePathLocked when changing root with files, got %v", err)
+	}
+	if _, err := mgr.UpdateSettings(ctx, ports.StorageSettingsUpdate{
+		VPSRootPath:    "/srv/vibe-music",
+		ImportSubpath:  "uploads/inbox",
+		QuotaBytes:     25 << 30,
+		MaxUploadBytes: 128 << 20,
+	}); !errors.Is(err, ports.ErrStoragePathLocked) {
+		t.Fatalf("expected ErrStoragePathLocked when changing import_subpath with files, got %v", err)
+	}
+	quotaOnly, err := mgr.UpdateSettings(ctx, ports.StorageSettingsUpdate{
+		VPSRootPath:    "/srv/vibe-music",
+		ImportSubpath:  "imports",
+		QuotaBytes:     25 << 30,
+		MaxUploadBytes: 128 << 20,
+	})
+	if err != nil {
+		t.Fatalf("expected quota-only update to succeed while locked, got %v", err)
+	}
+	if quotaOnly.Settings.QuotaBytes != 25<<30 {
+		t.Fatalf("expected updated 25 GiB quota, got %d", quotaOnly.Settings.QuotaBytes)
+	}
+
+	// Once music storage is empty, both path fields unlock and can be changed.
+	if err := os.Remove(filepath.Join(importDir, "song.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	emptyStatus, err := mgr.GetStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyStatus.Usage.RootPathLocked || emptyStatus.Usage.ImportSubpathLocked {
+		t.Fatalf("expected both path locks false when empty, got %+v", emptyStatus.Usage)
+	}
+
+	// Update VPS root & import subfolder now that storage is empty.
 	updated, err := mgr.UpdateSettings(ctx, ports.StorageSettingsUpdate{
 		VPSRootPath:    "/mnt/media/vibe",
 		ImportSubpath:  "uploads/inbox",
@@ -138,5 +184,103 @@ func TestCheckQuotaExceeded(t *testing.T) {
 	}
 	if err := mgr.CheckQuota(ctx, 2<<30); !errors.Is(err, ports.ErrStorageQuotaExceeded) {
 		t.Fatalf("expected ErrStorageQuotaExceeded, got %v", err)
+	}
+}
+
+type fakeMediaCleaner struct {
+	deletedTrackIDs []string
+	purgedCount     int64
+}
+
+func (f *fakeMediaCleaner) DeleteTrackRefs(_ context.Context, trackID string) error {
+	f.deletedTrackIDs = append(f.deletedTrackIDs, trackID)
+	return nil
+}
+
+func (f *fakeMediaCleaner) PurgeAllMediaRefs(_ context.Context) (int64, error) {
+	f.purgedCount = 7
+	return 7, nil
+}
+
+type fakeImportCleaner struct {
+	deletedPaths []string
+	purgedAll    int64
+}
+
+func (f *fakeImportCleaner) DeleteJobsByPaths(_ context.Context, relPaths []string) (int64, error) {
+	f.deletedPaths = append(f.deletedPaths, relPaths...)
+	return int64(len(relPaths) / 2), nil
+}
+
+func (f *fakeImportCleaner) DeleteAllJobs(_ context.Context) (int64, error) {
+	f.purgedAll = 3
+	return 3, nil
+}
+
+func TestListDeleteFilesAndPurgeMusicStorage(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	musicDir := filepath.Join(tmp, "music")
+	importDir := filepath.Join(musicDir, "imports")
+	albumDir := filepath.Join(importDir, "Artist", "Album")
+	if err := os.MkdirAll(albumDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f1 := filepath.Join(albumDir, "one.mp3")
+	f2 := filepath.Join(albumDir, "cover.jpg")
+	f3 := filepath.Join(importDir, "two.mp3")
+	for _, p := range []string{f1, f2, f3} {
+		if err := os.WriteFile(p, make([]byte, 512), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mediaCleaner := &fakeMediaCleaner{}
+	importCleaner := &fakeImportCleaner{}
+	mgr := NewManager(Config{
+		Store:             &memStorageStore{},
+		MediaCleaner:      mediaCleaner,
+		ImportCleaner:     importCleaner,
+		DefaultQuotaBytes: DefaultQuotaBytes,
+		MusicRootDir:      musicDir,
+	})
+
+	listed, err := mgr.ListFiles(ctx)
+	if err != nil {
+		t.Fatalf("ListFiles failed: %v", err)
+	}
+	if listed.TotalCount != 3 || len(listed.Files) != 3 {
+		t.Fatalf("expected 3 files, got %+v", listed)
+	}
+
+	// Targeted delete rejects traversal and deletes selected file + cleans import_jobs.
+	delRes, err := mgr.DeleteFiles(ctx, []string{"../escape.mp3", "imports/Artist/Album/one.mp3"})
+	if err != nil {
+		t.Fatalf("DeleteFiles failed: %v", err)
+	}
+	if delRes.DeletedFiles != 1 || len(delRes.Errors) != 1 {
+		t.Fatalf("unexpected DeleteFiles result: %+v", delRes)
+	}
+	if _, err := os.Stat(f1); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected %q removed", f1)
+	}
+	if !delRes.Status.Usage.RootPathLocked {
+		t.Fatal("expected root path still locked while remaining files exist")
+	}
+
+	// Force purge wipes remaining files + DB refs + unlocks path inputs.
+	purgeRes, err := mgr.PurgeMusicStorage(ctx)
+	if err != nil {
+		t.Fatalf("PurgeMusicStorage failed: %v", err)
+	}
+	if purgeRes.DeletedFiles != 2 || purgeRes.CleanedDBRows != 10 {
+		t.Fatalf("unexpected purge result: %+v", purgeRes)
+	}
+	if purgeRes.Status.Usage.MusicFileCount != 0 || purgeRes.Status.Usage.RootPathLocked || purgeRes.Status.Usage.ImportSubpathLocked {
+		t.Fatalf("expected empty unlocked storage after purge, got %+v", purgeRes.Status.Usage)
+	}
+	// Root and importDir folders remain intact.
+	if _, err := os.Stat(importDir); err != nil {
+		t.Fatalf("expected importDir preserved after purge: %v", err)
 	}
 }

@@ -54,6 +54,7 @@ export function FavoritesPage() {
     const q = filterText().trim().toLowerCase();
     const list = musicData
       .favorites()
+      .filter((f) => !musicData.isTrackDeleted(f.track_id, f.album_id))
       .map((f) => ({
         id: f.track_id,
         title: f.title || f.track_id,

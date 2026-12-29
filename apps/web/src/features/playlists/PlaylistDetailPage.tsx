@@ -121,10 +121,11 @@ export function PlaylistDetailPage() {
     const q = filterText().trim().toLowerCase();
     const list = (detail()?.tracks ?? []).filter(
       (t) =>
-        !q ||
-        (t.title || '').toLowerCase().includes(q) ||
-        t.artist.toLowerCase().includes(q) ||
-        t.album.toLowerCase().includes(q),
+        !musicData.isTrackDeleted(t.track_id, t.album_id) &&
+        (!q ||
+          (t.title || '').toLowerCase().includes(q) ||
+          t.artist.toLowerCase().includes(q) ||
+          t.album.toLowerCase().includes(q)),
     );
     switch (sortBy()) {
       case 'title':

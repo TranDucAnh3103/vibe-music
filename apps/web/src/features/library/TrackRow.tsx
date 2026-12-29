@@ -125,7 +125,11 @@ export function TrackRow(props: TrackRowProps) {
         const dx = e.clientX - touchStartX;
         const dy = e.clientY - touchStartY;
         if (!touchLockedHoriz) {
-          if (dx > 12 && dx > Math.abs(dy) * 1.4) {
+          if (Math.abs(dy) > 6 && Math.abs(dy) >= Math.abs(dx)) {
+            touchActive = false;
+            return;
+          }
+          if (dx > 14 && dx > Math.abs(dy) * 1.5) {
             touchLockedHoriz = true;
           } else {
             return;
@@ -139,7 +143,7 @@ export function TrackRow(props: TrackRowProps) {
         const dx = swipeX();
         touchActive = false;
         touchLockedHoriz = false;
-        setSwipeX(0);
+        if (dx !== 0) setSwipeX(0);
         if (dx >= 58) {
           player.addToQueue(props.track);
           toast.showToast(t('queuedTrack', [props.track.title]));
@@ -149,7 +153,7 @@ export function TrackRow(props: TrackRowProps) {
         longPress.onPointerCancel();
         touchActive = false;
         touchLockedHoriz = false;
-        setSwipeX(0);
+        if (swipeX() !== 0) setSwipeX(0);
       }}
       class={`swipe-pan-y long-press-target group relative cursor-pointer overflow-clip rounded-xl transition-colors ${
         props.dragOver ? 'drag-over-row' : ''

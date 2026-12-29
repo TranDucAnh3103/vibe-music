@@ -149,6 +149,44 @@ export interface StorageUsage {
   used_percent: number;
   quota_exceeded: boolean;
   music_file_count: number;
+  imports_file_count?: number | undefined;
+  root_path_locked?: boolean | undefined;
+  import_subpath_locked?: boolean | undefined;
+}
+
+export interface StorageFileEntry {
+  path: string;
+  name: string;
+  size_bytes: number;
+  modified_at: string;
+  ext: string;
+  is_audio: boolean;
+  in_imports: boolean;
+}
+
+export interface StorageFileList {
+  files: StorageFileEntry[];
+  total_count: number;
+  total_bytes: number;
+  truncated: boolean;
+}
+
+export interface StorageDeleteResult {
+  deleted_files: number;
+  freed_bytes: number;
+  missing_files: number;
+  cleaned_tracks: number;
+  cleaned_import_jobs: number;
+  deleted_paths: string[];
+  errors: string[];
+  status: StorageStatus;
+}
+
+export interface StoragePurgeResult {
+  deleted_files: number;
+  freed_bytes: number;
+  cleaned_db_rows: number;
+  status: StorageStatus;
 }
 
 export interface StoragePaths {
@@ -188,6 +226,32 @@ export async function updateAdminStorage(
   return apiJson<StorageStatus>('/api/v1/admin/storage', {
     method: 'PUT',
     body: payload,
+    csrfToken,
+  });
+}
+
+export async function fetchAdminStorageFiles(): Promise<StorageFileList> {
+  return apiJson<StorageFileList>('/api/v1/admin/storage/files');
+}
+
+export async function deleteAdminStorageFiles(
+  paths: string[],
+  csrfToken: string,
+): Promise<StorageDeleteResult> {
+  return apiJson<StorageDeleteResult>('/api/v1/admin/storage/files/delete', {
+    method: 'POST',
+    body: { paths },
+    csrfToken,
+  });
+}
+
+export async function purgeAdminStorage(
+  confirm: string,
+  csrfToken: string,
+): Promise<StoragePurgeResult> {
+  return apiJson<StoragePurgeResult>('/api/v1/admin/storage/purge', {
+    method: 'POST',
+    body: { confirm },
     csrfToken,
   });
 }

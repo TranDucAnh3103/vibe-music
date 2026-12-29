@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -32,11 +35,42 @@ const (
 
 	defaultVPSRootPath   = "/srv/vibe-music"
 	defaultImportSubpath = "imports"
+	maxListStorageFiles  = 1000
+	maxDeleteBatchFiles  = 500
 )
+
+var audioFileExts = map[string]struct{}{
+	".mp3":  {},
+	".flac": {},
+	".m4a":  {},
+	".ogg":  {},
+	".opus": {},
+	".wav":  {},
+	".aac":  {},
+	".wma":  {},
+	".alac": {},
+	".aiff": {},
+}
+
+// MediaRefCleaner removes orphaned user media references after VPS file deletion.
+type MediaRefCleaner interface {
+	DeleteTrackRefs(ctx context.Context, trackID string) error
+	PurgeAllMediaRefs(ctx context.Context) (int64, error)
+}
+
+// ImportJobCleaner removes orphaned import_jobs rows after VPS file deletion.
+type ImportJobCleaner interface {
+	DeleteJobsByPaths(ctx context.Context, relPaths []string) (int64, error)
+	DeleteAllJobs(ctx context.Context) (int64, error)
+}
 
 // Config configures the shared storage policy and quota manager.
 type Config struct {
 	Store             ports.StorageSettingsStore
+	MediaCleaner      MediaRefCleaner
+	ImportCleaner     ImportJobCleaner
+	Catalog           ports.MediaCatalogPort
+	Logger            *slog.Logger
 	DefaultVPSRoot    string
 	DefaultQuotaBytes int64
 	DefaultMaxUpload  int64
@@ -49,6 +83,10 @@ type Config struct {
 // Manager implements ports.StorageService with live disk-usage scanning and DB-backed overrides.
 type Manager struct {
 	store             ports.StorageSettingsStore
+	mediaCleaner      MediaRefCleaner
+	importCleaner     ImportJobCleaner
+	catalog           ports.MediaCatalogPort
+	log               *slog.Logger
 	defaultVPSRoot    string
 	defaultQuotaBytes int64
 	defaultMaxUpload  int64
@@ -77,6 +115,10 @@ func NewManager(cfg Config) *Manager {
 	}
 	return &Manager{
 		store:             cfg.Store,
+		mediaCleaner:      cfg.MediaCleaner,
+		importCleaner:     cfg.ImportCleaner,
+		catalog:           cfg.Catalog,
+		log:               cfg.Logger,
 		defaultVPSRoot:    vpsRoot,
 		defaultQuotaBytes: quota,
 		defaultMaxUpload:  maxUp,
@@ -138,6 +180,28 @@ func (m *Manager) UpdateSettings(ctx context.Context, upd ports.StorageSettingsU
 	}
 	if upd.MaxUploadBytes < MinUploadBytes || upd.MaxUploadBytes > MaxUploadBytes {
 		return nil, fmt.Errorf("%w: max_upload_bytes must be between 1 MiB and 256 MiB", ports.ErrInvalidStorageConfig)
+	}
+
+	// Enforce path immutability while stored music files exist on disk.
+	current, err := m.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	musicRoot := m.effectiveMusicRoot()
+	importDir := m.ResolveImportDir(ctx)
+	var musicBytes, importsBytes int64
+	var musicFiles, importsFiles int
+	if musicRoot != "" {
+		musicBytes, musicFiles = dirSize(ctx, musicRoot)
+	}
+	if importDir != "" {
+		importsBytes, importsFiles = dirSize(ctx, importDir)
+	}
+	if cleanRoot != current.VPSRootPath && (musicFiles > 0 || musicBytes > 0 || importsBytes > 0) {
+		return nil, fmt.Errorf("%w: vps_root_path cannot be changed while music storage contains files; delete stored files first", ports.ErrStoragePathLocked)
+	}
+	if cleanSub != current.ImportSubpath && (importsFiles > 0 || importsBytes > 0) {
+		return nil, fmt.Errorf("%w: import_subpath cannot be changed while the import folder contains files; delete stored files first", ports.ErrStoragePathLocked)
 	}
 
 	next := &ports.StorageSettings{
@@ -210,10 +274,16 @@ func (m *Manager) GetStatus(ctx context.Context) (*ports.StorageStatus, error) {
 		musicBytes, musicFiles = dirSize(ctx, musicRoot)
 	}
 
-	var importsBytes int64
+	var (
+		importsBytes int64
+		importsFiles int
+	)
 	if importDir != "" {
-		importsBytes, _ = dirSize(ctx, importDir)
+		importsBytes, importsFiles = dirSize(ctx, importDir)
 	}
+
+	rootLocked := musicFiles > 0 || musicBytes > 0 || importsBytes > 0
+	importLocked := importsFiles > 0 || importsBytes > 0
 
 	var dataBytes int64
 	if m.dataDir != "" {
@@ -248,16 +318,19 @@ func (m *Manager) GetStatus(ctx context.Context) (*ports.StorageStatus, error) {
 	return &ports.StorageStatus{
 		Settings: settings,
 		Usage: ports.StorageUsage{
-			MusicBytes:     musicBytes,
-			ImportsBytes:   importsBytes,
-			DataBytes:      dataBytes,
-			BackupsBytes:   backupsBytes,
-			TotalUsedBytes: totalUsed,
-			QuotaBytes:     settings.QuotaBytes,
-			RemainingBytes: remaining,
-			UsedPercent:    pct,
-			QuotaExceeded:  totalUsed >= settings.QuotaBytes,
-			MusicFileCount: musicFiles,
+			MusicBytes:          musicBytes,
+			ImportsBytes:        importsBytes,
+			DataBytes:           dataBytes,
+			BackupsBytes:        backupsBytes,
+			TotalUsedBytes:      totalUsed,
+			QuotaBytes:          settings.QuotaBytes,
+			RemainingBytes:      remaining,
+			UsedPercent:         pct,
+			QuotaExceeded:       totalUsed >= settings.QuotaBytes,
+			MusicFileCount:      musicFiles,
+			ImportsFileCount:    importsFiles,
+			RootPathLocked:      rootLocked,
+			ImportSubpathLocked: importLocked,
 		},
 		Paths: ports.StoragePaths{
 			ContainerMusicRoot:  musicRoot,
@@ -292,6 +365,381 @@ func (m *Manager) CheckQuota(ctx context.Context, incomingBytes int64) error {
 		)
 	}
 	return nil
+}
+
+func (m *Manager) effectiveMusicRoot() string {
+	if m.musicRootDir != "" {
+		return m.musicRootDir
+	}
+	return m.fallbackImportDir
+}
+
+// ListFiles returns a sorted, symlink-safe listing of regular files inside the VPS music root.
+func (m *Manager) ListFiles(ctx context.Context) (*ports.StorageFileList, error) {
+	settings, err := m.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	musicRoot := m.effectiveMusicRoot()
+	out := &ports.StorageFileList{
+		Files: make([]ports.StorageFileEntry, 0),
+	}
+	if musicRoot == "" {
+		return out, nil
+	}
+	importPrefix := strings.Trim(path.Clean(strings.ReplaceAll(settings.ImportSubpath, `\`, "/")), "/")
+	if importPrefix == "." {
+		importPrefix = ""
+	}
+	if _, statErr := os.Stat(musicRoot); errors.Is(statErr, os.ErrNotExist) {
+		return out, nil
+	}
+
+	err = filepath.WalkDir(musicRoot, func(fullPath string, d fs.DirEntry, walkErr error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if walkErr != nil || d == nil {
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 || d.IsDir() {
+			return nil
+		}
+		info, iErr := d.Info()
+		if iErr != nil {
+			return nil
+		}
+		rel, rErr := filepath.Rel(musicRoot, fullPath)
+		if rErr != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		if strings.HasPrefix(relSlash, "..") {
+			return nil
+		}
+		out.TotalCount++
+		out.TotalBytes += info.Size()
+		if len(out.Files) >= maxListStorageFiles {
+			out.Truncated = true
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(info.Name()))
+		_, isAudio := audioFileExts[ext]
+		inImports := importPrefix != "" && (strings.HasPrefix(relSlash, importPrefix+"/") || relSlash == importPrefix)
+		out.Files = append(out.Files, ports.StorageFileEntry{
+			Path:       relSlash,
+			Name:       info.Name(),
+			SizeBytes:  info.Size(),
+			ModifiedAt: info.ModTime().UTC(),
+			Ext:        ext,
+			IsAudio:    isAudio,
+			InImports:  inImports,
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list storage files: %w", err)
+	}
+	sort.Slice(out.Files, func(i, j int) bool {
+		return out.Files[i].Path < out.Files[j].Path
+	})
+	return out, nil
+}
+
+// DeleteFiles deletes one or more selected regular files strictly inside the VPS music root
+// and removes matching DB references (catalog tracks & import_jobs) to prevent orphan records.
+func (m *Manager) DeleteFiles(ctx context.Context, relPaths []string) (*ports.StorageDeleteResult, error) {
+	if len(relPaths) == 0 {
+		return nil, fmt.Errorf("%w: paths must contain at least 1 file", ports.ErrInvalidStorageConfig)
+	}
+	if len(relPaths) > maxDeleteBatchFiles {
+		return nil, fmt.Errorf("%w: cannot delete more than %d files at once", ports.ErrInvalidStorageConfig, maxDeleteBatchFiles)
+	}
+	settings, err := m.GetSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	musicRoot := m.effectiveMusicRoot()
+	if musicRoot == "" {
+		return nil, fmt.Errorf("%w: music root directory is not configured", ports.ErrInvalidStorageConfig)
+	}
+	realRoot, err := filepath.EvalSymlinks(musicRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			status, _ := m.GetStatus(ctx)
+			return &ports.StorageDeleteResult{
+				MissingFiles: len(relPaths),
+				DeletedPaths: []string{},
+				Errors:       []string{},
+				Status:       status,
+			}, nil
+		}
+		return nil, fmt.Errorf("resolve music root: %w", err)
+	}
+	importDir := m.ResolveImportDir(ctx)
+	importPrefix := strings.Trim(path.Clean(strings.ReplaceAll(settings.ImportSubpath, `\`, "/")), "/")
+
+	res := &ports.StorageDeleteResult{
+		DeletedPaths: make([]string, 0, len(relPaths)),
+		Errors:       make([]string, 0),
+	}
+	seen := make(map[string]struct{}, len(relPaths))
+	matchSet := make(map[string]struct{}, len(relPaths)*2)
+	importVariants := make([]string, 0, len(relPaths)*2)
+
+	for _, raw := range relPaths {
+		norm := strings.TrimSpace(strings.ReplaceAll(raw, `\`, "/"))
+		norm = strings.TrimPrefix(norm, "./")
+		if norm == "" || strings.HasPrefix(norm, "/") {
+			res.Errors = append(res.Errors, fmt.Sprintf("invalid path: %q", raw))
+			continue
+		}
+		cleaned := filepath.Clean(filepath.FromSlash(norm))
+		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+			res.Errors = append(res.Errors, fmt.Sprintf("invalid path: %q", raw))
+			continue
+		}
+		normSlash := filepath.ToSlash(cleaned)
+		if _, dup := seen[normSlash]; dup {
+			continue
+		}
+		seen[normSlash] = struct{}{}
+
+		candidate := filepath.Join(realRoot, cleaned)
+		if !insideRoot(realRoot, candidate) {
+			res.Errors = append(res.Errors, fmt.Sprintf("path escapes music root: %q", normSlash))
+			continue
+		}
+		info, lErr := os.Lstat(candidate)
+		if lErr != nil {
+			if errors.Is(lErr, os.ErrNotExist) {
+				res.MissingFiles++
+				res.DeletedPaths = append(res.DeletedPaths, normSlash)
+				addPathVariants(normSlash, importPrefix, matchSet, &importVariants)
+				continue
+			}
+			res.Errors = append(res.Errors, fmt.Sprintf("stat %q: %v", normSlash, lErr))
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			res.Errors = append(res.Errors, fmt.Sprintf("refusing to delete non-regular entry: %q", normSlash))
+			continue
+		}
+		realTarget, rErr := filepath.EvalSymlinks(candidate)
+		if rErr != nil || !insideRoot(realRoot, realTarget) {
+			res.Errors = append(res.Errors, fmt.Sprintf("path symlink escapes music root: %q", normSlash))
+			continue
+		}
+		size := info.Size()
+		if rmErr := os.Remove(realTarget); rmErr != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("delete %q: %v", normSlash, rmErr))
+			continue
+		}
+		res.DeletedFiles++
+		res.FreedBytes += size
+		res.DeletedPaths = append(res.DeletedPaths, normSlash)
+		addPathVariants(normSlash, importPrefix, matchSet, &importVariants)
+		pruneEmptyDirs(realRoot, importDir, filepath.Dir(realTarget))
+	}
+
+	if m.importCleaner != nil && len(importVariants) > 0 {
+		cleanedJobs, cErr := m.importCleaner.DeleteJobsByPaths(ctx, importVariants)
+		if cErr != nil {
+			if m.log != nil {
+				m.log.Warn("cleanup import jobs after storage delete failed", slog.String("error", cErr.Error()))
+			}
+		} else {
+			res.CleanedImportJobs = cleanedJobs
+		}
+	}
+
+	if m.mediaCleaner != nil && m.catalog != nil && len(matchSet) > 0 {
+		res.CleanedTracks = m.cleanMatchingCatalogTracks(ctx, matchSet)
+	}
+
+	m.triggerBestEffortScan(ctx)
+	status, err := m.GetStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res.Status = status
+	return res, nil
+}
+
+// PurgeMusicStorage force-removes all files and subdirectories strictly inside the VPS music root
+// and purges all user media references & import_jobs rows so zero orphan records remain.
+// User accounts, sessions, playlists, backups, and storage_settings are preserved.
+func (m *Manager) PurgeMusicStorage(ctx context.Context) (*ports.StoragePurgeResult, error) {
+	res := &ports.StoragePurgeResult{}
+	musicRoot := m.effectiveMusicRoot()
+	importDir := m.ResolveImportDir(ctx)
+
+	if musicRoot != "" {
+		if realRoot, err := filepath.EvalSymlinks(musicRoot); err == nil {
+			realImport := ""
+			if importDir != "" {
+				if ri, iErr := filepath.EvalSymlinks(importDir); iErr == nil {
+					realImport = ri
+				}
+			}
+			var dirs []string
+			_ = filepath.WalkDir(realRoot, func(fullPath string, d fs.DirEntry, walkErr error) error {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if walkErr != nil || d == nil {
+					return nil
+				}
+				if fullPath == realRoot {
+					return nil
+				}
+				if !insideRoot(realRoot, fullPath) {
+					return nil
+				}
+				if d.Type()&fs.ModeSymlink != 0 {
+					_ = os.Remove(fullPath)
+					return nil
+				}
+				if d.IsDir() {
+					if realImport == "" || fullPath != realImport {
+						dirs = append(dirs, fullPath)
+					}
+					return nil
+				}
+				info, iErr := d.Info()
+				var size int64
+				if iErr == nil {
+					size = info.Size()
+				}
+				if rmErr := os.Remove(fullPath); rmErr == nil {
+					res.DeletedFiles++
+					res.FreedBytes += size
+				}
+				return nil
+			})
+			// Remove empty subdirectories deepest-first while keeping musicRoot & importDir roots.
+			for i := len(dirs) - 1; i >= 0; i-- {
+				_ = os.Remove(dirs[i])
+			}
+			if importDir != "" && insideRoot(musicRoot, importDir) {
+				_ = os.MkdirAll(importDir, 0o755)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("resolve music root for purge: %w", err)
+		}
+	}
+
+	if m.mediaCleaner != nil {
+		cleaned, err := m.mediaCleaner.PurgeAllMediaRefs(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("purge media database references: %w", err)
+		}
+		res.CleanedDBRows += cleaned
+	}
+	if m.importCleaner != nil {
+		cleaned, err := m.importCleaner.DeleteAllJobs(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("purge import jobs: %w", err)
+		}
+		res.CleanedDBRows += cleaned
+	}
+
+	m.triggerBestEffortScan(ctx)
+	status, err := m.GetStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res.Status = status
+	return res, nil
+}
+
+func addPathVariants(normSlash, importPrefix string, matchSet map[string]struct{}, variants *[]string) {
+	matchSet[normSlash] = struct{}{}
+	*variants = append(*variants, normSlash)
+	if importPrefix != "" && importPrefix != "." && strings.HasPrefix(normSlash, importPrefix+"/") {
+		trimmed := strings.TrimPrefix(normSlash, importPrefix+"/")
+		if trimmed != "" {
+			matchSet[trimmed] = struct{}{}
+			*variants = append(*variants, trimmed)
+		}
+	}
+}
+
+func (m *Manager) cleanMatchingCatalogTracks(ctx context.Context, matchSet map[string]struct{}) int {
+	cleaned := 0
+	const pageSize = 200
+	for offset := 0; offset < 2000; offset += pageSize {
+		albums, err := m.catalog.GetAlbumList(ctx, ports.AlbumListQuery{
+			Type:   "alphabeticalByName",
+			Size:   pageSize,
+			Offset: offset,
+		})
+		if err != nil || len(albums) == 0 {
+			break
+		}
+		for _, al := range albums {
+			detail, dErr := m.catalog.GetAlbum(ctx, al.ID)
+			if dErr != nil || detail == nil {
+				continue
+			}
+			for _, tr := range detail.Tracks {
+				trPath := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(tr.Path)), "/")
+				if trPath == "" {
+					continue
+				}
+				if _, hit := matchSet[trPath]; !hit {
+					continue
+				}
+				if cErr := m.mediaCleaner.DeleteTrackRefs(ctx, tr.ID); cErr != nil {
+					if m.log != nil {
+						m.log.Warn("cleanup deleted track refs failed", slog.String("track_id", tr.ID), slog.String("error", cErr.Error()))
+					}
+					continue
+				}
+				cleaned++
+			}
+		}
+		if len(albums) < pageSize {
+			break
+		}
+	}
+	return cleaned
+}
+
+func (m *Manager) triggerBestEffortScan(ctx context.Context) {
+	if m.catalog == nil {
+		return
+	}
+	if _, err := m.catalog.StartScan(ctx); err != nil && !errors.Is(err, ports.ErrForbidden) && m.log != nil {
+		m.log.Warn("best-effort library scan after storage cleanup failed", slog.String("error", err.Error()))
+	}
+}
+
+func pruneEmptyDirs(realRoot, importDir, startDir string) {
+	realImport := ""
+	if importDir != "" {
+		if ri, err := filepath.EvalSymlinks(importDir); err == nil {
+			realImport = ri
+		}
+	}
+	cur := filepath.Clean(startDir)
+	for cur != realRoot && insideRoot(realRoot, cur) {
+		if realImport != "" && cur == realImport {
+			break
+		}
+		entries, err := os.ReadDir(cur)
+		if err != nil || len(entries) > 0 {
+			break
+		}
+		if err := os.Remove(cur); err != nil {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
 }
 
 func validateVPSRoot(raw string) (string, error) {

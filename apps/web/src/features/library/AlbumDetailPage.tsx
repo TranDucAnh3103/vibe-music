@@ -70,17 +70,24 @@ export function AlbumDetailPage() {
   });
 
   const playableTracks = createMemo<PlayableTrack[]>(() =>
-    (album()?.tracks ?? []).map((t) => ({
-      id: t.id,
-      title: t.title,
-      artist: t.artist || album()?.artist || '',
-      artist_id: t.artist_id || album()?.artist_id,
-      album: t.album || album()?.name || '',
-      album_id: t.album_id || album()?.id,
-      cover_art_id: t.cover_art_id || album()?.cover_art_id,
-      duration_sec: t.duration_sec,
-    })),
+    (album()?.tracks ?? [])
+      .filter((t) => !musicData.isTrackDeleted(t.id, t.album_id || album()?.id))
+      .map((t) => ({
+        id: t.id,
+        title: t.title,
+        artist: t.artist || album()?.artist || '',
+        artist_id: t.artist_id || album()?.artist_id,
+        album: t.album || album()?.name || '',
+        album_id: t.album_id || album()?.id,
+        cover_art_id: t.cover_art_id || album()?.cover_art_id,
+        duration_sec: t.duration_sec,
+      })),
   );
+
+  createEffect(() => {
+    const id = params.id;
+    if (id && musicData.isAlbumDeleted(id)) navigate('/library', { replace: true });
+  });
 
   createEffect(() => {
     const current = album();

@@ -433,3 +433,63 @@ func (s *ImportStore) DeleteCompletedJobs(ctx context.Context, userID string) (i
 	}
 	return affected, nil
 }
+
+// DeleteJobsByPaths removes any import jobs whose output_path or cover_path matches
+// one of the supplied normalized relative paths.
+func (s *ImportStore) DeleteJobsByPaths(ctx context.Context, relPaths []string) (int64, error) {
+	unique := make([]string, 0, len(relPaths))
+	seen := make(map[string]struct{}, len(relPaths))
+	for _, p := range relPaths {
+		if p == "" {
+			continue
+		}
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		seen[p] = struct{}{}
+		unique = append(unique, p)
+	}
+	if len(unique) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.db.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin delete import jobs by paths tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `DELETE FROM import_jobs WHERE output_path = ? OR cover_path = ?`)
+	if err != nil {
+		return 0, fmt.Errorf("prepare delete import jobs by paths: %w", err)
+	}
+	defer func() { _ = stmt.Close() }()
+
+	var total int64
+	for _, p := range unique {
+		res, execErr := stmt.ExecContext(ctx, p, p)
+		if execErr != nil {
+			return 0, fmt.Errorf("delete import jobs for %q: %w", p, execErr)
+		}
+		if affected, aErr := res.RowsAffected(); aErr == nil {
+			total += affected
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit delete import jobs by paths: %w", err)
+	}
+	return total, nil
+}
+
+// DeleteAllJobs removes every row from import_jobs across all users during an admin storage purge.
+func (s *ImportStore) DeleteAllJobs(ctx context.Context) (int64, error) {
+	res, err := s.db.Writer.ExecContext(ctx, `DELETE FROM import_jobs`)
+	if err != nil {
+		return 0, fmt.Errorf("delete all import jobs: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("delete all import jobs rows affected: %w", err)
+	}
+	return affected, nil
+}

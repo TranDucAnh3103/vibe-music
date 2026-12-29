@@ -89,6 +89,14 @@ export function ArtistDetailPage() {
     void warmDiscography();
   });
 
+  createEffect(() => {
+    const id = params.id;
+    if (id && musicData.isArtistDeleted(id)) navigate('/library?tab=artists', { replace: true });
+  });
+
+  const visibleAlbums = () =>
+    (artist()?.albums ?? []).filter((al) => !musicData.isAlbumDeleted(al.id));
+
   const playAlbumDirect = async (albumId: string) => {
     if (player.currentTrack()?.album_id === albumId) {
       player.togglePlayPause();
@@ -214,7 +222,7 @@ export function ArtistDetailPage() {
                 {t('uiDiscography')}
               </h2>
               <Show
-                when={ar().albums.length > 0}
+                when={visibleAlbums().length > 0}
                 fallback={
                   <StateView
                     kind="empty"
@@ -223,7 +231,7 @@ export function ArtistDetailPage() {
                   />
                 }
               >
-                <VirtualCollection grid items={ar().albums} class="grid gap-4">
+                <VirtualCollection grid items={visibleAlbums()} class="grid gap-4">
                   {(al) => (
                     <MediaCard
                       href={`/albums/${encodeURIComponent(al.id)}`}

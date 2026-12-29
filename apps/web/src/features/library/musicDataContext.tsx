@@ -3,6 +3,7 @@ import {
   createContext,
   createEffect,
   createSignal,
+  onCleanup,
   useContext,
   type Accessor,
   type JSX,
@@ -26,6 +27,12 @@ export interface MusicDataContextValue {
   libraryVersion: Accessor<number>;
   bumpLibraryVersion: () => void;
   isFavorite: (trackId: string) => boolean;
+  isTrackDeleted: (trackId: string, albumId?: string | undefined) => boolean;
+  isAlbumDeleted: (albumId: string) => boolean;
+  isArtistDeleted: (artistId: string) => boolean;
+  markTrackDeleted: (trackId: string) => void;
+  markAlbumDeleted: (albumId: string, trackIds?: readonly string[]) => void;
+  markArtistDeleted: (artistId: string, albumIds?: readonly string[], trackIds?: readonly string[]) => void;
   toggleFavorite: (track: TrackSnapshot) => Promise<void>;
   refreshFavorites: () => Promise<void>;
   refreshPlaylists: () => Promise<void>;
@@ -41,18 +48,116 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
   const [playlists, setPlaylists] = createSignal<Playlist[]>([]);
   const [favSet, setFavSet] = createSignal<Set<string>>(new Set());
   const [libraryVersion, setLibraryVersion] = createSignal(0);
+  const [deletedTrackIds, setDeletedTrackIds] = createSignal<Set<string>>(new Set());
+  const [deletedAlbumIds, setDeletedAlbumIds] = createSignal<Set<string>>(new Set());
+  const [deletedArtistIds, setDeletedArtistIds] = createSignal<Set<string>>(new Set());
+
+  let resyncTimer: number | undefined;
+  onCleanup(() => {
+    if (resyncTimer !== undefined) window.clearTimeout(resyncTimer);
+  });
+
   const bumpLibraryVersion = () => setLibraryVersion((v) => v + 1);
+
+  const clearDailyMixCache = () => {
+    const uid = auth.user()?.id;
+    if (!uid || typeof localStorage === 'undefined') return;
+    try {
+      localStorage.removeItem(`vibe-daily-mix:${uid}`);
+    } catch {
+      // Ignore storage restrictions.
+    }
+  };
+
+  // Re-sync after Gonic's 5s scan watcher finishes removing deleted files from its index.
+  const scheduleSettledResync = () => {
+    if (resyncTimer !== undefined) window.clearTimeout(resyncTimer);
+    resyncTimer = window.setTimeout(() => {
+      resyncTimer = undefined;
+      bumpLibraryVersion();
+    }, 5500);
+  };
 
   const syncFavorites = (items: FavoriteTrack[]) => {
     setFavorites(items);
     setFavSet(new Set(items.map((f) => f.track_id)));
   };
 
+  const isTrackDeleted = (trackId: string, albumId?: string | undefined) =>
+    deletedTrackIds().has(trackId) || (!!albumId && deletedAlbumIds().has(albumId));
+
+  const isAlbumDeleted = (albumId: string) => deletedAlbumIds().has(albumId);
+  const isArtistDeleted = (artistId: string) => deletedArtistIds().has(artistId);
+
+  const markTrackDeleted = (trackId: string) => {
+    setDeletedTrackIds((prev) => {
+      const next = new Set(prev);
+      next.add(trackId);
+      return next;
+    });
+    syncFavorites(favorites().filter((f) => f.track_id !== trackId));
+    clearDailyMixCache();
+    bumpLibraryVersion();
+    scheduleSettledResync();
+  };
+
+  const markAlbumDeleted = (albumId: string, trackIds: readonly string[] = []) => {
+    setDeletedAlbumIds((prev) => {
+      const next = new Set(prev);
+      next.add(albumId);
+      return next;
+    });
+    if (trackIds.length > 0) {
+      setDeletedTrackIds((prev) => {
+        const next = new Set(prev);
+        for (const id of trackIds) next.add(id);
+        return next;
+      });
+    }
+    const idSet = new Set(trackIds);
+    syncFavorites(favorites().filter((f) => f.album_id !== albumId && !idSet.has(f.track_id)));
+    clearDailyMixCache();
+    bumpLibraryVersion();
+    scheduleSettledResync();
+  };
+
+  const markArtistDeleted = (
+    artistId: string,
+    albumIds: readonly string[] = [],
+    trackIds: readonly string[] = [],
+  ) => {
+    setDeletedArtistIds((prev) => {
+      const next = new Set(prev);
+      next.add(artistId);
+      return next;
+    });
+    if (albumIds.length > 0) {
+      setDeletedAlbumIds((prev) => {
+        const next = new Set(prev);
+        for (const id of albumIds) next.add(id);
+        return next;
+      });
+    }
+    if (trackIds.length > 0) {
+      setDeletedTrackIds((prev) => {
+        const next = new Set(prev);
+        for (const id of trackIds) next.add(id);
+        return next;
+      });
+    }
+    const alSet = new Set(albumIds);
+    const trSet = new Set(trackIds);
+    syncFavorites(favorites().filter((f) => !(f.album_id && alSet.has(f.album_id)) && !trSet.has(f.track_id)));
+    clearDailyMixCache();
+    bumpLibraryVersion();
+    scheduleSettledResync();
+  };
+
   const refreshFavorites = async () => {
     if (auth.status() !== 'authenticated') return;
     try {
       const items = await fetchFavorites();
-      syncFavorites(items);
+      syncFavorites(items.filter((f) => !isTrackDeleted(f.track_id, f.album_id)));
     } catch {
       // Surface errors on dedicated pages; keep shell stable.
     }
@@ -76,6 +181,13 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
     } else if (st === 'unauthenticated') {
       syncFavorites([]);
       setPlaylists([]);
+      setDeletedTrackIds(new Set<string>());
+      setDeletedAlbumIds(new Set<string>());
+      setDeletedArtistIds(new Set<string>());
+      if (resyncTimer !== undefined) {
+        window.clearTimeout(resyncTimer);
+        resyncTimer = undefined;
+      }
     }
   });
 
@@ -125,6 +237,12 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
         libraryVersion,
         bumpLibraryVersion,
         isFavorite,
+        isTrackDeleted,
+        isAlbumDeleted,
+        isArtistDeleted,
+        markTrackDeleted,
+        markAlbumDeleted,
+        markArtistDeleted,
         toggleFavorite,
         refreshFavorites,
         refreshPlaylists,
@@ -134,6 +252,10 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
       {props.children}
     </MusicDataContext.Provider>
   );
+}
+
+export function useOptionalMusicData(): MusicDataContextValue | undefined {
+  return useContext(MusicDataContext);
 }
 
 export function useMusicData(): MusicDataContextValue {

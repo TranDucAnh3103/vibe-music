@@ -197,12 +197,16 @@ func (h *LibraryCRUDHandlers) HandleUpdateTrack(w http.ResponseWriter, r *http.R
 		return
 	}
 	if h.music != nil {
-		_ = h.music.SyncTrackSnapshot(r.Context(), trackID, patch.Title, patch.Artist, patch.Album)
+		if sErr := h.music.SyncTrackSnapshot(r.Context(), trackID, patch.Title, patch.Artist, patch.Album); sErr != nil && h.log != nil {
+			h.log.Warn("failed to sync track snapshot after update", slog.String("track_id", trackID), slog.String("error", sErr.Error()))
+		}
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "scanning": true})
 }
 
 // HandleDeleteTrack handles DELETE /api/v1/library/tracks/{id} (admin + CSRF).
+// It is idempotent: if the track or file is already absent from Gonic/disk, it still
+// purges stale app-owned references (favorites, playlists, history, resume) and returns 200.
 func (h *LibraryCRUDHandlers) HandleDeleteTrack(w http.ResponseWriter, r *http.Request) {
 	if !h.ready(w, r) {
 		return
@@ -212,19 +216,41 @@ func (h *LibraryCRUDHandlers) HandleDeleteTrack(w http.ResponseWriter, r *http.R
 		WriteError(w, r, http.StatusBadRequest, "INVALID_ID", "track id is required")
 		return
 	}
+	deleted := 0
+	fileMissing := false
 	track, err := h.catalog.GetTrack(r.Context(), trackID)
-	if err != nil {
+	switch {
+	case errors.Is(err, ports.ErrNotFound):
+		fileMissing = true
+	case err != nil:
 		h.mapErr(w, r, "get_track_for_delete", err)
 		return
-	}
-	if err := h.editor.DeleteTrackFile(r.Context(), track.Path); err != nil {
-		h.mapErr(w, r, "delete_track_file", err)
-		return
+	case track.Path != "":
+		if dErr := h.editor.DeleteTrackFile(r.Context(), track.Path); dErr != nil {
+			if errors.Is(dErr, ports.ErrNotFound) {
+				fileMissing = true
+			} else {
+				h.mapErr(w, r, "delete_track_file", dErr)
+				return
+			}
+		} else {
+			deleted = 1
+		}
+	default:
+		fileMissing = true
 	}
 	if h.music != nil {
-		_ = h.music.DeleteTrackRefs(r.Context(), trackID)
+		if cErr := h.music.DeleteTrackRefs(r.Context(), trackID); cErr != nil {
+			h.mapErr(w, r, "delete_track_refs", cErr)
+			return
+		}
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "deleted": 1})
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"status":       "ok",
+		"deleted":      deleted,
+		"cleaned_refs": h.music != nil,
+		"file_missing": fileMissing,
+	})
 }
 
 // HandleUpdateAlbum handles PATCH /api/v1/library/albums/{id} (admin + CSRF).
@@ -284,6 +310,7 @@ func (h *LibraryCRUDHandlers) HandleUpdateAlbum(w http.ResponseWriter, r *http.R
 }
 
 // HandleDeleteAlbum handles DELETE /api/v1/library/albums/{id} (admin + CSRF).
+// It is idempotent and always purges orphaned SQLite track/collection/resume references.
 func (h *LibraryCRUDHandlers) HandleDeleteAlbum(w http.ResponseWriter, r *http.Request) {
 	if !h.ready(w, r) {
 		return
@@ -293,29 +320,49 @@ func (h *LibraryCRUDHandlers) HandleDeleteAlbum(w http.ResponseWriter, r *http.R
 		WriteError(w, r, http.StatusBadRequest, "INVALID_ID", "album id is required")
 		return
 	}
+	deleted := 0
+	fileMissing := false
 	detail, err := h.catalog.GetAlbum(r.Context(), albumID)
-	if err != nil {
+	switch {
+	case errors.Is(err, ports.ErrNotFound):
+		fileMissing = true
+	case err != nil:
 		h.mapErr(w, r, "get_album_for_delete", err)
 		return
-	}
-	deleted := 0
-	for _, tr := range detail.Tracks {
-		if tr.Path == "" {
-			continue
-		}
-		if dErr := h.editor.DeleteTrackFile(r.Context(), tr.Path); dErr != nil && !errors.Is(dErr, ports.ErrNotFound) {
-			h.mapErr(w, r, "delete_album_track", dErr)
-			return
-		}
-		deleted++
-		if h.music != nil {
-			_ = h.music.DeleteTrackRefs(r.Context(), tr.ID)
+	default:
+		for _, tr := range detail.Tracks {
+			if tr.Path != "" {
+				if dErr := h.editor.DeleteTrackFile(r.Context(), tr.Path); dErr != nil {
+					if errors.Is(dErr, ports.ErrNotFound) {
+						fileMissing = true
+					} else {
+						h.mapErr(w, r, "delete_album_track", dErr)
+						return
+					}
+				} else {
+					deleted++
+				}
+			}
+			if h.music != nil {
+				if cErr := h.music.DeleteTrackRefs(r.Context(), tr.ID); cErr != nil {
+					h.mapErr(w, r, "delete_album_track_refs", cErr)
+					return
+				}
+			}
 		}
 	}
 	if h.music != nil {
-		_ = h.music.DeleteCollectionRefs(r.Context(), "album", albumID)
+		if cErr := h.music.DeleteCollectionRefs(r.Context(), "album", albumID); cErr != nil {
+			h.mapErr(w, r, "delete_album_collection_refs", cErr)
+			return
+		}
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "deleted": deleted})
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"status":       "ok",
+		"deleted":      deleted,
+		"cleaned_refs": h.music != nil,
+		"file_missing": fileMissing,
+	})
 }
 
 // HandleUpdateArtist handles PATCH /api/v1/library/artists/{id} (admin + CSRF).
@@ -381,6 +428,7 @@ func (h *LibraryCRUDHandlers) HandleUpdateArtist(w http.ResponseWriter, r *http.
 }
 
 // HandleDeleteArtist handles DELETE /api/v1/library/artists/{id} (admin + CSRF).
+// It is idempotent and always purges orphaned SQLite track/album/artist/resume references.
 func (h *LibraryCRUDHandlers) HandleDeleteArtist(w http.ResponseWriter, r *http.Request) {
 	if !h.ready(w, r) {
 		return
@@ -390,40 +438,66 @@ func (h *LibraryCRUDHandlers) HandleDeleteArtist(w http.ResponseWriter, r *http.
 		WriteError(w, r, http.StatusBadRequest, "INVALID_ID", "artist id is required")
 		return
 	}
-	detail, err := h.catalog.GetArtist(r.Context(), artistID)
-	if err != nil {
-		h.mapErr(w, r, "get_artist_for_delete", err)
-		return
-	}
 	seenPaths := make(map[string]struct{})
 	deleted := 0
-	for _, al := range detail.Albums {
-		alDetail, aErr := h.catalog.GetAlbum(r.Context(), al.ID)
-		if aErr != nil {
-			continue
-		}
-		for _, tr := range alDetail.Tracks {
-			if tr.Path != "" {
-				if _, dup := seenPaths[tr.Path]; dup {
-					continue
+	fileMissing := false
+	detail, err := h.catalog.GetArtist(r.Context(), artistID)
+	switch {
+	case errors.Is(err, ports.ErrNotFound):
+		fileMissing = true
+	case err != nil:
+		h.mapErr(w, r, "get_artist_for_delete", err)
+		return
+	default:
+		for _, al := range detail.Albums {
+			alDetail, aErr := h.catalog.GetAlbum(r.Context(), al.ID)
+			if aErr != nil {
+				if errors.Is(aErr, ports.ErrNotFound) {
+					fileMissing = true
 				}
-				seenPaths[tr.Path] = struct{}{}
-				if dErr := h.editor.DeleteTrackFile(r.Context(), tr.Path); dErr != nil && !errors.Is(dErr, ports.ErrNotFound) {
-					h.mapErr(w, r, "delete_artist_track", dErr)
-					return
+			} else {
+				for _, tr := range alDetail.Tracks {
+					if tr.Path != "" {
+						if _, dup := seenPaths[tr.Path]; !dup {
+							seenPaths[tr.Path] = struct{}{}
+							if dErr := h.editor.DeleteTrackFile(r.Context(), tr.Path); dErr != nil {
+								if errors.Is(dErr, ports.ErrNotFound) {
+									fileMissing = true
+								} else {
+									h.mapErr(w, r, "delete_artist_track", dErr)
+									return
+								}
+							} else {
+								deleted++
+							}
+						}
+					}
+					if h.music != nil {
+						if cErr := h.music.DeleteTrackRefs(r.Context(), tr.ID); cErr != nil {
+							h.mapErr(w, r, "delete_artist_track_refs", cErr)
+							return
+						}
+					}
 				}
-				deleted++
 			}
 			if h.music != nil {
-				_ = h.music.DeleteTrackRefs(r.Context(), tr.ID)
+				if cErr := h.music.DeleteCollectionRefs(r.Context(), "album", al.ID); cErr != nil {
+					h.mapErr(w, r, "delete_artist_album_refs", cErr)
+					return
+				}
 			}
-		}
-		if h.music != nil {
-			_ = h.music.DeleteCollectionRefs(r.Context(), "album", al.ID)
 		}
 	}
 	if h.music != nil {
-		_ = h.music.DeleteCollectionRefs(r.Context(), "artist", artistID)
+		if cErr := h.music.DeleteCollectionRefs(r.Context(), "artist", artistID); cErr != nil {
+			h.mapErr(w, r, "delete_artist_collection_refs", cErr)
+			return
+		}
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"status": "ok", "deleted": deleted})
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"status":       "ok",
+		"deleted":      deleted,
+		"cleaned_refs": h.music != nil,
+		"file_missing": fileMissing,
+	})
 }

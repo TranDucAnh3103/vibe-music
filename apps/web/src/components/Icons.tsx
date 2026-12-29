@@ -580,3 +580,12 @@ export const DownloadIcon = (props: IconProps) =>
       <line x1="12" y1="15" x2="12" y2="3" />
     </>,
   );
+
+export const LockIcon = (props: IconProps) =>
+  baseSvg(
+    props,
+    <>
+      <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+    </>,
+  );

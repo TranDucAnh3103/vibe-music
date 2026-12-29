@@ -228,3 +228,63 @@ func TestLibraryCRUDHandlers_TrackAndAlbumAndArtist(t *testing.T) {
 		t.Fatalf("unconfigured status = %d, want 503", uRec.Code)
 	}
 }
+
+func TestLibraryCRUDHandlers_IdempotentGhostDeleteCleansRefs(t *testing.T) {
+	cat := &stubCatalog{
+		tracks: map[string]*ports.Track{},
+		albums: map[string]*ports.AlbumDetail{
+			"al-empty-path": {
+				Album: ports.Album{ID: "al-empty-path", Name: "Ghost Album"},
+				Tracks: []ports.Track{
+					{ID: "tr-no-path", Path: ""},
+				},
+			},
+		},
+		artists: map[string]*ports.ArtistDetail{},
+	}
+	editor := &stubLibraryEditor{}
+	music := &stubMusicRefCleaner{}
+	h := NewLibraryCRUDHandlers(cat, editor, music, nil)
+
+	// Deleting missing track returns 200 and still purges SQLite refs.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/library/tracks/tr-ghost", nil)
+	req.SetPathValue("id", "tr-ghost")
+	rec := httptest.NewRecorder()
+	h.HandleDeleteTrack(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ghost track delete status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if len(music.deletedRefs) != 1 || music.deletedRefs[0] != "tr-ghost" {
+		t.Fatalf("expected ghost track refs cleaned, got %v", music.deletedRefs)
+	}
+
+	// Deleting album with empty track path still cleans both track and album refs.
+	music.deletedRefs = nil
+	music.deletedCols = nil
+	alReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/library/albums/al-empty-path", nil)
+	alReq.SetPathValue("id", "al-empty-path")
+	alRec := httptest.NewRecorder()
+	h.HandleDeleteAlbum(alRec, alReq)
+	if alRec.Code != http.StatusOK {
+		t.Fatalf("album empty-path delete status = %d, want 200", alRec.Code)
+	}
+	if len(music.deletedRefs) != 1 || music.deletedRefs[0] != "tr-no-path" {
+		t.Fatalf("expected tr-no-path refs cleaned, got %v", music.deletedRefs)
+	}
+	if len(music.deletedCols) != 1 || music.deletedCols[0] != "album:al-empty-path" {
+		t.Fatalf("expected album collection refs cleaned, got %v", music.deletedCols)
+	}
+
+	// Deleting already-missing album cleans collection refs and returns 200.
+	music.deletedCols = nil
+	missingAl := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/library/albums/al-gone", nil)
+	missingAl.SetPathValue("id", "al-gone")
+	missingAlRec := httptest.NewRecorder()
+	h.HandleDeleteAlbum(missingAlRec, missingAl)
+	if missingAlRec.Code != http.StatusOK {
+		t.Fatalf("ghost album delete status = %d, want 200", missingAlRec.Code)
+	}
+	if len(music.deletedCols) != 1 || music.deletedCols[0] != "album:al-gone" {
+		t.Fatalf("expected album:al-gone cleaned, got %v", music.deletedCols)
+	}
+}

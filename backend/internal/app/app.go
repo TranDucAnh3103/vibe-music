@@ -189,6 +189,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	storageStore := sqlite.NewStorageStore(db)
 	storageMgr := storage.NewManager(storage.Config{
 		Store:             storageStore,
+		MediaCleaner:      musicStore,
+		ImportCleaner:     importStore,
+		Catalog:           catalogPort,
+		Logger:            log,
 		DefaultVPSRoot:    cfg.VPSStorageRoot,
 		DefaultQuotaBytes: cfg.StorageQuotaBytes,
 		DefaultMaxUpload:  cfg.ImportMaxUploadBytes,
@@ -361,6 +365,9 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("GET /api/v1/admin/library/scan/status", adminRead(libraryHandlers.HandleScanStatus))
 	mux.Handle("GET /api/v1/admin/storage", adminRead(storageHandlers.HandleGetStorage))
 	mux.Handle("PUT /api/v1/admin/storage", adminMut(storageHandlers.HandleUpdateStorage))
+	mux.Handle("GET /api/v1/admin/storage/files", adminRead(storageHandlers.HandleListStorageFiles))
+	mux.Handle("POST /api/v1/admin/storage/files/delete", adminMut(storageHandlers.HandleDeleteStorageFiles))
+	mux.Handle("POST /api/v1/admin/storage/purge", adminMut(storageHandlers.HandlePurgeStorage))
 
 	// Streaming proxy route is now protected behind Step 9 AuthN (Phase 3) and seek rate limiter.
 	streamProxy := gonic.NewStreamProxy(gonic.StreamProxyConfig{

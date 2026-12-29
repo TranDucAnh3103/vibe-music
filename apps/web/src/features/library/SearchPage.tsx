@@ -350,8 +350,23 @@ export function SearchPage() {
     }
   };
 
+  const visibleResult = createMemo<SearchResult | null>(() => {
+    const r = result();
+    if (!r) return null;
+    return {
+      ...r,
+      tracks: r.tracks.filter((t) => !musicData.isTrackDeleted(t.id, t.album_id)),
+      albums: r.albums.filter((al) => !musicData.isAlbumDeleted(al.id) && (!al.artist_id || !musicData.isArtistDeleted(al.artist_id))),
+      artists: r.artists.filter((ar) => !musicData.isArtistDeleted(ar.id)),
+    };
+  });
+  const visibleBrowseAlbums = () =>
+    browseAlbums().filter((al) => !musicData.isAlbumDeleted(al.id) && (!al.artist_id || !musicData.isArtistDeleted(al.artist_id)));
+  const visibleBrowseArtists = () =>
+    browseArtists().filter((ar) => !musicData.isArtistDeleted(ar.id));
+
   const playableTracks = createMemo<PlayableTrack[]>(() =>
-    (result()?.tracks ?? []).map((t) => ({
+    (visibleResult()?.tracks ?? []).map((t) => ({
       id: t.id,
       title: t.title,
       artist: t.artist,
@@ -363,7 +378,7 @@ export function SearchPage() {
   );
 
   const hasMatches = () => {
-    const r = result();
+    const r = visibleResult();
     return !!r && (r.tracks.length > 0 || r.albums.length > 0 || r.artists.length > 0);
   };
 
@@ -382,7 +397,7 @@ export function SearchPage() {
   };
 
   const topResult = () => {
-    const r = result();
+    const r = visibleResult();
     if (!r) return null;
     if (r.tracks[0]) {
       const t = r.tracks[0];
@@ -542,13 +557,13 @@ export function SearchPage() {
               </section>
             </Show>
 
-            <Show when={browseArtists().length > 0}>
+            <Show when={visibleBrowseArtists().length > 0}>
               <section class="flex flex-col gap-3">
                 <h2 class="text-lg font-semibold tracking-tight text-[var(--color-text)]">
                   {t('browseArtists')}
                 </h2>
                 <div class="mobile-control-row flex min-w-0 gap-2 overflow-x-auto overscroll-x-contain pb-1">
-                  <For each={browseArtists()}>
+                  <For each={visibleBrowseArtists()}>
                     {(ar) => (
                       <button
                         type="button"
@@ -572,13 +587,13 @@ export function SearchPage() {
               </section>
             </Show>
 
-            <Show when={browseAlbums().length > 0}>
+            <Show when={visibleBrowseAlbums().length > 0}>
               <section class="flex flex-col gap-3">
                 <h2 class="text-lg font-semibold tracking-tight text-[var(--color-text)]">
                   {translate('uiExploreAlbums')}
                 </h2>
                 <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-                  <For each={browseAlbums()}>
+                  <For each={visibleBrowseAlbums()}>
                     {(al) => (
                       <MediaCard
                         href={`/albums/${encodeURIComponent(al.id)}`}
@@ -608,7 +623,7 @@ export function SearchPage() {
       </Show>
 
       {/* Spotify Top Result + Tracks Split Layout */}
-      <Show when={!loading() && !error() && hasMatches() && result()}>
+      <Show when={!loading() && !error() && hasMatches() && visibleResult()}>
         {(r) => (
           <div class="flex flex-col gap-7">
             <Show when={filter() === 'all'}>

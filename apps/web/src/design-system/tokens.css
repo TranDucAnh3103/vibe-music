@@ -421,7 +421,7 @@ h3 {
   overflow-x: auto;
   scroll-snap-type: x proximity;
   overscroll-behavior-x: contain;
-  touch-action: pan-x;
+  touch-action: pan-x pan-y;
   scrollbar-width: none;
 }
 
@@ -448,6 +448,9 @@ h3 {
   .pressable:active:not(:disabled) {
     transform: scale(0.96);
   }
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
   .pressable-card:active {
     transform: scale(0.985);
   }
@@ -1539,6 +1542,32 @@ progress.import-progress::-moz-progress-bar {
         opacity: 0;
       }
     }
+  }
+}
+
+/* Mobile mini-player hold-and-swipe-left destructive dismiss backdrop */
+.player-dismiss-rail {
+  background-color: oklch(48% 0.19 25);
+  color: oklch(98% 0.01 25);
+}
+
+/* Android right-edge swipe-back frosted indicator (GPU-only transform + opacity) */
+.edge-back-indicator {
+  will-change: transform, opacity;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.edge-back-indicator[data-armed="true"] {
+  background-color: var(--color-accent);
+  color: var(--color-accent-contrast);
+  border-color: transparent;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .edge-back-indicator {
+    background-color: var(--color-canvas);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
 

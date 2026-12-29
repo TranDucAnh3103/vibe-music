@@ -97,6 +97,7 @@ export interface PlayerContextValue {
   playNext: (track: PlayableTrack) => void;
   removeFromQueue: (index: number) => void;
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
+  purgeTracks: (trackIds: readonly string[], albumIds?: readonly string[], artistIds?: readonly string[]) => void;
   clearQueue: () => void;
   dismissPlayer: () => void;
   restoreDismissed: () => void;
@@ -1287,6 +1288,88 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     toast.showToast(translate('uiQueueCleared'));
   };
 
+  const purgeTracks = (
+    trackIds: readonly string[],
+    albumIds: readonly string[] = [],
+    artistIds: readonly string[] = [],
+  ) => {
+    const trSet = new Set(trackIds);
+    const alSet = new Set(albumIds);
+    const arSet = new Set(artistIds);
+    const matches = (t: PlayableTrack) =>
+      trSet.has(t.id) ||
+      (!!t.album_id && alSet.has(t.album_id)) ||
+      (!!t.artist_id && arSet.has(t.artist_id));
+
+    if (dismissedSnapshot) {
+      const remainingDismissed = dismissedSnapshot.queue.filter((t) => !matches(t));
+      if (remainingDismissed.length === 0) {
+        dismissedSnapshot = null;
+      } else {
+        const curDismissed = dismissedSnapshot.queue[dismissedSnapshot.currentIndex];
+        const nextIdx = curDismissed && !matches(curDismissed)
+          ? remainingDismissed.findIndex((t) => t.id === curDismissed.id)
+          : 0;
+        dismissedSnapshot = {
+          queue: remainingDismissed,
+          originalQueue: dismissedSnapshot.originalQueue.filter((t) => !matches(t)),
+          currentIndex: Math.max(0, nextIdx),
+          currentTime: curDismissed && !matches(curDismissed) ? dismissedSnapshot.currentTime : 0,
+        };
+      }
+    }
+
+    const q = queue();
+    if (q.length === 0) return;
+    const cur = currentTrack();
+    const curRemoved = !!cur && matches(cur);
+    const remaining = q.filter((t) => !matches(t));
+    if (remaining.length === q.length) return;
+
+    if (remaining.length === 0) {
+      maySyncPlayback = false;
+      resetPlayer(true);
+      return;
+    }
+
+    setQueue(remaining);
+    setOriginalQueue((prev) => prev.filter((t) => !matches(t)));
+    clearPreloader();
+
+    if (curRemoved) {
+      maySyncPlayback = false;
+      stopGapless();
+      pausedBuffer = undefined;
+      stopOverlap();
+      releaseOfflineSource();
+      playSeq++;
+      setPlayRequested(false);
+      pendingSeek = undefined;
+      clearRecovery();
+      historyRecorded = true;
+      activeHistoryTrackId = '';
+      listenedSeconds = 0;
+      lastListeningPosition = undefined;
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute('src');
+        audio.load();
+      }
+      const nextIdx = Math.min(Math.max(0, currentIndex()), remaining.length - 1);
+      setCurrentIndex(nextIdx);
+      setIsPlaying(false);
+      setIsBuffering(false);
+      setCurrentTime(0);
+      setBufferedTime(0);
+      setDuration(remaining[nextIdx]?.duration_sec ?? 0);
+      setPlaybackError(null);
+    } else if (cur) {
+      const nextIdx = remaining.findIndex((t) => t.id === cur.id);
+      if (nextIdx >= 0) setCurrentIndex(nextIdx);
+    }
+    saveState(true);
+  };
+
   const dismissPlayer = () => {
     if (queue().length === 0) return;
     dismissedSnapshot = {
@@ -1727,6 +1810,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
         playNext,
         removeFromQueue,
         moveQueueItem,
+        purgeTracks,
         clearQueue,
         dismissPlayer,
         restoreDismissed,

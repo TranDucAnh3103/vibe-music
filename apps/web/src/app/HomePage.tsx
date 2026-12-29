@@ -252,27 +252,35 @@ export function HomePage() {
     }
   };
 
+  const visibleAlbums = () => albums().filter((al) => !musicData.isAlbumDeleted(al.id) && (!al.artist_id || !musicData.isArtistDeleted(al.artist_id)));
+  const visibleArtists = () => artists().filter((ar) => !musicData.isArtistDeleted(ar.id));
+
   const recentTracks = (): PlayableTrack[] =>
-    dedupeHistory(history()).map((h) => ({
-      id: h.track_id,
-      title: h.title || h.track_id,
-      artist: h.artist,
-      album: h.album,
-      album_id: h.album_id,
-      cover_art_id: h.cover_art_id,
-      duration_sec: h.duration_sec,
-    }));
+    dedupeHistory(history())
+      .filter((h) => !musicData.isTrackDeleted(h.track_id, h.album_id))
+      .map((h) => ({
+        id: h.track_id,
+        title: h.title || h.track_id,
+        artist: h.artist,
+        album: h.album,
+        album_id: h.album_id,
+        cover_art_id: h.cover_art_id,
+        duration_sec: h.duration_sec,
+      }));
 
   const favoriteTracks = (): PlayableTrack[] =>
-    musicData.favorites().map((f) => ({
-      id: f.track_id,
-      title: f.title || f.track_id,
-      artist: f.artist,
-      album: f.album,
-      album_id: f.album_id,
-      cover_art_id: f.cover_art_id,
-      duration_sec: f.duration_sec,
-    }));
+    musicData
+      .favorites()
+      .filter((f) => !musicData.isTrackDeleted(f.track_id, f.album_id))
+      .map((f) => ({
+        id: f.track_id,
+        title: f.title || f.track_id,
+        artist: f.artist,
+        album: f.album,
+        album_id: f.album_id,
+        cover_art_id: f.cover_art_id,
+        duration_sec: f.duration_sec,
+      }));
 
   const playAlbumDirect = async (albumId: string) => {
     if (player.currentTrack()?.album_id === albumId) {
@@ -366,8 +374,8 @@ export function HomePage() {
         onPlay: pl.track_count > 0 ? () => void playPlaylistDirect(pl.id) : undefined,
       });
     }
-    const distinctAlbums = albums().filter((al) => !al.cover_art_id || !usedCovers.has(al.cover_art_id));
-    for (const al of [...distinctAlbums, ...albums()]) {
+    const distinctAlbums = visibleAlbums().filter((al) => !al.cover_art_id || !usedCovers.has(al.cover_art_id));
+    for (const al of [...distinctAlbums, ...visibleAlbums()]) {
       if (tiles.length >= 6) break;
       if (tiles.some((t) => t.key === `al-${al.id}`)) continue;
       tiles.push({
@@ -548,7 +556,7 @@ export function HomePage() {
             {/* Recently Added Albums Horizontal Shelf */}
             <Show when={showAlbums()}>
               <Show
-                when={albums().length > 0}
+                when={visibleAlbums().length > 0}
                 fallback={
                   <StateView
                     kind="empty"
@@ -562,7 +570,7 @@ export function HomePage() {
                 }
               >
                 <HorizontalShelf title={translate('uiRecentlyAdded')} seeAllHref="/library" seeAllLabel={t('showAll')}>
-                  <For each={albums()}>
+                  <For each={visibleAlbums()}>
                     {(al) => (
                       <MediaCard
                         href={`/albums/${encodeURIComponent(al.id)}`}
@@ -582,13 +590,13 @@ export function HomePage() {
             </Show>
 
             {/* Artists Horizontal Shelf */}
-            <Show when={showArtists() && artists().length > 0}>
+            <Show when={showArtists() && visibleArtists().length > 0}>
               <HorizontalShelf
                 title={translate('uiYourArtists')}
                 seeAllHref="/library?tab=artists"
                 seeAllLabel={t('showAll')}
               >
-                <For each={artists()}>
+                <For each={visibleArtists()}>
                   {(ar) => (
                     <MediaCard
                       href={`/artists/${encodeURIComponent(ar.id)}`}

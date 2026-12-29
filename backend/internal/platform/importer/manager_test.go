@@ -841,6 +841,15 @@ func (f *fakeQuotaStorage) MaxUploadBytes(_ context.Context) int64    { return 6
 func (f *fakeQuotaStorage) CheckQuota(_ context.Context, _ int64) error {
 	return f.err
 }
+func (f *fakeQuotaStorage) ListFiles(_ context.Context) (*ports.StorageFileList, error) {
+	return &ports.StorageFileList{Files: []ports.StorageFileEntry{}}, nil
+}
+func (f *fakeQuotaStorage) DeleteFiles(_ context.Context, _ []string) (*ports.StorageDeleteResult, error) {
+	return &ports.StorageDeleteResult{}, nil
+}
+func (f *fakeQuotaStorage) PurgeMusicStorage(_ context.Context) (*ports.StoragePurgeResult, error) {
+	return &ports.StoragePurgeResult{}, nil
+}
 
 func TestImportUploadAndYouTubeEnforceQuota(t *testing.T) {
 	dir := t.TempDir()
@@ -863,5 +872,122 @@ func TestImportUploadAndYouTubeEnforceQuota(t *testing.T) {
 		URLs:   []string{"https://youtu.be/dQw4w9WgXcQ"},
 	}); !errors.Is(err, ports.ErrStorageQuotaExceeded) {
 		t.Fatalf("expected ErrStorageQuotaExceeded on YouTube enqueue, got %v", err)
+	}
+}
+
+func TestApplyDefaultSingleAlbumRules(t *testing.T) {
+	single := applyDefaultSingleAlbum(audioMeta{Title: "Mine", Artist: "Astyles Music"}, false)
+	if single.Album != "Astyles Music" || single.AlbumArtist != "Astyles Music" {
+		t.Fatalf("expected standalone single grouped under artist, got %+v", single)
+	}
+	explicit := applyDefaultSingleAlbum(audioMeta{Title: "Mine", Artist: "Astyles Music", Album: "Custom EP"}, false)
+	if explicit.Album != "Custom EP" {
+		t.Fatalf("expected explicit album preserved, got %+v", explicit)
+	}
+	playlist := applyDefaultSingleAlbum(audioMeta{Title: "Mix", Artist: "DJ"}, true)
+	if playlist.Album != "" {
+		t.Fatalf("expected playlist left untouched, got %+v", playlist)
+	}
+}
+
+func TestYouTubeSingleVideosGroupByArtistAlbumAndRetag(t *testing.T) {
+	dir := t.TempDir()
+	store := newFakeImportStore()
+	currentProbe := []byte(`{"format":{"tags":{"title":"Mine","artist":"Astyles Music","date":"2017","genre":"Entertainment"}}}`)
+	currentFile := filepath.Join(dir, "Mine [yt1].mp3")
+	if err := os.WriteFile(currentFile, []byte("MP3-1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	runner := &fakeRunner{
+		available: map[string]bool{"yt-dlp": true, "ffmpeg": true, "ffprobe": true, "node": true},
+		lines:     []string{currentFile},
+		outputFn: func(name string, args []string) ([]byte, error) {
+			mu.Lock()
+			probe := currentProbe
+			mu.Unlock()
+			if name == "ffprobe" {
+				return probe, nil
+			}
+			if name == "ffmpeg" && len(args) > 0 {
+				outPath := args[len(args)-1]
+				return nil, os.WriteFile(outPath, []byte("RETAGGED"), 0o600)
+			}
+			return nil, nil
+		},
+	}
+
+	mgr := NewManager(ManagerConfig{
+		Store:     store,
+		ImportDir: dir,
+		Runner:    runner,
+	})
+
+	jobs1, _, err := mgr.EnqueueYouTube(context.Background(), ports.ImportYouTubeRequest{
+		UserID: "u1",
+		URLs:   []string{"https://www.youtube.com/watch?v=yt1"},
+	})
+	if err != nil || len(jobs1) != 1 {
+		t.Fatalf("EnqueueYouTube #1 failed: %v", err)
+	}
+	if !mgr.processOne(context.Background()) {
+		t.Fatal("expected processOne to handle first single")
+	}
+	got1, err := store.GetJob(context.Background(), "u1", jobs1[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1.Album != "Astyles Music" || got1.AlbumArtist != "Astyles Music" {
+		t.Fatalf("expected single #1 album=Astyles Music, got album=%q album_artist=%q", got1.Album, got1.AlbumArtist)
+	}
+	if got1.TargetFolder != "Astyles Music/Astyles Music" {
+		t.Fatalf("expected single #1 folder Astyles Music/Astyles Music, got %q", got1.TargetFolder)
+	}
+
+	// Second single by same artist must land in the exact same album & folder.
+	secondFile := filepath.Join(dir, "Second [yt2].mp3")
+	if err := os.WriteFile(secondFile, []byte("MP3-2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	currentProbe = []byte(`{"format":{"tags":{"title":"Second","artist":"Astyles Music","date":"2018"}}}`)
+	runner.lines = []string{secondFile}
+	mu.Unlock()
+
+	jobs2, _, err := mgr.EnqueueYouTube(context.Background(), ports.ImportYouTubeRequest{
+		UserID: "u1",
+		URLs:   []string{"https://www.youtube.com/watch?v=yt2"},
+	})
+	if err != nil || len(jobs2) != 1 {
+		t.Fatalf("EnqueueYouTube #2 failed: %v", err)
+	}
+	if !mgr.processOne(context.Background()) {
+		t.Fatal("expected processOne to handle second single")
+	}
+	got2, err := store.GetJob(context.Background(), "u1", jobs2[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.Album != got1.Album || got2.TargetFolder != got1.TargetFolder {
+		t.Fatalf("expected second single grouped into %q (%q), got %q (%q)", got1.Album, got1.TargetFolder, got2.Album, got2.TargetFolder)
+	}
+
+	// Verify ffmpeg wrote ID3 album & album_artist tags via stream-copy.
+	runner.mu.Lock()
+	oc := append([]recordedCall(nil), runner.outputCalls...)
+	runner.mu.Unlock()
+	retagFound := false
+	for _, c := range oc {
+		if c.name == "ffmpeg" && slices.Contains(c.args, "copy") {
+			joined := strings.Join(c.args, " ")
+			if strings.Contains(joined, "album=Astyles Music") && strings.Contains(joined, "album_artist=Astyles Music") {
+				retagFound = true
+				break
+			}
+		}
+	}
+	if !retagFound {
+		t.Fatalf("expected ffmpeg stream-copy retag with album=Astyles Music, got %+v", oc)
 	}
 }

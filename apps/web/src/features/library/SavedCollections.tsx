@@ -148,6 +148,11 @@ export function SavedCollectionsPage() {
     return actions;
   };
 
+  const visibleCollections = () =>
+    (collections() ?? []).filter((item) =>
+      item.kind === 'album' ? !musicData.isAlbumDeleted(item.id) : !musicData.isArtistDeleted(item.id),
+    );
+
   return (
     <section class="motion-stage-in grid gap-4">
       <h1 id="main-heading" tabindex="-1" class="text-2xl font-semibold">{t('savedCollections')}</h1>
@@ -155,7 +160,7 @@ export function SavedCollectionsPage() {
       <Show when={collections.error}><StateView kind="error" title={t('loadFailed')} description="" onRetry={() => void refetch()} /></Show>
       <Show when={!collections.loading && !collections.error}>
         <div class="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(10rem,1fr))]">
-          <For each={collections()} fallback={<p class="col-span-full text-sm text-[var(--color-text-muted)]">{t('savedEmpty')}</p>}>
+          <For each={visibleCollections()} fallback={<p class="col-span-full text-sm text-[var(--color-text-muted)]">{t('savedEmpty')}</p>}>
             {(item) => <MediaCard href={`/${item.kind}s/${encodeURIComponent(item.id)}`} title={item.name}
               subtitle={item.subtitle} coverArtId={item.cover_art_id} variant={item.kind}
               menuActions={() => itemMenuActions(item)} />}

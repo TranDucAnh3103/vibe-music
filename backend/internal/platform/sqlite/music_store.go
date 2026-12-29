@@ -545,7 +545,8 @@ func (s *MusicStore) SyncTrackSnapshot(ctx context.Context, trackID, title, arti
 	return tx.Commit()
 }
 
-// DeleteTrackRefs removes references to a deleted library track across favorites, playlists, and history.
+// DeleteTrackRefs removes references to a deleted library track across favorites,
+// playlists, play history, spoken resume, and cross-device playback resume.
 func (s *MusicStore) DeleteTrackRefs(ctx context.Context, trackID string) error {
 	tx, err := s.db.Writer.BeginTx(ctx, nil)
 	if err != nil {
@@ -559,6 +560,12 @@ func (s *MusicStore) DeleteTrackRefs(ctx context.Context, trackID string) error 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM play_history WHERE track_id = ?`, trackID); err != nil {
 		return fmt.Errorf("delete history track refs: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM spoken_resume WHERE track_id = ?`, trackID); err != nil {
+		return fmt.Errorf("delete spoken resume track refs: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM playback_resume WHERE json_extract(snapshot, '$.track_id') = ?`, trackID); err != nil {
+		return fmt.Errorf("delete playback resume track refs: %w", err)
+	}
 	affectedPlaylists, err := listAffectedPlaylistIDs(ctx, tx, trackID)
 	if err != nil {
 		return err
@@ -567,18 +574,46 @@ func (s *MusicStore) DeleteTrackRefs(ctx context.Context, trackID string) error 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM playlist_tracks WHERE track_id = ?`, trackID); err != nil {
 		return fmt.Errorf("delete playlist track refs: %w", err)
 	}
-	for _, pid := range affectedPlaylists {
+	if err := compactPlaylists(ctx, tx, affectedPlaylists); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func compactPlaylists(ctx context.Context, tx *sql.Tx, playlistIDs []string) error {
+	for _, pid := range playlistIDs {
 		ids, lErr := listPlaylistTrackIDs(ctx, tx, pid, true)
 		if lErr != nil {
 			return lErr
 		}
 		for pos, eid := range ids {
 			if _, uErr := tx.ExecContext(ctx, `UPDATE playlist_tracks SET position = ? WHERE id = ? AND playlist_id = ?`, pos, eid, pid); uErr != nil {
-				return fmt.Errorf("compact playlist after track delete: %w", uErr)
+				return fmt.Errorf("compact playlist after delete: %w", uErr)
 			}
 		}
 	}
-	return tx.Commit()
+	return nil
+}
+
+func listAffectedPlaylistIDsByAlbum(ctx context.Context, tx *sql.Tx, albumID string) ([]string, error) {
+	pRows, err := tx.QueryContext(ctx, `SELECT DISTINCT playlist_id FROM playlist_tracks WHERE album_id = ?`, albumID)
+	if err != nil {
+		return nil, fmt.Errorf("find affected playlists by album: %w", err)
+	}
+	defer func() { _ = pRows.Close() }()
+
+	var affected []string
+	for pRows.Next() {
+		var pid string
+		if err := pRows.Scan(&pid); err != nil {
+			return nil, fmt.Errorf("scan affected playlist by album: %w", err)
+		}
+		affected = append(affected, pid)
+	}
+	if err := pRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate affected playlists by album: %w", err)
+	}
+	return affected, nil
 }
 
 func listAffectedPlaylistIDs(ctx context.Context, tx *sql.Tx, trackID string) ([]string, error) {
@@ -603,11 +638,79 @@ func listAffectedPlaylistIDs(ctx context.Context, tx *sql.Tx, trackID string) ([
 }
 
 // DeleteCollectionRefs removes stale saved album/artist rows after library deletion.
+// For albums, it also purges any remaining orphaned track snapshots sharing album_id.
 func (s *MusicStore) DeleteCollectionRefs(ctx context.Context, kind, mediaID string) error {
-	if _, err := s.db.Writer.ExecContext(ctx, `DELETE FROM saved_collections WHERE kind = ? AND media_id = ?`, kind, mediaID); err != nil {
+	tx, err := s.db.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete collection refs tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM saved_collections WHERE kind = ? AND media_id = ?`, kind, mediaID); err != nil {
 		return fmt.Errorf("delete collection refs: %w", err)
 	}
-	return nil
+	if kind == "album" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM favorites WHERE album_id = ?`, mediaID); err != nil {
+			return fmt.Errorf("delete favorites album refs: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM play_history WHERE album_id = ?`, mediaID); err != nil {
+			return fmt.Errorf("delete history album refs: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM playback_resume WHERE json_extract(snapshot, '$.album_id') = ?`, mediaID); err != nil {
+			return fmt.Errorf("delete playback resume album refs: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM spoken_resume
+			WHERE track_id IN (SELECT track_id FROM playlist_tracks WHERE album_id = ?)
+		`, mediaID); err != nil {
+			return fmt.Errorf("delete spoken resume album refs: %w", err)
+		}
+		affected, err := listAffectedPlaylistIDsByAlbum(ctx, tx, mediaID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM playlist_tracks WHERE album_id = ?`, mediaID); err != nil {
+			return fmt.Errorf("delete playlist album refs: %w", err)
+		}
+		if err := compactPlaylists(ctx, tx, affected); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// PurgeAllMediaRefs deletes all track, album, artist, history, resume, and saved
+// references across user media tables inside one atomic transaction. User accounts,
+// sessions, and empty playlist containers are preserved.
+func (s *MusicStore) PurgeAllMediaRefs(ctx context.Context) (int64, error) {
+	tx, err := s.db.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin purge media refs tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	tables := []string{
+		"favorites",
+		"playlist_tracks",
+		"play_history",
+		"saved_collections",
+		"playback_resume",
+		"spoken_resume",
+	}
+	var total int64
+	for _, table := range tables {
+		res, execErr := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM %s`, table))
+		if execErr != nil {
+			return 0, fmt.Errorf("purge %s: %w", table, execErr)
+		}
+		if affected, aErr := res.RowsAffected(); aErr == nil {
+			total += affected
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit purge media refs tx: %w", err)
+	}
+	return total, nil
 }
 
 func listPlaylistTrackIDs(ctx context.Context, tx *sql.Tx, playlistID string, ordered bool) ([]string, error) {

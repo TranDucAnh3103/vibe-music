@@ -342,9 +342,10 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     setDeleteBusy(true);
     try {
       await deleteTrack(target.item.id, csrf);
+      player.purgeTracks([target.item.id]);
+      musicData.markTrackDeleted(target.item.id);
       toast.showToast(t('crudTrackDeleted', [target.item.title]));
       await Promise.allSettled([musicData.refreshFavorites(), musicData.refreshPlaylists()]);
-      musicData.bumpLibraryVersion();
       target.onDone?.();
       setDeleteTrackState(null);
     } catch (error) {
@@ -361,9 +362,10 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     setDeleteBusy(true);
     try {
       await deleteAlbum(target.item.id, csrf);
+      player.purgeTracks([], [target.item.id]);
+      musicData.markAlbumDeleted(target.item.id);
       toast.showToast(t('crudAlbumDeleted', [target.item.name]));
       await Promise.allSettled([musicData.refreshFavorites(), musicData.refreshPlaylists()]);
-      musicData.bumpLibraryVersion();
       target.onDone?.();
       setDeleteAlbumState(null);
     } catch (error) {
@@ -380,9 +382,10 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     setDeleteBusy(true);
     try {
       await deleteArtist(target.item.id, csrf);
+      player.purgeTracks([], [], [target.item.id]);
+      musicData.markArtistDeleted(target.item.id);
       toast.showToast(t('crudArtistDeleted', [target.item.name]));
       await Promise.allSettled([musicData.refreshFavorites(), musicData.refreshPlaylists()]);
-      musicData.bumpLibraryVersion();
       target.onDone?.();
       setDeleteArtistState(null);
     } catch (error) {

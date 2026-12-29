@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
+import { fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Router, Route } from '@solidjs/router';
 import { SettingsPage } from '../features/settings/SettingsPage';
@@ -11,7 +11,7 @@ vi.mock('../features/auth/authContext', () => ({
   }),
 }));
 
-const baseStatus = {
+const nonEmptyStatus = {
   settings: {
     vps_root_path: '/srv/vibe-music',
     import_subpath: 'imports',
@@ -28,7 +28,10 @@ const baseStatus = {
     remaining_bytes: 10 * 1024 * 1024 * 1024 - 518 * 1024 * 1024,
     used_percent: 4.8,
     quota_exceeded: false,
-    music_file_count: 18,
+    music_file_count: 2,
+    imports_file_count: 2,
+    root_path_locked: true,
+    import_subpath_locked: true,
   },
   paths: {
     container_music_root: '/music',
@@ -44,42 +47,92 @@ const baseStatus = {
   },
 };
 
+const emptyStatus = {
+  ...nonEmptyStatus,
+  usage: {
+    ...nonEmptyStatus.usage,
+    music_bytes: 0,
+    imports_bytes: 0,
+    total_used_bytes: 6 * 1024 * 1024,
+    music_file_count: 0,
+    imports_file_count: 0,
+    root_path_locked: false,
+    import_subpath_locked: false,
+  },
+};
+
+const sampleFiles = [
+  {
+    path: 'imports/Astyles Music/Mine [yt1].mp3',
+    name: 'Mine [yt1].mp3',
+    size_bytes: 3 * 1024 * 1024,
+    modified_at: '2026-12-29T12:00:00Z',
+    ext: '.mp3',
+    is_audio: true,
+    in_imports: true,
+  },
+  {
+    path: 'imports/Astyles Music/Second [yt2].mp3',
+    name: 'Second [yt2].mp3',
+    size_bytes: 2 * 1024 * 1024,
+    modified_at: '2026-12-29T12:05:00Z',
+    ext: '.mp3',
+    is_audio: true,
+    in_imports: true,
+  },
+];
+
 describe('Admin VPS Storage & Quota settings', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('loads default 10 GB quota, expands via +10 GB button, and saves policy', async () => {
+  it('locks path inputs when files exist, still allows expanding quota, and supports multi-delete and force purge', async () => {
+    let files = [...sampleFiles];
+    let currentStatus = nonEmptyStatus;
+
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith('/api/v1/auth/sessions')) {
-        return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
-      }
-      if (url.endsWith('/api/v1/admin/users')) {
-        return new Response(JSON.stringify({ users: [] }), { status: 200 });
-      }
-      if (url.endsWith('/api/v1/admin/library/scan/status')) {
-        return new Response(JSON.stringify({ scanning: false, count: 18 }), { status: 200 });
-      }
+      if (url.endsWith('/api/v1/auth/sessions')) return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
+      if (url.endsWith('/api/v1/admin/users')) return new Response(JSON.stringify({ users: [] }), { status: 200 });
+      if (url.endsWith('/api/v1/admin/library/scan/status')) return new Response(JSON.stringify({ scanning: false, count: files.length }), { status: 200 });
       if (url.endsWith('/api/v1/admin/storage') && (!init?.method || init.method === 'GET')) {
-        return new Response(JSON.stringify(baseStatus), { status: 200 });
+        return new Response(JSON.stringify(currentStatus), { status: 200 });
       }
       if (url.endsWith('/api/v1/admin/storage') && init?.method === 'PUT') {
-        const body = JSON.parse(String(init.body)) as {
-          vps_root_path: string;
-          import_subpath: string;
-          quota_bytes: number;
-          max_upload_bytes: number;
-        };
+        const body = JSON.parse(String(init.body));
+        currentStatus = { ...currentStatus, settings: { ...currentStatus.settings, ...body }, usage: { ...currentStatus.usage, quota_bytes: body.quota_bytes } };
+        return new Response(JSON.stringify(currentStatus), { status: 200 });
+      }
+      if (url.endsWith('/api/v1/admin/storage/files')) {
+        return new Response(JSON.stringify({ files, total_count: files.length, total_bytes: 5 * 1024 * 1024, truncated: false }), { status: 200 });
+      }
+      if (url.endsWith('/api/v1/admin/storage/files/delete') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { paths: string[] };
+        files = files.filter((f) => !body.paths.includes(f.path));
         return new Response(
           JSON.stringify({
-            ...baseStatus,
-            settings: { ...baseStatus.settings, ...body },
-            usage: { ...baseStatus.usage, quota_bytes: body.quota_bytes },
-            paths: {
-              ...baseStatus.paths,
-              vps_imports_dir: `${body.vps_root_path}/music/${body.import_subpath}`,
-            },
+            deleted_files: body.paths.length,
+            freed_bytes: 3 * 1024 * 1024,
+            missing_files: 0,
+            cleaned_tracks: 1,
+            cleaned_import_jobs: 1,
+            deleted_paths: body.paths,
+            errors: [],
+            status: currentStatus,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/v1/admin/storage/purge') && init?.method === 'POST') {
+        files = [];
+        currentStatus = emptyStatus;
+        return new Response(
+          JSON.stringify({
+            deleted_files: 1,
+            freed_bytes: 2 * 1024 * 1024,
+            cleaned_db_rows: 4,
+            status: emptyStatus,
           }),
           { status: 200 },
         );
@@ -95,34 +148,63 @@ describe('Admin VPS Storage & Quota settings', () => {
     ));
 
     expect(await screen.findByText('VPS Storage & Quota')).toBeInTheDocument();
-    expect(await screen.findByText(/\/ 10 GB/)).toBeInTheDocument();
+    const rootInput = await screen.findByLabelText(/VPS shared root directory/) as HTMLInputElement;
+    const importInput = screen.getByLabelText(/Import subfolder/) as HTMLInputElement;
+    expect(rootInput).toBeDisabled();
+    expect(importInput).toBeDisabled();
 
-    const rootInput = screen.getByLabelText('VPS shared root directory') as HTMLInputElement;
-    expect(rootInput.value).toBe('/srv/vibe-music');
-    fireEvent.input(rootInput, { target: { value: '/mnt/music-root' } });
-
-    const expandBtn = screen.getByRole('button', { name: '+10 GB' });
-    fireEvent.click(expandBtn);
-
+    // Quota still editable while paths are locked.
+    fireEvent.click(screen.getByRole('button', { name: '+10 GB' }));
     const quotaInput = screen.getByLabelText('Storage quota (GB)') as HTMLInputElement;
     expect(quotaInput.value).toBe('20');
-
     fireEvent.click(screen.getByRole('button', { name: 'Save storage policy' }));
-
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/v1/admin/storage',
+        expect.objectContaining({ method: 'PUT' }),
+      );
+    });
+
+    // Multi-select & delete selected file directly from VPS storage.
+    const cb1 = await screen.findByRole('checkbox', { name: 'imports/Astyles Music/Mine [yt1].mp3' });
+    fireEvent.click(cb1);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete selected (1)' }));
+    const delDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(delDialog).getByRole('button', { name: 'Delete selected (1)' }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/admin/storage/files/delete',
         expect.objectContaining({
-          method: 'PUT',
-          body: JSON.stringify({
-            vps_root_path: '/mnt/music-root',
-            import_subpath: 'imports',
-            quota_bytes: 20 * 1024 * 1024 * 1024,
-            max_upload_bytes: 64 * 1024 * 1024,
-          }),
+          method: 'POST',
+          body: JSON.stringify({ paths: ['imports/Astyles Music/Mine [yt1].mp3'] }),
         }),
       );
     });
-    expect(await screen.findByText(/Active quota is 20 GB under \/mnt\/music-root/)).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Delete selected VPS files?' })).not.toBeInTheDocument();
+    });
+    const purgeTrigger = screen.getByRole('button', { name: 'Force wipe VPS storage' });
+    await waitFor(() => expect(purgeTrigger).not.toBeDisabled());
+
+    // Force wipe VPS storage requires typing DELETE and unlocks both path inputs afterwards.
+    fireEvent.click(purgeTrigger);
+    const purgeDialog = await screen.findByRole('dialog');
+    const confirmBtn = within(purgeDialog).getByRole('button', { name: 'Wipe storage & clean DB' });
+    expect(confirmBtn).toBeDisabled();
+    fireEvent.input(within(purgeDialog).getByLabelText('Type DELETE to confirm'), { target: { value: 'DELETE' } });
+    expect(confirmBtn).not.toBeDisabled();
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/admin/storage/purge',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ confirm: 'DELETE' }) }),
+      );
+    });
+    await waitFor(() => {
+      expect(rootInput).not.toBeDisabled();
+      expect(importInput).not.toBeDisabled();
+    });
   });
 });

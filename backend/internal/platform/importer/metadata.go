@@ -246,11 +246,15 @@ func isScanAuthError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, ports.ErrForbidden) {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "error 50") ||
 		strings.Contains(msg, "not authorized") ||
 		strings.Contains(msg, "unauthorized") ||
-		strings.Contains(msg, "forbidden")
+		strings.Contains(msg, "forbidden") ||
+		strings.Contains(msg, "operation not permitted")
 }
 
 // validateCoverImage checks size ceiling, declared MIME type, and actual magic bytes.
@@ -500,6 +504,24 @@ func probeAudioTags(ctx context.Context, runner CommandRunner, audioPath string)
 		Year:        year,
 		TrackNumber: parseTrackNumber(norm["track"]),
 	})
+}
+
+// applyDefaultSingleAlbum groups standalone tracks lacking an explicit album tag
+// under their artist name so they never land in "Unknown Album", and subsequent
+// singles by the same artist automatically join that artist's album.
+func applyDefaultSingleAlbum(meta audioMeta, isPlaylist bool) audioMeta {
+	if isPlaylist || meta.Album != "" {
+		return meta
+	}
+	owner := firstNonEmpty(meta.AlbumArtist, meta.Artist)
+	if owner == "" {
+		return meta
+	}
+	meta.Album = owner
+	if meta.AlbumArtist == "" {
+		meta.AlbumArtist = owner
+	}
+	return meta
 }
 
 func buildArtistAlbumFolder(meta audioMeta) string {

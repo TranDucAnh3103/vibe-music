@@ -113,6 +113,22 @@ func TestImportStoreLifecycleAndIDOR(t *testing.T) {
 	if err != nil || removed != 1 {
 		t.Fatalf("DeleteCompletedJobs removed=%d err=%v", removed, err)
 	}
+
+	// Verify DeleteJobsByPaths and DeleteAllJobs.
+	if err := store.CreateJobs(ctx, []*ports.ImportJob{
+		{ID: "jp-1", UserID: "u1", SourceType: ports.ImportSourceYouTube, Status: ports.ImportStatusCompleted, OutputPath: "A/song1.mp3", CoverPath: "A/cover.jpg"},
+		{ID: "jp-2", UserID: "u1", SourceType: ports.ImportSourceUpload, Status: ports.ImportStatusCompleted, OutputPath: "B/song2.mp3"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	byPath, err := store.DeleteJobsByPaths(ctx, []string{"A/song1.mp3"})
+	if err != nil || byPath != 1 {
+		t.Fatalf("DeleteJobsByPaths removed=%d err=%v", byPath, err)
+	}
+	allRemoved, err := store.DeleteAllJobs(ctx)
+	if err != nil || allRemoved != 1 {
+		t.Fatalf("DeleteAllJobs removed=%d err=%v", allRemoved, err)
+	}
 }
 
 func TestImportQueueBoundAcrossBatchUploadAndRetry(t *testing.T) {

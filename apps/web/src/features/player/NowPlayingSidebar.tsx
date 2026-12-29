@@ -44,6 +44,7 @@ export function NowPlayingSidebar() {
   const [loadingHist, setLoadingHist] = createSignal(false);
 
   createEffect(() => {
+    void musicData.libraryVersion();
     if (player.rightSidebarTab() === 'recent' && player.nowPlayingOpen()) {
       setLoadingHist(true);
       void fetchHistory(15)
@@ -64,15 +65,17 @@ export function NowPlayingSidebar() {
   };
 
   const recentTracks = (): PlayableTrack[] =>
-    dedupeHistory(history()).map((h) => ({
-      id: h.track_id,
-      title: h.title || h.track_id,
-      artist: h.artist,
-      album: h.album,
-      album_id: h.album_id,
-      cover_art_id: h.cover_art_id,
-      duration_sec: h.duration_sec,
-    }));
+    dedupeHistory(history())
+      .filter((h) => !musicData.isTrackDeleted(h.track_id, h.album_id))
+      .map((h) => ({
+        id: h.track_id,
+        title: h.title || h.track_id,
+        artist: h.artist,
+        album: h.album,
+        album_id: h.album_id,
+        cover_art_id: h.cover_art_id,
+        duration_sec: h.duration_sec,
+      }));
 
   const cycleSpeed = () => {
     const cur = player.playbackRate();

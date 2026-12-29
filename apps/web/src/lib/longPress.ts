@@ -24,13 +24,20 @@ export interface LongPressHandlers {
  */
 export function createLongPress(options: LongPressOptions): LongPressHandlers {
   const delay = options.delayMs ?? 450;
-  const tol = options.moveTolerancePx ?? 10;
+  const tol = options.moveTolerancePx ?? 8;
 
   let timer: number | undefined;
   let startX = 0;
   let startY = 0;
   let active = false;
   let fired = false;
+  let scrollBound = false;
+
+  const unbindScroll = () => {
+    if (!scrollBound) return;
+    scrollBound = false;
+    window.removeEventListener('scroll', cancel, { capture: true });
+  };
 
   const cancel = () => {
     if (timer !== undefined) {
@@ -38,6 +45,13 @@ export function createLongPress(options: LongPressOptions): LongPressHandlers {
       timer = undefined;
     }
     active = false;
+    unbindScroll();
+  };
+
+  const bindScroll = () => {
+    if (scrollBound) return;
+    scrollBound = true;
+    window.addEventListener('scroll', cancel, { capture: true, passive: true });
   };
 
   const onContextMenu = (e: MouseEvent) => {
@@ -60,10 +74,12 @@ export function createLongPress(options: LongPressOptions): LongPressHandlers {
     fired = false;
     startX = e.clientX;
     startY = e.clientY;
+    bindScroll();
     const x = e.clientX;
     const y = e.clientY;
     timer = window.setTimeout(() => {
       timer = undefined;
+      unbindScroll();
       if (!active) return;
       active = false;
       fired = true;

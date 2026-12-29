@@ -110,6 +110,7 @@ export function Layout(props: LayoutProps) {
   const [newPlName, setNewPlName] = createSignal('');
   const [newPlBusy, setNewPlBusy] = createSignal(false);
   const [chromeStage, setChromeStage] = createSignal<ChromeStage>(0);
+  const [edgeBackProgress, setEdgeBackProgress] = createSignal(0);
   const chromeMachine = createScrollChromeMachine(0);
 
   const resetChrome = () => {
@@ -150,13 +151,86 @@ export function Layout(props: LayoutProps) {
     desktopLayout.addEventListener('change', closeMobileMenu);
 
     let touchActive = false;
-    const onTouchStart = () => {
+    let edgeActive = false;
+    let edgeLocked = false;
+    let edgeStartX = 0;
+    let edgeStartY = 0;
+    let edgeLastDx = 0;
+    const EDGE_ZONE_PX = 28;
+    const EDGE_BACK_THRESHOLD_PX = 64;
+
+    const resetEdgeBack = () => {
+      edgeActive = false;
+      edgeLocked = false;
+      edgeLastDx = 0;
+      if (edgeBackProgress() !== 0) setEdgeBackProgress(0);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
       if (window.innerWidth >= 768) return;
       touchActive = true;
       onChromeTouchStart(chromeMachine);
+
+      const touch = e.touches[0];
+      if (!touch) return;
+      if (
+        touch.clientX >= window.innerWidth - EDGE_ZONE_PX &&
+        location.pathname !== '/' &&
+        !isAuthPage() &&
+        !document.querySelector('dialog[open], [role="menu"]') &&
+        !(e.target instanceof Element && e.target.closest('input, textarea, select, [role="slider"]'))
+      ) {
+        edgeActive = true;
+        edgeLocked = false;
+        edgeStartX = touch.clientX;
+        edgeStartY = touch.clientY;
+        edgeLastDx = 0;
+      } else {
+        resetEdgeBack();
+      }
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!edgeActive) return;
+      const touch = e.touches[0];
+      if (!touch) return;
+      const dx = touch.clientX - edgeStartX;
+      const dy = touch.clientY - edgeStartY;
+      if (!edgeLocked) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) {
+          resetEdgeBack();
+          return;
+        }
+        if (dx < -16 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          edgeLocked = true;
+        } else {
+          return;
+        }
+      }
+      edgeLastDx = dx;
+      const nextProgress = Math.max(0, Math.min(1, Math.abs(dx) / EDGE_BACK_THRESHOLD_PX));
+      setEdgeBackProgress(nextProgress);
     };
     const onTouchEnd = () => {
       touchActive = false;
+      if (edgeActive && edgeLocked && edgeLastDx <= -EDGE_BACK_THRESHOLD_PX) {
+        try {
+          navigator.vibrate?.(10);
+        } catch {
+          // Ignore browsers blocking haptics.
+        }
+        resetEdgeBack();
+        if (window.history.length > 1) {
+          window.history.back();
+        } else {
+          navigate('/', { replace: true });
+        }
+        return;
+      }
+      resetEdgeBack();
+    };
+    const onTouchCancel = () => {
+      touchActive = false;
+      resetEdgeBack();
     };
     const onScroll = () => {
       if (window.innerWidth >= 768) {
@@ -174,16 +248,18 @@ export function Layout(props: LayoutProps) {
     };
 
     window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
-    window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchCancel, { passive: true });
     window.addEventListener('scroll', onScroll, { passive: true });
 
     onCleanup(() => {
       unbind();
       desktopLayout.removeEventListener('change', closeMobileMenu);
       window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchend', onTouchEnd);
-      window.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchCancel);
       window.removeEventListener('scroll', onScroll);
     });
   });
@@ -701,6 +777,20 @@ export function Layout(props: LayoutProps) {
                 </div>
               </form>
             </ModalDialog>
+          </Show>
+
+          <Show when={edgeBackProgress() > 0}>
+            <div
+              aria-hidden="true"
+              data-armed={edgeBackProgress() >= 1 ? 'true' : 'false'}
+              style={{
+                transform: `translate3d(${Math.round((1 - edgeBackProgress()) * 28)}px, -50%, 0) scale(${0.86 + edgeBackProgress() * 0.14})`,
+                opacity: Math.min(1, edgeBackProgress() * 1.15),
+              }}
+              class="edge-back-indicator glass-floating pointer-events-none fixed top-1/2 right-2 z-50 inline-flex h-12 w-10 items-center justify-center rounded-full text-[var(--color-text)] md:hidden"
+            >
+              <ChevronLeftIcon class="h-5 w-5" />
+            </div>
           </Show>
 
           <Show when={pwa.needRefresh()}>
