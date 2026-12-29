@@ -93,6 +93,14 @@ func (s *MusicStore) RemoveFavorite(ctx context.Context, userID, trackID string)
 	return nil
 }
 
+// ClearFavorites removes all liked tracks belonging to userID.
+func (s *MusicStore) ClearFavorites(ctx context.Context, userID string) error {
+	if _, err := s.db.Writer.ExecContext(ctx, `DELETE FROM favorites WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("clear favorites: %w", err)
+	}
+	return nil
+}
+
 // ListPlaylists returns all playlists owned by userID with track count and first track cover art.
 func (s *MusicStore) ListPlaylists(ctx context.Context, userID string) ([]ports.Playlist, error) {
 	rows, err := s.db.Reader.QueryContext(ctx, `
@@ -440,7 +448,8 @@ func (s *MusicStore) ListHistory(ctx context.Context, userID string, limit, offs
 	return out, nil
 }
 
-// RecordPlay appends a play event and trims history beyond maxPlayHistoryPerUser rows per user.
+// RecordPlay upserts one listening history row per (user_id, track_id), updating played_at
+// to move replayed tracks to the top without creating duplicates, and trims beyond maxPlayHistoryPerUser.
 func (s *MusicStore) RecordPlay(ctx context.Context, userID string, t ports.TrackSnapshot) (*ports.HistoryEntry, error) {
 	now := s.now()
 	ts := formatTS(now)
@@ -451,16 +460,26 @@ func (s *MusicStore) RecordPlay(ctx context.Context, userID string, t ports.Trac
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.ExecContext(ctx, `
+	var (
+		id     int64
+		merged = t
+	)
+	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO play_history (user_id, track_id, title, artist, album, album_id, cover_art_id, duration_sec, played_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, userID, t.TrackID, t.Title, t.Artist, t.Album, t.AlbumID, t.CoverArtID, t.DurationSec, ts)
-	if err != nil {
-		return nil, fmt.Errorf("insert play history: %w", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return nil, fmt.Errorf("play history last insert id: %w", err)
+		ON CONFLICT(user_id, track_id) DO UPDATE SET
+			title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE play_history.title END,
+			artist = CASE WHEN excluded.artist <> '' THEN excluded.artist ELSE play_history.artist END,
+			album = CASE WHEN excluded.album <> '' THEN excluded.album ELSE play_history.album END,
+			album_id = CASE WHEN excluded.album_id <> '' THEN excluded.album_id ELSE play_history.album_id END,
+			cover_art_id = CASE WHEN excluded.cover_art_id <> '' THEN excluded.cover_art_id ELSE play_history.cover_art_id END,
+			duration_sec = CASE WHEN excluded.duration_sec > 0 THEN excluded.duration_sec ELSE play_history.duration_sec END,
+			played_at = excluded.played_at
+		RETURNING id, title, artist, album, album_id, cover_art_id, duration_sec
+	`, userID, t.TrackID, t.Title, t.Artist, t.Album, t.AlbumID, t.CoverArtID, t.DurationSec, ts).Scan(
+		&id, &merged.Title, &merged.Artist, &merged.Album, &merged.AlbumID, &merged.CoverArtID, &merged.DurationSec,
+	); err != nil {
+		return nil, fmt.Errorf("upsert play history: %w", err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -480,9 +499,108 @@ func (s *MusicStore) RecordPlay(ctx context.Context, userID string, t ports.Trac
 	}
 	return &ports.HistoryEntry{
 		ID:            id,
-		TrackSnapshot: t,
+		TrackSnapshot: merged,
 		PlayedAt:      now,
 	}, nil
+}
+
+// DeleteHistoryEntry deletes a single play history entry strictly owned by userID.
+func (s *MusicStore) DeleteHistoryEntry(ctx context.Context, userID string, id int64) error {
+	res, err := s.db.Writer.ExecContext(ctx, `DELETE FROM play_history WHERE id = ? AND user_id = ?`, id, userID)
+	if err != nil {
+		return fmt.Errorf("delete history entry: %w", err)
+	}
+	if affected, aErr := res.RowsAffected(); aErr == nil && affected == 0 {
+		return ports.ErrNotFound
+	}
+	return nil
+}
+
+// ClearHistory removes all listening history entries belonging to userID.
+func (s *MusicStore) ClearHistory(ctx context.Context, userID string) error {
+	if _, err := s.db.Writer.ExecContext(ctx, `DELETE FROM play_history WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("clear history: %w", err)
+	}
+	return nil
+}
+
+// SyncTrackSnapshot updates cached title/artist/album snapshots across user tables after track edits.
+func (s *MusicStore) SyncTrackSnapshot(ctx context.Context, trackID, title, artist, album string) error {
+	tx, err := s.db.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin sync track snapshot tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, table := range []string{"favorites", "playlist_tracks", "play_history"} {
+		query := fmt.Sprintf(`
+			UPDATE %s
+			SET title = CASE WHEN ? <> '' THEN ? ELSE title END,
+			    artist = CASE WHEN ? <> '' THEN ? ELSE artist END,
+			    album = CASE WHEN ? <> '' THEN ? ELSE album END
+			WHERE track_id = ?`, table)
+		if _, err := tx.ExecContext(ctx, query, title, title, artist, artist, album, album, trackID); err != nil {
+			return fmt.Errorf("sync %s snapshot: %w", table, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteTrackRefs removes references to a deleted library track across favorites, playlists, and history.
+func (s *MusicStore) DeleteTrackRefs(ctx context.Context, trackID string) error {
+	tx, err := s.db.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete track refs tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM favorites WHERE track_id = ?`, trackID); err != nil {
+		return fmt.Errorf("delete favorites track refs: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM play_history WHERE track_id = ?`, trackID); err != nil {
+		return fmt.Errorf("delete history track refs: %w", err)
+	}
+	pRows, err := tx.QueryContext(ctx, `SELECT DISTINCT playlist_id FROM playlist_tracks WHERE track_id = ?`, trackID)
+	if err != nil {
+		return fmt.Errorf("find affected playlists: %w", err)
+	}
+	var affectedPlaylists []string
+	for pRows.Next() {
+		var pid string
+		if sErr := pRows.Scan(&pid); sErr != nil {
+			_ = pRows.Close()
+			return fmt.Errorf("scan affected playlist: %w", sErr)
+		}
+		affectedPlaylists = append(affectedPlaylists, pid)
+	}
+	if rErr := pRows.Err(); rErr != nil {
+		_ = pRows.Close()
+		return fmt.Errorf("iterate affected playlists: %w", rErr)
+	}
+	_ = pRows.Close()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM playlist_tracks WHERE track_id = ?`, trackID); err != nil {
+		return fmt.Errorf("delete playlist track refs: %w", err)
+	}
+	for _, pid := range affectedPlaylists {
+		ids, lErr := listPlaylistTrackIDs(ctx, tx, pid, true)
+		if lErr != nil {
+			return lErr
+		}
+		for pos, eid := range ids {
+			if _, uErr := tx.ExecContext(ctx, `UPDATE playlist_tracks SET position = ? WHERE id = ? AND playlist_id = ?`, pos, eid, pid); uErr != nil {
+				return fmt.Errorf("compact playlist after track delete: %w", uErr)
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// DeleteCollectionRefs removes stale saved album/artist rows after library deletion.
+func (s *MusicStore) DeleteCollectionRefs(ctx context.Context, kind, mediaID string) error {
+	if _, err := s.db.Writer.ExecContext(ctx, `DELETE FROM saved_collections WHERE kind = ? AND media_id = ?`, kind, mediaID); err != nil {
+		return fmt.Errorf("delete collection refs: %w", err)
+	}
+	return nil
 }
 
 func listPlaylistTrackIDs(ctx context.Context, tx *sql.Tx, playlistID string, ordered bool) ([]string, error) {

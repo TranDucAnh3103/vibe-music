@@ -40,6 +40,8 @@ export interface SharedPlaylist {
   name: string;
   owner: string;
   can_edit: boolean;
+  track_count?: number | undefined;
+  cover_art_id?: string | undefined;
 }
 
 export function fetchSharedPlaylists(): Promise<SharedPlaylist[]> {
@@ -61,6 +63,21 @@ export function editSharedPlaylist(
 export interface HistoryEntry extends TrackSnapshot {
   id: number;
   played_at: string;
+}
+
+/**
+ * Keeps only the newest listening history entry per unique track_id while
+ * preserving chronological order.
+ */
+export function dedupeHistory(entries: readonly HistoryEntry[]): HistoryEntry[] {
+  const seen = new Set<string>();
+  const out: HistoryEntry[] = [];
+  for (const entry of entries) {
+    if (!entry.track_id || seen.has(entry.track_id)) continue;
+    seen.add(entry.track_id);
+    out.push(entry);
+  }
+  return out;
 }
 
 export async function fetchFavorites(): Promise<FavoriteTrack[]> {
@@ -85,6 +102,13 @@ export async function addFavorite(track: TrackSnapshot, csrfToken: string): Prom
 
 export async function removeFavorite(trackId: string, csrfToken: string): Promise<void> {
   await apiJson(`/api/v1/favorites/${encodeURIComponent(trackId)}`, {
+    method: 'DELETE',
+    csrfToken,
+  });
+}
+
+export async function clearFavorites(csrfToken: string): Promise<void> {
+  await apiJson('/api/v1/favorites', {
     method: 'DELETE',
     csrfToken,
   });
@@ -203,6 +227,20 @@ export async function recordPlay(track: TrackSnapshot, csrfToken: string): Promi
       cover_art_id: track.cover_art_id ?? '',
       duration_sec: track.duration_sec,
     },
+    csrfToken,
+  });
+}
+
+export async function deleteHistoryEntry(id: number, csrfToken: string): Promise<void> {
+  await apiJson(`/api/v1/history/${encodeURIComponent(String(id))}`, {
+    method: 'DELETE',
+    csrfToken,
+  });
+}
+
+export async function clearHistory(csrfToken: string): Promise<void> {
+  await apiJson('/api/v1/history', {
+    method: 'DELETE',
     csrfToken,
   });
 }

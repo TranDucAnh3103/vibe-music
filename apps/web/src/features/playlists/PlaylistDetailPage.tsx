@@ -10,6 +10,7 @@ import { ApiError } from '../../lib/http';
 import { Button } from '../../components/Button';
 import { CoverCollage } from '../../components/CoverCollage';
 import { ModalDialog } from '../../components/ModalDialog';
+import { SkeletonDetailPage } from '../../components/Skeleton';
 import { StateView } from '../../components/StateView';
 import { useToast } from '../../components/ToastContext';
 import {
@@ -104,6 +105,7 @@ export function PlaylistDetailPage() {
   };
 
   createEffect(() => {
+    void musicData.libraryVersion();
     if (params.id) {
       setSelecting(false);
       setSelected(new Set<string>());
@@ -324,7 +326,7 @@ export function PlaylistDetailPage() {
   return (
     <div class="motion-stage-in flex flex-col gap-6">
       <Show when={loading()}>
-        <StateView kind="loading" title={translate('uiLoadingPlaylist')} description={translate('uiFetchingPlaylistTracks')} />
+        <SkeletonDetailPage kind="playlist" showAlbumCol label={translate('uiLoadingPlaylist')} />
       </Show>
 
       <Show when={!loading() && error()}>
@@ -538,6 +540,31 @@ export function PlaylistDetailPage() {
                         showCover
                         showAlbumCol
                         queueContext={playableTracks()}
+                        extraMenuActions={[
+                          ...(canReorder() && idx() > 0
+                            ? [{
+                                id: 'move-up',
+                                label: t('uiMoveUp', [entry.title || entry.track_id]),
+                                icon: <ChevronUpIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+                                onSelect: () => void commitReorder(idx(), idx() - 1),
+                              }]
+                            : []),
+                          ...(canReorder() && idx() < pl().tracks.length - 1
+                            ? [{
+                                id: 'move-down',
+                                label: t('uiMoveDown', [entry.title || entry.track_id]),
+                                icon: <ChevronDownIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+                                onSelect: () => void commitReorder(idx(), idx() + 1),
+                              }]
+                            : []),
+                          {
+                            id: 'remove-from-playlist',
+                            label: t('crudRemoveFromPlaylist'),
+                            danger: true,
+                            icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+                            onSelect: () => void handleRemoveEntry(entry.entry_id, entry.title || entry.track_id),
+                          },
+                        ]}
                         draggable={canReorder() && !selecting()}
                         dragOver={dragOverIdx() === idx() && dragFromIdx() !== idx()}
                         leadingHandle={

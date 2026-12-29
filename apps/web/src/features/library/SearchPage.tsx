@@ -1,13 +1,14 @@
 import { t, translateText, t as translate } from '../../lib/i18n';
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from 'solid-js';
-import { A, useBeforeLeave, useSearchParams } from '@solidjs/router';
+import { A, useBeforeLeave, useNavigate, useSearchParams } from '@solidjs/router';
 import { ApiError } from '../../lib/http';
 import { Button } from '../../components/Button';
 import { CoverArt } from '../../components/CoverArt';
 import { HorizontalShelf } from '../../components/HorizontalShelf';
 import { VirtualCollection } from '../../components/VirtualCollection';
+import { SkeletonSearchResults } from '../../components/Skeleton';
 import { StateView } from '../../components/StateView';
-import { PlayIcon, SearchIcon, XIcon } from '../../components/Icons';
+import { DiscIcon, EditIcon, PlayIcon, SearchIcon, TrashIcon, UserIcon, XIcon } from '../../components/Icons';
 import { useAuth } from '../auth/authContext';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
@@ -24,6 +25,8 @@ import {
   type SearchKind,
 } from './libraryApi';
 import { MediaCard } from './MediaCard';
+import { useMusicData } from './musicDataContext';
+import { useTrackMenu, type CustomMenuAction } from './TrackContextMenu';
 import { TrackRow } from './TrackRow';
 
 const RECENT_SEARCHES_PREFIX = 'vibe-recent-searches:';
@@ -55,7 +58,11 @@ function appendUnique<T extends { id: string }>(previous: T[], incoming: T[]): T
 
 export function SearchPage() {
   const auth = useAuth();
+  const navigate = useNavigate();
   const player = usePlayer();
+  const musicData = useMusicData();
+  const trackMenu = useTrackMenu();
+  const isAdmin = () => auth.user()?.role === 'admin';
   const [searchParams, setSearchParams] = useSearchParams<{ q?: string; type?: string }>();
   const urlQuery = () => typeof searchParams.q === 'string' ? searchParams.q.trim() : '';
   const filter = (): Filter => filters.find(({ key }) => key === searchParams.type)?.key ?? 'all';
@@ -122,6 +129,92 @@ export function SearchPage() {
 
   createEffect(() => { document.title = `${t('uiSearch')} | Vibe Music`; });
 
+  const reloadBrowse = () => {
+    void Promise.allSettled([fetchAlbums('random', 8, 0), fetchArtists()]).then(
+      ([alRes, arRes]) => {
+        if (alRes.status === 'fulfilled') setBrowseAlbums(alRes.value);
+        if (arRes.status === 'fulfilled') setBrowseArtists(arRes.value);
+      },
+    );
+  };
+
+  let lastLibVer = musicData.libraryVersion();
+  createEffect(() => {
+    const ver = musicData.libraryVersion();
+    if (ver === lastLibVer) return;
+    lastLibVer = ver;
+    untrack(() => {
+      reloadBrowse();
+      if (lastSearched) void runSearch(lastSearched);
+    });
+  });
+
+  const albumMenuActions = (al: Album): CustomMenuAction[] => {
+    const actions: CustomMenuAction[] = [
+      {
+        id: 'open',
+        label: t('crudOpen'),
+        icon: <DiscIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => navigate(`/albums/${encodeURIComponent(al.id)}`),
+      },
+      {
+        id: 'play',
+        label: t('uiPlayNow'),
+        icon: <PlayIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />,
+        onSelect: () => void playAlbumDirect(al.id),
+      },
+    ];
+    if (isAdmin()) {
+      actions.push(
+        {
+          id: 'edit-album',
+          label: t('crudEditAlbum'),
+          dividerBefore: true,
+          icon: <EditIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+          onSelect: () => trackMenu.openEditAlbum(al),
+        },
+        {
+          id: 'delete-album',
+          label: t('crudDeleteAlbum'),
+          danger: true,
+          icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+          onSelect: () => trackMenu.openDeleteAlbum(al),
+        },
+      );
+    }
+    return actions;
+  };
+
+  const artistMenuActions = (ar: Artist): CustomMenuAction[] => {
+    const actions: CustomMenuAction[] = [
+      {
+        id: 'open',
+        label: t('crudOpen'),
+        icon: <UserIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => navigate(`/artists/${encodeURIComponent(ar.id)}`),
+      },
+    ];
+    if (isAdmin()) {
+      actions.push(
+        {
+          id: 'edit-artist',
+          label: t('crudEditArtist'),
+          dividerBefore: true,
+          icon: <EditIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+          onSelect: () => trackMenu.openEditArtist(ar),
+        },
+        {
+          id: 'delete-artist',
+          label: t('crudDeleteArtist'),
+          danger: true,
+          icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+          onSelect: () => trackMenu.openDeleteArtist(ar),
+        },
+      );
+    }
+    return actions;
+  };
+
   onMount(() => {
     const k = recentKey();
     if (k && typeof localStorage !== 'undefined') {
@@ -135,12 +228,7 @@ export function SearchPage() {
         // Ignore corrupt JSON.
       }
     }
-    void Promise.allSettled([fetchAlbums('random', 8, 0), fetchArtists()]).then(
-      ([alRes, arRes]) => {
-        if (alRes.status === 'fulfilled') setBrowseAlbums(alRes.value);
-        if (arRes.status === 'fulfilled') setBrowseArtists(arRes.value);
-      },
-    );
+    reloadBrowse();
   });
 
   onCleanup(() => {
@@ -385,7 +473,7 @@ export function SearchPage() {
       </div>
 
       <Show when={loading()}>
-        <StateView kind="loading" title={t('uiSearching')} description={t('uiQueryingYourMusicLibrary')} />
+        <SkeletonSearchResults label={t('uiSearching')} />
       </Show>
 
       <Show when={!loading() && error()}>
@@ -468,9 +556,15 @@ export function SearchPage() {
                           setQuery(ar.name);
                           applyQuery(ar.name);
                         }}
-                        class="glass-pill pressable min-h-10 shrink-0 cursor-pointer rounded-full px-4 py-2 text-xs font-semibold whitespace-nowrap text-[var(--color-text)] hover:bg-[var(--color-glass-floating)]"
+                        class="glass-pill pressable inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-2 rounded-full py-1.5 pr-4 pl-1.5 text-xs font-semibold whitespace-nowrap text-[var(--color-text)] hover:bg-[var(--color-glass-floating)]"
                       >
-                        {ar.name}
+                        <CoverArt
+                          src={coverArtUrl(ar.cover_art_id, 96)}
+                          alt={ar.name}
+                          size={32}
+                          class="h-8 w-8 rounded-full"
+                        />
+                        <span>{ar.name}</span>
                       </button>
                     )}
                   </For>
@@ -494,6 +588,7 @@ export function SearchPage() {
                         variant="album"
                         isPlaying={player.currentTrack()?.album_id === al.id && player.isPlaying()}
                         onPlay={() => void playAlbumDirect(al.id)}
+                        menuActions={() => albumMenuActions(al)}
                       />
                     )}
                   </For>
@@ -531,7 +626,7 @@ export function SearchPage() {
                             alt={top().title}
                             size={128}
                             zoomOnHover
-                            class={`h-24 w-24 shadow-[var(--color-shadow-sm)] ${
+                            class={`h-28 w-28 shadow-[var(--color-shadow-sm)] ${
                               top().isArtist ? 'rounded-full' : 'rounded-xl'
                             }`}
                           />
@@ -605,6 +700,7 @@ export function SearchPage() {
                         variant="album"
                         isPlaying={player.currentTrack()?.album_id === al.id && player.isPlaying()}
                         onPlay={() => void playAlbumDirect(al.id)}
+                        menuActions={() => albumMenuActions(al)}
                         class="w-[172px] shrink-0 sm:w-[192px]"
                       />
                     )}
@@ -622,6 +718,7 @@ export function SearchPage() {
                         subtitle={`${ar.album_count} ${ar.album_count === 1 ? 'album' : 'albums'}`}
                         coverArtId={ar.cover_art_id}
                         variant="artist"
+                        menuActions={() => artistMenuActions(ar)}
                         class="w-[164px] shrink-0 sm:w-[180px]"
                       />
                     )}
@@ -642,13 +739,15 @@ export function SearchPage() {
                   {(album) => <MediaCard href={`/albums/${encodeURIComponent(album.id)}`} title={album.name}
                     subtitle={album.artist} coverArtId={album.cover_art_id} variant="album"
                     isPlaying={player.currentTrack()?.album_id === album.id && player.isPlaying()}
-                    onPlay={() => void playAlbumDirect(album.id)} />}
+                    onPlay={() => void playAlbumDirect(album.id)}
+                    menuActions={() => albumMenuActions(album)} />}
                 </VirtualCollection>
               </Show>
               <Show when={filter() === 'artists' && r().artists.length > 0}>
                 <VirtualCollection items={r().artists} grid class="grid gap-4">
                   {(artist) => <MediaCard href={`/artists/${encodeURIComponent(artist.id)}`} title={artist.name}
-                    subtitle={`${artist.album_count} albums`} coverArtId={artist.cover_art_id} variant="artist" />}
+                    subtitle={`${artist.album_count} albums`} coverArtId={artist.cover_art_id} variant="artist"
+                    menuActions={() => artistMenuActions(artist)} />}
                 </VirtualCollection>
               </Show>
               <Show when={filter() !== 'all' && !r()[filter() as SearchKind].length}>

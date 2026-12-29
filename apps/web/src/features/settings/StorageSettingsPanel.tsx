@@ -2,6 +2,7 @@ import { t } from '../../lib/i18n';
 import { For, Show, createSignal, onMount } from 'solid-js';
 import { Button } from '../../components/Button';
 import { ChevronDownIcon, FolderIcon, RefreshIcon } from '../../components/Icons';
+import { SkeletonStoragePanel } from '../../components/Skeleton';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useAuth } from '../auth/authContext';
 import { SettingsFeedback, SettingsPanel, type SettingsNotice } from './SettingsPanel';
@@ -145,7 +146,7 @@ export function StorageSettingsPanel() {
       <div class="flex min-w-0 flex-col gap-5">
         <Show when={notice()}>{(message) => <SettingsFeedback {...message()} />}</Show>
         <Show when={storage()} fallback={
-          <Show when={loading()}><p role="status" class="text-sm text-[var(--color-text-muted)]">{t('uiLoadingStorageSettings')}</p></Show>
+          <Show when={loading()}><SkeletonStoragePanel label={t('uiLoadingStorageSettings')} /></Show>
         }>
           {(current) => {
             const usage = () => current().usage;

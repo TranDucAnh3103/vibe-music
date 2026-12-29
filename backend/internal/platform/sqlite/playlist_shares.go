@@ -56,7 +56,11 @@ func (s *MusicStore) UnsharePlaylist(ctx context.Context, owner, playlist, recip
 
 func (s *MusicStore) ListSharedPlaylists(ctx context.Context, recipient string) ([]ports.SharedPlaylist, error) {
 	rows, err := s.db.Reader.QueryContext(ctx, `
-		SELECT p.id, p.name, u.username, ps.can_edit FROM playlist_shares ps
+		SELECT
+			p.id, p.name, u.username, ps.can_edit,
+			(SELECT COUNT(1) FROM playlist_tracks pt WHERE pt.playlist_id = p.id) AS track_count,
+			COALESCE((SELECT pt.cover_art_id FROM playlist_tracks pt WHERE pt.playlist_id = p.id AND pt.cover_art_id <> '' ORDER BY pt.position ASC LIMIT 1), '') AS cover_art_id
+		FROM playlist_shares ps
 		JOIN playlists p ON p.id = ps.playlist_id JOIN users u ON u.id = p.user_id
 		WHERE ps.recipient_id = ? AND u.disabled_at IS NULL ORDER BY p.name, p.id
 	`, recipient)
@@ -67,7 +71,7 @@ func (s *MusicStore) ListSharedPlaylists(ctx context.Context, recipient string) 
 	items := make([]ports.SharedPlaylist, 0)
 	for rows.Next() {
 		var item ports.SharedPlaylist
-		if err := rows.Scan(&item.ID, &item.Name, &item.Owner, &item.CanEdit); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.Owner, &item.CanEdit, &item.TrackCount, &item.CoverArtID); err != nil {
 			return nil, err
 		}
 		items = append(items, item)

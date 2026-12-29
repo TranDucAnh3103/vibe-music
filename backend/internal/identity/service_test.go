@@ -80,6 +80,30 @@ func (m *memAuthStore) SetUserDisabled(_ context.Context, userID string, disable
 	return ErrUserNotFound
 }
 
+func (m *memAuthStore) UpdateUserAccount(_ context.Context, userID, username string, role Role, updatedAt time.Time) error {
+	for k, u := range m.users {
+		if u.ID == userID {
+			delete(m.users, k)
+			u.Username = username
+			u.Role = role
+			u.UpdatedAt = updatedAt
+			m.users[username] = u
+			return nil
+		}
+	}
+	return ErrUserNotFound
+}
+
+func (m *memAuthStore) DeleteUser(_ context.Context, userID string) error {
+	for k, u := range m.users {
+		if u.ID == userID {
+			delete(m.users, k)
+			return nil
+		}
+	}
+	return ErrUserNotFound
+}
+
 func (m *memAuthStore) CountAdmins(_ context.Context) (int, error) {
 	count := 0
 	for _, u := range m.users {

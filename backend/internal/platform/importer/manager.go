@@ -182,6 +182,7 @@ type ManagerConfig struct {
 	Store          ports.ImportStore
 	Catalog        ports.MediaCatalogPort
 	Storage        ports.StorageService
+	MusicRootDir   string
 	ImportDir      string
 	MaxUploadBytes int64
 	Logger         *slog.Logger
@@ -193,6 +194,7 @@ type Manager struct {
 	store          ports.ImportStore
 	catalog        ports.MediaCatalogPort
 	storage        ports.StorageService
+	musicRootDir   string
 	importDir      string
 	maxUploadBytes int64
 	log            *slog.Logger
@@ -220,6 +222,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		store:          cfg.Store,
 		catalog:        cfg.Catalog,
 		storage:        cfg.Storage,
+		musicRootDir:   strings.TrimSpace(cfg.MusicRootDir),
 		importDir:      strings.TrimSpace(cfg.ImportDir),
 		maxUploadBytes: maxBytes,
 		log:            cfg.Logger,
@@ -989,6 +992,47 @@ func (m *Manager) RetryJob(ctx context.Context, userID, id string) (*ports.Impor
 	}
 	m.notifyWorker()
 	return j, nil
+}
+
+// UpdateJob updates user-editable metadata/target folder on an import job owned by userID.
+func (m *Manager) UpdateJob(ctx context.Context, userID, id string, meta ports.ImportJobMetaUpdate) (*ports.ImportJob, error) {
+	if err := validateMetaFields(meta.Year, meta.TrackNumber); err != nil {
+		return nil, err
+	}
+	cleaned := cleanAudioMeta(audioMeta{
+		Title:       meta.Title,
+		Artist:      meta.Artist,
+		AlbumArtist: meta.AlbumArtist,
+		Album:       meta.Album,
+		Genre:       meta.Genre,
+		Year:        meta.Year,
+		TrackNumber: meta.TrackNumber,
+	})
+	folder := ""
+	if strings.TrimSpace(meta.TargetFolder) != "" {
+		folder = buildSafeRelativeFolder(meta.TargetFolder, "")
+	}
+	return m.store.UpdateJobUser(ctx, userID, id, ports.ImportJobMetaUpdate{
+		Title:        cleaned.Title,
+		Artist:       cleaned.Artist,
+		AlbumArtist:  cleaned.AlbumArtist,
+		Album:        cleaned.Album,
+		Genre:        cleaned.Genre,
+		Year:         cleaned.Year,
+		TrackNumber:  cleaned.TrackNumber,
+		TargetFolder: folder,
+	})
+}
+
+// DeleteJob cancels (if active) and deletes a single import job owned by userID.
+func (m *Manager) DeleteJob(ctx context.Context, userID, id string) error {
+	m.mu.Lock()
+	delete(m.jobOpts, id)
+	if cancel, ok := m.activeCancel[id]; ok {
+		cancel()
+	}
+	m.mu.Unlock()
+	return m.store.DeleteJob(ctx, userID, id)
 }
 
 // ClearCompleted removes finished jobs owned by userID.

@@ -316,6 +316,30 @@ func (m *memHandlerStore) SetUserDisabled(_ context.Context, userID string, disa
 	return identity.ErrUserNotFound
 }
 
+func (m *memHandlerStore) UpdateUserAccount(_ context.Context, userID, username string, role identity.Role, updatedAt time.Time) error {
+	for k, u := range m.users {
+		if u.ID == userID {
+			delete(m.users, k)
+			u.Username = username
+			u.Role = role
+			u.UpdatedAt = updatedAt
+			m.users[username] = u
+			return nil
+		}
+	}
+	return identity.ErrUserNotFound
+}
+
+func (m *memHandlerStore) DeleteUser(_ context.Context, userID string) error {
+	for k, u := range m.users {
+		if u.ID == userID {
+			delete(m.users, k)
+			return nil
+		}
+	}
+	return identity.ErrUserNotFound
+}
+
 func (m *memHandlerStore) CountAdmins(_ context.Context) (int, error) {
 	return len(m.users), nil
 }

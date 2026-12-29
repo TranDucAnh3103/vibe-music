@@ -175,6 +175,38 @@ func (f *fakeImportStore) RetryJob(_ context.Context, userID, id string) (*ports
 	return &cp, nil
 }
 
+func (f *fakeImportStore) UpdateJobUser(_ context.Context, userID, id string, meta ports.ImportJobMetaUpdate) (*ports.ImportJob, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j, ok := f.jobs[id]
+	if !ok || j.UserID != userID {
+		return nil, ports.ErrNotFound
+	}
+	j.Title = meta.Title
+	j.Artist = meta.Artist
+	j.AlbumArtist = meta.AlbumArtist
+	j.Album = meta.Album
+	j.Genre = meta.Genre
+	j.Year = meta.Year
+	j.TrackNumber = meta.TrackNumber
+	if meta.TargetFolder != "" {
+		j.TargetFolder = meta.TargetFolder
+	}
+	cp := *j
+	return &cp, nil
+}
+
+func (f *fakeImportStore) DeleteJob(_ context.Context, userID, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	j, ok := f.jobs[id]
+	if !ok || j.UserID != userID {
+		return ports.ErrNotFound
+	}
+	delete(f.jobs, id)
+	return nil
+}
+
 func (f *fakeImportStore) DeleteCompletedJobs(_ context.Context, userID string) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -323,6 +323,70 @@ func (h *ImportHandlers) HandleRetryImport(w http.ResponseWriter, r *http.Reques
 	WriteJSON(w, http.StatusOK, map[string]any{"job": job})
 }
 
+type updateImportBody struct {
+	Title        string `json:"title"`
+	Artist       string `json:"artist"`
+	AlbumArtist  string `json:"album_artist"`
+	Album        string `json:"album"`
+	Genre        string `json:"genre"`
+	Year         int    `json:"year"`
+	TrackNumber  int    `json:"track_number"`
+	TargetFolder string `json:"target_folder"`
+}
+
+// HandleUpdateImport handles PATCH /api/v1/imports/{id}.
+func (h *ImportHandlers) HandleUpdateImport(w http.ResponseWriter, r *http.Request) {
+	principal, ok := identity.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_ID", "import job id is required")
+		return
+	}
+	var req updateImportBody
+	if err := decodeStrictJSON(r, &req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid request body")
+		return
+	}
+	job, err := h.svc.UpdateJob(r.Context(), principal.UserID, id, ports.ImportJobMetaUpdate{
+		Title:        req.Title,
+		Artist:       req.Artist,
+		AlbumArtist:  req.AlbumArtist,
+		Album:        req.Album,
+		Genre:        req.Genre,
+		Year:         req.Year,
+		TrackNumber:  req.TrackNumber,
+		TargetFolder: req.TargetFolder,
+	})
+	if err != nil {
+		h.mapErr(w, r, "update_import", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"job": job})
+}
+
+// HandleDeleteImport handles DELETE /api/v1/imports/{id}.
+func (h *ImportHandlers) HandleDeleteImport(w http.ResponseWriter, r *http.Request) {
+	principal, ok := identity.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_ID", "import job id is required")
+		return
+	}
+	if err := h.svc.DeleteJob(r.Context(), principal.UserID, id); err != nil {
+		h.mapErr(w, r, "delete_import", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
 // HandleClearCompleted handles DELETE /api/v1/imports/completed.
 func (h *ImportHandlers) HandleClearCompleted(w http.ResponseWriter, r *http.Request) {
 	principal, ok := identity.PrincipalFromContext(r.Context())

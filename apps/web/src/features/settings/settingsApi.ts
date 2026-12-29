@@ -83,6 +83,29 @@ export async function setAdminUserDisabled(
   return res.user;
 }
 
+export async function updateAdminUser(
+  userId: string,
+  payload: { username?: string | undefined; role?: 'admin' | 'member' | undefined; disabled?: boolean | undefined },
+  csrfToken: string,
+): Promise<ManagedUser> {
+  const res = await apiJson<{ user: ManagedUser }>(
+    `/api/v1/admin/users/${encodeURIComponent(userId)}`,
+    {
+      method: 'PATCH',
+      body: payload,
+      csrfToken,
+    },
+  );
+  return res.user;
+}
+
+export async function deleteAdminUser(userId: string, csrfToken: string): Promise<void> {
+  await apiJson(`/api/v1/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+    csrfToken,
+  });
+}
+
 export async function resetAdminUserPassword(
   userId: string,
   newPassword: string,

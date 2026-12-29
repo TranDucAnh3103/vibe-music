@@ -177,10 +177,12 @@ func (h *AccountHandlers) HandleCreateUser(w http.ResponseWriter, r *http.Reques
 }
 
 type updateUserRequest struct {
-	Disabled bool `json:"disabled"`
+	Username *string `json:"username,omitempty"`
+	Role     *string `json:"role,omitempty"`
+	Disabled *bool   `json:"disabled,omitempty"`
 }
 
-// HandleUpdateUser enables or disables a family account (admin-only).
+// HandleUpdateUser updates username, role, and/or disabled status on a family account (admin-only).
 func (h *AccountHandlers) HandleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	principal, ok := identity.PrincipalFromContext(r.Context())
 	if !ok {
@@ -197,13 +199,30 @@ func (h *AccountHandlers) HandleUpdateUser(w http.ResponseWriter, r *http.Reques
 		WriteError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid request body")
 		return
 	}
+	if req.Username == nil && req.Role == nil && req.Disabled == nil {
+		WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "no account fields provided")
+		return
+	}
+	var rolePtr *identity.Role
+	if req.Role != nil {
+		rv := identity.Role(strings.TrimSpace(*req.Role))
+		rolePtr = &rv
+	}
 
-	updated, err := h.service.SetUserDisabled(r.Context(), principal.UserID, targetID, req.Disabled)
+	updated, err := h.service.AdminUpdateUser(r.Context(), principal.UserID, targetID, identity.AdminUpdateUserInput{
+		Username: req.Username,
+		Role:     rolePtr,
+		Disabled: req.Disabled,
+	})
 	if err != nil {
 		switch {
 		case errors.Is(err, identity.ErrUserNotFound):
 			WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "user not found")
-		case errors.Is(err, identity.ErrCannotDisableSelf), errors.Is(err, identity.ErrLastActiveAdmin):
+		case errors.Is(err, identity.ErrUserExists):
+			WriteError(w, r, http.StatusConflict, "USER_EXISTS", err.Error())
+		case errors.Is(err, identity.ErrInvalidUsername), errors.Is(err, identity.ErrInvalidRole):
+			WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		case errors.Is(err, identity.ErrCannotDisableSelf), errors.Is(err, identity.ErrCannotDemoteSelf), errors.Is(err, identity.ErrLastActiveAdmin):
 			WriteError(w, r, http.StatusBadRequest, "OPERATION_NOT_ALLOWED", err.Error())
 		default:
 			if h.log != nil {
@@ -214,6 +233,35 @@ func (h *AccountHandlers) HandleUpdateUser(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"user": updated})
+}
+
+// HandleDeleteUser permanently removes a family account (admin-only).
+func (h *AccountHandlers) HandleDeleteUser(w http.ResponseWriter, r *http.Request) {
+	principal, ok := identity.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		return
+	}
+	targetID := strings.TrimSpace(r.PathValue("id"))
+	if targetID == "" {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_ID", "user id is required")
+		return
+	}
+	if err := h.service.AdminDeleteUser(r.Context(), principal.UserID, targetID); err != nil {
+		switch {
+		case errors.Is(err, identity.ErrUserNotFound):
+			WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "user not found")
+		case errors.Is(err, identity.ErrCannotDeleteSelf), errors.Is(err, identity.ErrLastActiveAdmin):
+			WriteError(w, r, http.StatusBadRequest, "OPERATION_NOT_ALLOWED", err.Error())
+		default:
+			if h.log != nil {
+				h.log.Error("delete user failed", slog.String("request_id", RequestIDFromContext(r.Context())), slog.String("error", err.Error()))
+			}
+			WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to delete user")
+		}
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 type resetPasswordRequest struct {

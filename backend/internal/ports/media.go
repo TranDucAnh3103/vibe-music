@@ -10,6 +10,7 @@ import (
 // Sentinel errors shared across catalog adapters and HTTP handlers.
 var (
 	ErrNotFound    = errors.New("resource not found")
+	ErrForbidden   = errors.New("operation not permitted")
 	ErrUnavailable = errors.New("media backend unavailable")
 )
 
@@ -63,6 +64,9 @@ type Track struct {
 	Suffix      string `json:"suffix,omitempty"`
 	Year        int    `json:"year,omitempty"`
 	Genre       string `json:"genre,omitempty"`
+	// Path is the server-side relative path inside MUSIC_ROOT_DIR returned by Gonic.
+	// Never exposed in HTTP JSON responses.
+	Path string `json:"-"`
 }
 
 // AlbumListQuery configures paginated album browsing.

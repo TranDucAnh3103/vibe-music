@@ -126,3 +126,90 @@ export async function fetchMusicFolders() {
   const response = await apiJson<{ folders: { id: string; name: string }[] }>('/api/v1/library/folders');
   return response.folders ?? [];
 }
+
+export interface LibraryPatchPayload {
+  title?: string | undefined;
+  name?: string | undefined;
+  artist?: string | undefined;
+  album_artist?: string | undefined;
+  album?: string | undefined;
+  genre?: string | undefined;
+  year?: number | undefined;
+  track_number?: number | undefined;
+  organize?: boolean | undefined;
+  cover?: File | null | undefined;
+}
+
+function buildLibraryPatchRequest(payload: LibraryPatchPayload, csrfToken: string) {
+  if (payload.cover) {
+    const fd = new FormData();
+    if (payload.title) fd.append('title', payload.title);
+    if (payload.name) fd.append('name', payload.name);
+    if (payload.artist) fd.append('artist', payload.artist);
+    if (payload.album_artist) fd.append('album_artist', payload.album_artist);
+    if (payload.album) fd.append('album', payload.album);
+    if (payload.genre) fd.append('genre', payload.genre);
+    if (payload.year && payload.year > 0) fd.append('year', String(payload.year));
+    if (payload.track_number && payload.track_number > 0) fd.append('track_number', String(payload.track_number));
+    if (payload.organize !== undefined) fd.append('organize', payload.organize ? 'true' : 'false');
+    fd.append('cover', payload.cover, payload.cover.name);
+    return {
+      method: 'PATCH',
+      credentials: 'include' as const,
+      headers: { 'X-CSRF-Token': csrfToken, Accept: 'application/json' },
+      body: fd,
+    };
+  }
+  const jsonBody: Record<string, string | number | boolean> = {};
+  if (payload.title) jsonBody.title = payload.title;
+  if (payload.name) jsonBody.name = payload.name;
+  if (payload.artist) jsonBody.artist = payload.artist;
+  if (payload.album_artist) jsonBody.album_artist = payload.album_artist;
+  if (payload.album) jsonBody.album = payload.album;
+  if (payload.genre) jsonBody.genre = payload.genre;
+  if (payload.year && payload.year > 0) jsonBody.year = payload.year;
+  if (payload.track_number && payload.track_number > 0) jsonBody.track_number = payload.track_number;
+  if (payload.organize !== undefined) jsonBody.organize = payload.organize;
+  return {
+    method: 'PATCH',
+    credentials: 'include' as const,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+      Accept: 'application/json',
+    },
+    body: JSON.stringify(jsonBody),
+  };
+}
+
+async function patchLibraryEntity(url: string, payload: LibraryPatchPayload, csrfToken: string): Promise<void> {
+  const res = await fetch(url, buildLibraryPatchRequest(payload, csrfToken));
+  if (!res.ok) {
+    const parsed = await res.json().catch(() => ({})) as { error?: { message?: string } };
+    throw new Error(parsed.error?.message ?? `Request failed (HTTP ${res.status}).`);
+  }
+}
+
+export async function updateTrack(trackId: string, payload: LibraryPatchPayload, csrfToken: string): Promise<void> {
+  await patchLibraryEntity(`/api/v1/library/tracks/${encodeURIComponent(trackId)}`, payload, csrfToken);
+}
+
+export async function deleteTrack(trackId: string, csrfToken: string): Promise<void> {
+  await apiJson(`/api/v1/library/tracks/${encodeURIComponent(trackId)}`, { method: 'DELETE', csrfToken });
+}
+
+export async function updateAlbum(albumId: string, payload: LibraryPatchPayload, csrfToken: string): Promise<void> {
+  await patchLibraryEntity(`/api/v1/library/albums/${encodeURIComponent(albumId)}`, payload, csrfToken);
+}
+
+export async function deleteAlbum(albumId: string, csrfToken: string): Promise<void> {
+  await apiJson(`/api/v1/library/albums/${encodeURIComponent(albumId)}`, { method: 'DELETE', csrfToken });
+}
+
+export async function updateArtist(artistId: string, payload: LibraryPatchPayload, csrfToken: string): Promise<void> {
+  await patchLibraryEntity(`/api/v1/library/artists/${encodeURIComponent(artistId)}`, payload, csrfToken);
+}
+
+export async function deleteArtist(artistId: string, csrfToken: string): Promise<void> {
+  await apiJson(`/api/v1/library/artists/${encodeURIComponent(artistId)}`, { method: 'DELETE', csrfToken });
+}

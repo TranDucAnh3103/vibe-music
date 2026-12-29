@@ -220,6 +220,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
   let pausedBySleep = false;
   let lastSavedAt = 0;
   let historyRecorded = false;
+  let activeHistoryTrackId = '';
   let listenedSeconds = 0;
   let lastListeningPosition: number | undefined;
   let restoredForUserId = '';
@@ -404,6 +405,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     setDuration(0);
     setPlaybackError(null);
     historyRecorded = false;
+    activeHistoryTrackId = '';
     listenedSeconds = 0;
     lastListeningPosition = undefined;
   };
@@ -630,7 +632,8 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     updateMediaSession(track);
     applyAmbientTintFromUrl(coverArtUrl(track.cover_art_id, 128));
     lastListeningPosition = undefined;
-    if (newTrack) {
+    if (newTrack && track.id !== activeHistoryTrackId) {
+      activeHistoryTrackId = track.id;
       listenedSeconds = 0;
       historyRecorded = false;
     }

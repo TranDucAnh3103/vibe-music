@@ -224,8 +224,8 @@ export function PlayerBar(props: PlayerBarProps) {
                     <CoverArt
                       src={coverArtUrl(track().cover_art_id, 128)}
                       alt={t('uiCover', [track().album || track().title])}
-                      size={40}
-                      class="h-10 w-10 shrink-0 rounded-lg"
+                      size={44}
+                      class="h-11 w-11 shrink-0 rounded-lg"
                     />
                     <div class="min-w-0 flex-1">
                       <p class="truncate text-sm font-semibold leading-tight text-[var(--color-text)]">

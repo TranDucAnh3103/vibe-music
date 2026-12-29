@@ -22,7 +22,7 @@ import {
 import { coverArtUrl } from '../library/libraryApi';
 import { useMusicData } from '../library/musicDataContext';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
-import { fetchHistory, type HistoryEntry } from '../playlists/playlistsApi';
+import { dedupeHistory, fetchHistory, type HistoryEntry } from '../playlists/playlistsApi';
 import { usePlayer } from './playerContext';
 import type { CrossfadeSeconds, PlayableTrack } from './playerTypes';
 
@@ -64,7 +64,7 @@ export function NowPlayingSidebar() {
   };
 
   const recentTracks = (): PlayableTrack[] =>
-    history().map((h) => ({
+    dedupeHistory(history()).map((h) => ({
       id: h.track_id,
       title: h.title || h.track_id,
       artist: h.artist,
@@ -335,8 +335,8 @@ export function NowPlayingSidebar() {
                               <CoverArt
                                 src={coverArtUrl(item.track.cover_art_id, 128)}
                                 alt={item.track.album || item.track.title}
-                                size={36}
-                                class="h-9 w-9 rounded-lg"
+                                size={44}
+                                class="h-11 w-11 rounded-lg"
                               />
                               <div class="min-w-0 flex-1">
                                 <p class="truncate text-xs font-semibold text-[var(--color-text)]">
@@ -396,8 +396,8 @@ export function NowPlayingSidebar() {
                             <CoverArt
                               src={coverArtUrl(item.cover_art_id, 128)}
                               alt={item.title}
-                              size={36}
-                              class="h-9 w-9 rounded-lg"
+                              size={44}
+                              class="h-11 w-11 rounded-lg"
                             />
                             <div class="min-w-0 flex-1">
                               <p
@@ -462,8 +462,8 @@ export function NowPlayingSidebar() {
                             <CoverArt
                               src={coverArtUrl(tr.cover_art_id, 128)}
                               alt={tr.title}
-                              size={36}
-                              class="h-9 w-9 rounded-lg"
+                              size={44}
+                              class="h-11 w-11 rounded-lg"
                             />
                             <div class="min-w-0 flex-1">
                               <p class="truncate text-xs font-semibold text-[var(--color-text)]">

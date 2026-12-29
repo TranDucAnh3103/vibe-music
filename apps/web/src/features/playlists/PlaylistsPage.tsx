@@ -1,22 +1,34 @@
 import { t, t as translate } from '../../lib/i18n';
 import { VirtualCollection } from '../../components/VirtualCollection';
 import { createEffect, Show, createSignal, onMount } from 'solid-js';
+import { useNavigate } from '@solidjs/router';
 import { Button } from '../../components/Button';
 import { ModalDialog } from '../../components/ModalDialog';
 import { StateView } from '../../components/StateView';
-import { PlusIcon } from '../../components/Icons';
+import { useToast } from '../../components/ToastContext';
+import { EditIcon, ListMusicIcon, PlayIcon, PlusIcon, TrashIcon } from '../../components/Icons';
+import { useAuth } from '../auth/authContext';
+import { ConfirmDeleteDialog } from '../library/LibraryCrudDialogs';
 import { MediaCard } from '../library/MediaCard';
 import { useMusicData } from '../library/musicDataContext';
+import type { CustomMenuAction } from '../library/TrackContextMenu';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
-import { fetchPlaylistDetail } from './playlistsApi';
+import { deletePlaylist, fetchPlaylistDetail, updatePlaylist, type Playlist } from './playlistsApi';
 
 export function PlaylistsPage() {
+  const auth = useAuth();
+  const navigate = useNavigate();
+  const toast = useToast();
   const musicData = useMusicData();
   const player = usePlayer();
   const [createOpen, setCreateOpen] = createSignal(false);
   const [name, setName] = createSignal('');
   const [description, setDescription] = createSignal('');
+  const [editTarget, setEditTarget] = createSignal<Playlist | null>(null);
+  const [editName, setEditName] = createSignal('');
+  const [editDesc, setEditDesc] = createSignal('');
+  const [deleteTarget, setDeleteTarget] = createSignal<Playlist | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
@@ -42,6 +54,83 @@ export function PlaylistsPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSaveEdit = async (e: SubmitEvent) => {
+    e.preventDefault();
+    const target = editTarget();
+    const csrf = auth.csrfToken();
+    if (!target || !csrf || !editName().trim() || busy()) return;
+    setBusy(true);
+    try {
+      await updatePlaylist(target.id, editName().trim(), editDesc().trim(), csrf);
+      await musicData.refreshPlaylists();
+      setEditTarget(null);
+      toast.showToast(t('uiPlaylistUpdated'));
+    } catch (err) {
+      toast.showToast({ tone: 'error', message: err instanceof Error ? err.message : t('uiFailedToUpdatePlaylist') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    const target = deleteTarget();
+    const csrf = auth.csrfToken();
+    if (!target || !csrf || busy()) return;
+    setBusy(true);
+    try {
+      await deletePlaylist(target.id, csrf);
+      await musicData.refreshPlaylists();
+      setDeleteTarget(null);
+      toast.showToast(t('uiPlaylistDeleted'));
+    } catch (err) {
+      toast.showToast({ tone: 'error', message: err instanceof Error ? err.message : t('uiFailedToDeletePlaylist') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const playlistMenuActions = (pl: Playlist): CustomMenuAction[] => {
+    const actions: CustomMenuAction[] = [
+      {
+        id: 'open',
+        label: t('crudOpen'),
+        icon: <ListMusicIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => navigate(`/playlists/${encodeURIComponent(pl.id)}`),
+      },
+    ];
+    if (pl.track_count > 0) {
+      actions.push({
+        id: 'play',
+        label: t('uiPlayNow'),
+        icon: <PlayIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />,
+        onSelect: () => void playPlaylistDirect(pl.id),
+      });
+    }
+    actions.push(
+      {
+        id: 'edit-playlist',
+        label: t('uiEditPlaylist'),
+        dividerBefore: true,
+        icon: <EditIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => {
+          setEditName(pl.name);
+          setEditDesc(pl.description);
+          setEditTarget(pl);
+        },
+      },
+      {
+        id: 'delete-playlist',
+        label: t('uiDeletePlaylist'),
+        danger: true,
+        icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+        onSelect: () => {
+          setDeleteTarget(pl);
+        },
+      },
+    );
+    return actions;
   };
 
   const playPlaylistDirect = async (playlistId: string) => {
@@ -100,6 +189,7 @@ export function PlaylistsPage() {
               coverArtId={pl.cover_art_id}
               variant="playlist"
               onPlay={pl.track_count > 0 ? () => void playPlaylistDirect(pl.id) : undefined}
+              menuActions={() => playlistMenuActions(pl)}
             />
           )}
         </VirtualCollection>
@@ -167,6 +257,59 @@ export function PlaylistsPage() {
           </div>
         </form>
       </ModalDialog>
+
+      <Show when={editTarget()}>
+        <ModalDialog open title={t('uiEditPlaylist')} onClose={() => setEditTarget(null)}>
+          <form onSubmit={(e) => void handleSaveEdit(e)} class="flex flex-col gap-4">
+            <div class="flex flex-col gap-1.5">
+              <label for="pl-edit-name" class="text-sm font-medium text-[var(--color-text)]">
+                {t('uiName')}
+              </label>
+              <input
+                id="pl-edit-name"
+                type="text"
+                required
+                autofocus
+                maxlength={120}
+                value={editName()}
+                onInput={(e) => setEditName(e.currentTarget.value)}
+                class="form-input"
+              />
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <label for="pl-edit-desc" class="text-sm font-medium text-[var(--color-text)]">
+                {t('uiDescription')}
+              </label>
+              <textarea
+                id="pl-edit-desc"
+                rows={2}
+                maxlength={500}
+                value={editDesc()}
+                onInput={(e) => setEditDesc(e.currentTarget.value)}
+                class="form-input min-h-20"
+              />
+            </div>
+            <div class="mobile-control-row flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => setEditTarget(null)}>
+                {t('cancel')}
+              </Button>
+              <Button type="submit" variant="primary" disabled={busy() || !editName().trim()}>
+                {t('uiSaveChanges')}
+              </Button>
+            </div>
+          </form>
+        </ModalDialog>
+      </Show>
+
+      <ConfirmDeleteDialog
+        open={!!deleteTarget()}
+        title={t('uiDeletePlaylist2')}
+        description={`${t('deletePlaylistLead')} "${deleteTarget()?.name ?? ''}" ${t('deletePlaylistTail')}`}
+        confirmLabel={t('uiDeletePlaylist')}
+        busy={busy()}
+        onConfirm={handleConfirmDelete}
+        onClose={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

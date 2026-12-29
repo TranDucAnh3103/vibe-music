@@ -175,3 +175,66 @@ func TestMusicStoreFavoritesPlaylistsHistoryAndIDOR(t *testing.T) {
 		t.Fatalf("unexpected recent history: %+v err=%v", recent, err)
 	}
 }
+
+func TestPlayHistoryDeduplicatesPerTrack(t *testing.T) {
+	ctx := context.Background()
+	_, _, store := setupTestMusicDB(t)
+
+	tick := time.Date(2026, 12, 29, 7, 0, 0, 0, time.UTC)
+	store.now = func() time.Time {
+		tick = tick.Add(time.Second)
+		return tick
+	}
+
+	first, err := store.RecordPlay(ctx, "u-a", ports.TrackSnapshot{
+		TrackID: "t-dup", Title: "Chuyện Rằng 1", Artist: "Thịnh Suy", Album: "Single", CoverArtID: "c-dup", DurationSec: 272,
+	})
+	if err != nil {
+		t.Fatalf("RecordPlay first: %v", err)
+	}
+	if _, err := store.RecordPlay(ctx, "u-a", ports.TrackSnapshot{
+		TrackID: "t-other", Title: "Other Song", Artist: "Artist B", DurationSec: 200,
+	}); err != nil {
+		t.Fatalf("RecordPlay other: %v", err)
+	}
+	// Replay t-dup with sparse metadata: should move back to top, keep 1 row, and preserve metadata.
+	replayed, err := store.RecordPlay(ctx, "u-a", ports.TrackSnapshot{
+		TrackID: "t-dup",
+	})
+	if err != nil {
+		t.Fatalf("RecordPlay replay: %v", err)
+	}
+	if replayed.ID != first.ID {
+		t.Fatalf("expected upsert to keep row id %d, got %d", first.ID, replayed.ID)
+	}
+	if replayed.Title != "Chuyện Rằng 1" || replayed.Artist != "Thịnh Suy" || replayed.CoverArtID != "c-dup" || replayed.DurationSec != 272 {
+		t.Fatalf("expected existing metadata preserved, got %+v", replayed)
+	}
+	if !replayed.PlayedAt.After(first.PlayedAt) {
+		t.Fatalf("expected newer played_at %v > %v", replayed.PlayedAt, first.PlayedAt)
+	}
+
+	// Second user can independently track the same song.
+	if _, err := store.RecordPlay(ctx, "u-b", ports.TrackSnapshot{TrackID: "t-dup", Title: "Chuyện Rằng 1"}); err != nil {
+		t.Fatalf("RecordPlay u-b: %v", err)
+	}
+
+	items, err := store.ListHistory(ctx, "u-a", 10, 0)
+	if err != nil {
+		t.Fatalf("ListHistory: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 unique history rows for u-a, got %d: %+v", len(items), items)
+	}
+	if items[0].TrackID != "t-dup" || items[1].TrackID != "t-other" {
+		t.Fatalf("unexpected history order: %+v", items)
+	}
+
+	// Raw duplicate insert must be rejected by unique index.
+	if _, err := store.db.Writer.ExecContext(ctx, `
+		INSERT INTO play_history (user_id, track_id, title, artist, album, album_id, cover_art_id, duration_sec, played_at)
+		VALUES ('u-a', 't-dup', 'Dup', '', '', '', '', 0, ?)
+	`, formatTS(tick.Add(time.Minute))); err == nil {
+		t.Fatal("expected unique index violation on duplicate (user_id, track_id)")
+	}
+}

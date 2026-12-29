@@ -3,22 +3,46 @@ import { VirtualCollection } from '../../components/VirtualCollection';
 import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import { Button } from '../../components/Button';
 import { StateView } from '../../components/StateView';
-import { ClockIcon, HeartFilledIcon, PlayIcon, SearchIcon, ShuffleIcon } from '../../components/Icons';
+import { ClockIcon, HeartFilledIcon, PlayIcon, SearchIcon, ShuffleIcon, TrashIcon } from '../../components/Icons';
+import { useToast } from '../../components/ToastContext';
+import { useAuth } from '../auth/authContext';
+import { ConfirmDeleteDialog } from '../library/LibraryCrudDialogs';
 import { warmTrackCount } from '../player/audioWarmup';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 import { useMusicData } from '../library/musicDataContext';
 import { TrackRow } from '../library/TrackRow';
 import { AddToPlaylistDialog } from './AddToPlaylistDialog';
+import { clearFavorites } from './playlistsApi';
 
 type FavSort = 'recent' | 'title' | 'artist' | 'duration';
 
 export function FavoritesPage() {
+  const auth = useAuth();
+  const toast = useToast();
   const player = usePlayer();
   const musicData = useMusicData();
   const [playlistTarget, setPlaylistTarget] = createSignal<PlayableTrack | null>(null);
   const [filterText, setFilterText] = createSignal('');
   const [sortBy, setSortBy] = createSignal<FavSort>('recent');
+  const [clearOpen, setClearOpen] = createSignal(false);
+  const [clearBusy, setClearBusy] = createSignal(false);
+
+  const handleClearAll = async () => {
+    const csrf = auth.csrfToken();
+    if (!csrf || clearBusy()) return;
+    setClearBusy(true);
+    try {
+      await clearFavorites(csrf);
+      await musicData.refreshFavorites();
+      setClearOpen(false);
+      toast.showToast(t('uiRemoved', [t('uiFavorites')]));
+    } catch (error) {
+      toast.showToast({ tone: 'error', message: error instanceof Error ? error.message : t('authError') });
+    } finally {
+      setClearBusy(false);
+    }
+  };
 
   createEffect(() => { document.title = `${t('uiFavorites')} | Vibe Music`; });
 
@@ -128,6 +152,10 @@ export function FavoritesPage() {
               <ShuffleIcon class="h-4 w-4" />
               <span>{t('uiShuffle')}</span>
             </Button>
+            <Button variant="ghost" onClick={() => setClearOpen(true)}>
+              <TrashIcon class="h-4 w-4" />
+              <span>{t('crudClearFavorites')}</span>
+            </Button>
           </div>
 
           <div class="mobile-control-row flex flex-wrap items-center gap-2">
@@ -208,6 +236,15 @@ export function FavoritesPage() {
       </Show>
 
       <AddToPlaylistDialog track={playlistTarget()} onClose={() => setPlaylistTarget(null)} />
+      <ConfirmDeleteDialog
+        open={clearOpen()}
+        title={t('crudClearFavorites')}
+        description={t('crudClearFavoritesConfirm')}
+        confirmLabel={t('crudClearFavorites')}
+        busy={clearBusy()}
+        onConfirm={handleClearAll}
+        onClose={() => setClearOpen(false)}
+      />
     </div>
   );
 }

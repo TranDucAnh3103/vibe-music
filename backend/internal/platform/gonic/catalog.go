@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	maxCatalogJSONBytes = 8 << 20 // 8 MiB safety bound for Subsonic catalog responses
-	subsonicErrNotFound = 70
+	maxCatalogJSONBytes      = 8 << 20 // 8 MiB safety bound for Subsonic catalog responses
+	subsonicErrNotAuthorized = 50
+	subsonicErrNotFound      = 70
 )
 
 var allowedAlbumListTypes = map[string]struct{}{
@@ -123,6 +124,7 @@ type subsonicSong struct {
 	Suffix      string     `json:"suffix"`
 	Year        int        `json:"year"`
 	Genre       string     `json:"genre"`
+	Path        string     `json:"path"`
 }
 
 type subsonicSearch struct {
@@ -163,6 +165,9 @@ func (c *Client) doSubsonicJSON(ctx context.Context, path string, extra url.Valu
 		return nil, fmt.Errorf("decode gonic %s response: %w", path, err)
 	}
 	if env.SubsonicResponse.Status != "ok" {
+		if env.SubsonicResponse.Error != nil && env.SubsonicResponse.Error.Code == subsonicErrNotAuthorized {
+			return nil, ports.ErrForbidden
+		}
 		if env.SubsonicResponse.Error != nil && env.SubsonicResponse.Error.Code == subsonicErrNotFound {
 			return nil, ports.ErrNotFound
 		}
@@ -491,6 +496,7 @@ func mapTrack(s subsonicSong) ports.Track {
 		Suffix:      s.Suffix,
 		Year:        s.Year,
 		Genre:       s.Genre,
+		Path:        s.Path,
 	}
 }
 

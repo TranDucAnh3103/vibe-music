@@ -216,6 +216,10 @@ func (h *LibraryHandlers) HandleStartScan(w http.ResponseWriter, r *http.Request
 	}
 	status, err := h.catalog.StartScan(r.Context())
 	if err != nil {
+		if errors.Is(err, ports.ErrForbidden) {
+			WriteError(w, r, http.StatusForbidden, "SCAN_FORBIDDEN", "manual scan requires Gonic admin privileges; automatic file-watcher indexing is active")
+			return
+		}
 		h.handleCatalogError(w, r, "start_scan", err)
 		return
 	}

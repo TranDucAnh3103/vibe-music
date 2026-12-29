@@ -1,10 +1,10 @@
-import { A } from '@solidjs/router';
 import { For, Show, createResource, createSignal } from 'solid-js';
 import { Button } from '../../components/Button';
 import { apiJson } from '../../lib/http';
 import { formatDuration } from '../../lib/format';
 import { t } from '../../lib/i18n';
 import { useAuth } from '../auth/authContext';
+import { MediaCard } from '../library/MediaCard';
 import { useMusicData } from '../library/musicDataContext';
 import { usePlayer } from '../player/playerContext';
 import type { PlaylistDetail } from './playlistsApi';
@@ -70,14 +70,21 @@ export function SpokenLibraryPage() {
   const music = useMusicData();
   const shows = () => music.playlists().filter((playlist) => playlist.kind === 'audiobook' || playlist.kind === 'podcast');
   return (
-    <section class="motion-stage-in grid gap-3">
+    <section class="motion-stage-in grid gap-4">
       <h1 id="main-heading" tabindex="-1" class="text-2xl font-semibold">{t('spokenLibrary')}</h1>
-      <For each={shows()} fallback={<p class="text-sm text-[var(--color-text-muted)]">{t('emptySpoken')}</p>}>
-        {(show) => <A href={`/playlists/${encodeURIComponent(show.id)}`} class="glass-panel grid gap-1 rounded-xl p-4">
-          <span class="font-semibold">{show.name}</span>
-          <span class="text-sm text-[var(--color-text-muted)]">{t(show.kind === 'audiobook' ? 'audiobook' : 'podcast')} · {show.track_count}</span>
-        </A>}
-      </For>
+      <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+        <For each={shows()} fallback={<p class="col-span-full text-sm text-[var(--color-text-muted)]">{t('emptySpoken')}</p>}>
+          {(show) => (
+            <MediaCard
+              href={`/playlists/${encodeURIComponent(show.id)}`}
+              title={show.name}
+              subtitle={`${t(show.kind === 'audiobook' ? 'audiobook' : 'podcast')} · ${show.track_count}`}
+              coverArtId={show.cover_art_id}
+              variant="playlist"
+            />
+          )}
+        </For>
+      </div>
     </section>
   );
 }

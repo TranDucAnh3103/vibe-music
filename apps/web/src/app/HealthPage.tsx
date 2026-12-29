@@ -2,6 +2,7 @@ import { localizeError, locale, t } from '../lib/i18n';
 import { createEffect, For, Show, createSignal, onMount } from 'solid-js';
 import { ApiError, apiFetch } from '../lib/http';
 import { Button } from '../components/Button';
+import { SkeletonCardRows } from '../components/Skeleton';
 import { StateView } from '../components/StateView';
 import { StatusBadge, type StatusTone } from '../components/StatusBadge';
 import { RefreshIcon } from '../components/Icons';
@@ -138,11 +139,7 @@ export function HealthPage() {
       </div>
 
       <Show when={loading() && !snapshot()}>
-        <StateView
-          kind="loading"
-          title={t('uiCheckingBackendHealth')}
-          description={t('uiRequestingLiveStatusFromHealthzAndReadyz')}
-        />
+        <SkeletonCardRows label={t('uiCheckingBackendHealth')} rows={4} />
       </Show>
 
       <Show when={error()}>

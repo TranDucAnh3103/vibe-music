@@ -1,9 +1,11 @@
 import { t } from '../../lib/i18n';
-import { Show } from 'solid-js';
+import { createLongPress } from '../../lib/longPress';
+import { Show, onCleanup } from 'solid-js';
 import { A } from '@solidjs/router';
 import { CoverArt } from '../../components/CoverArt';
-import { PauseIcon, PlayIcon } from '../../components/Icons';
+import { MoreHorizontalIcon, PauseIcon, PlayIcon } from '../../components/Icons';
 import { coverArtUrl } from './libraryApi';
+import { useTrackMenu, type CustomMenuAction } from './TrackContextMenu';
 
 export interface MediaCardProps {
   href: string;
@@ -13,15 +15,38 @@ export interface MediaCardProps {
   variant?: 'album' | 'playlist' | 'artist' | undefined;
   isPlaying?: boolean | undefined;
   onPlay?: (() => void) | undefined;
+  menuActions?: (() => CustomMenuAction[]) | undefined;
   class?: string | undefined;
 }
 
 /**
- * Spotify-style Liquid Glass media card with direct-play FAB (fine-pointer hover
- * reveal + keyboard focus parity + touch-friendly fallback).
+ * Spotify-style Liquid Glass media card with direct-play FAB plus unified
+ * desktop right-click / mobile long-press / "..." action menu.
  */
 export function MediaCard(props: MediaCardProps) {
+  const trackMenu = useTrackMenu();
   const isArtist = () => props.variant === 'artist';
+
+  const openMenu = (pos: { x: number; y: number }) => {
+    const actions = props.menuActions?.();
+    if (!actions?.length) return;
+    trackMenu.openActionMenu(
+      {
+        title: props.title,
+        subtitle: props.subtitle,
+        coverArtId: props.coverArtId,
+        roundCover: isArtist(),
+      },
+      actions,
+      pos,
+    );
+  };
+
+  const longPress = createLongPress({
+    onOpen: openMenu,
+    disabled: () => !props.menuActions,
+  });
+  onCleanup(() => longPress.dispose());
 
   const handlePlayClick = (e: MouseEvent) => {
     e.preventDefault();
@@ -29,13 +54,31 @@ export function MediaCard(props: MediaCardProps) {
     props.onPlay?.();
   };
 
+  const handleMoreClick = (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    openMenu({ x: rect.left - 180, y: rect.bottom + 6 });
+  };
+
   return (
     <div
+      onContextMenu={props.menuActions ? longPress.onContextMenu : undefined}
+      onPointerDown={props.menuActions ? longPress.onPointerDown : undefined}
+      onPointerMove={props.menuActions ? longPress.onPointerMove : undefined}
+      onPointerUp={props.menuActions ? longPress.onPointerUp : undefined}
+      onPointerCancel={props.menuActions ? longPress.onPointerCancel : undefined}
       class={`glass-card pressable-card group relative flex flex-col gap-3 rounded-2xl p-3 ${
-        props.class ?? ''
-      }`}
+        props.menuActions ? 'long-press-target' : ''
+      } ${props.class ?? ''}`}
     >
-      <A href={props.href} class="flex min-w-0 flex-1 flex-col gap-3 rounded-xl">
+      <A
+        href={props.href}
+        onClick={(e) => {
+          if (longPress.consumeLongPressClick()) e.preventDefault();
+        }}
+        class="flex min-w-0 flex-1 flex-col gap-3 rounded-xl"
+      >
         <div class="relative">
           <CoverArt
             src={coverArtUrl(props.coverArtId, 300)}
@@ -65,6 +108,18 @@ export function MediaCard(props: MediaCardProps) {
           </p>
         </div>
       </A>
+
+      <Show when={props.menuActions}>
+        <button
+          type="button"
+          aria-label={t('uiMoreOptionsFor', [props.title])}
+          title={t('uiMoreOptions')}
+          onClick={handleMoreClick}
+          class="pressable glass-pill absolute top-4 right-4 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] opacity-85 transition-opacity hover:bg-[var(--color-glass-floating)] md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+        >
+          <MoreHorizontalIcon class="h-4 w-4" />
+        </button>
+      </Show>
 
       <Show when={props.onPlay}>
         <button

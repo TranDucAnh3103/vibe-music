@@ -9,10 +9,12 @@ type PlaylistShare struct {
 }
 
 type SharedPlaylist struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Owner   string `json:"owner"`
-	CanEdit bool   `json:"can_edit"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Owner      string `json:"owner"`
+	CanEdit    bool   `json:"can_edit"`
+	TrackCount int    `json:"track_count"`
+	CoverArtID string `json:"cover_art_id,omitempty"`
 }
 
 type SharedPlaylistDetail struct {

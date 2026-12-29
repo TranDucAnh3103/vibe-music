@@ -1,8 +1,12 @@
 import { localizeError, t } from '../../lib/i18n';
+import { createLongPress } from '../../lib/longPress';
 import { createEffect, For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import { A } from '@solidjs/router';
 import { ApiError } from '../../lib/http';
 import { Button } from '../../components/Button';
+import { CoverArt } from '../../components/CoverArt';
+import { ModalDialog } from '../../components/ModalDialog';
+import { SkeletonCardRows } from '../../components/Skeleton';
 import { StateView } from '../../components/StateView';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useToast } from '../../components/ToastContext';
@@ -17,6 +21,7 @@ import {
   FolderIcon,
   LibraryIcon,
   LinkIcon,
+  MoreHorizontalIcon,
   MusicNoteIcon,
   RefreshIcon,
   SearchIcon,
@@ -25,14 +30,18 @@ import {
   XIcon,
 } from '../../components/Icons';
 import { useAuth } from '../auth/authContext';
+import { ConfirmDeleteDialog } from '../library/LibraryCrudDialogs';
+import { useTrackMenu, type CustomMenuAction } from '../library/TrackContextMenu';
 import { startLibraryScan } from '../settings/settingsApi';
 import {
   cancelImportJob,
   clearCompletedImports,
+  deleteImportJob,
   enqueueYouTubeUrls,
   fetchImports,
   probeYouTubeUrl,
   retryImportJob,
+  updateImportJob,
   uploadAudioFile,
   type ImportCapabilities,
   type ImportJob,
@@ -263,8 +272,13 @@ function jobTone(status: ImportJob['status']): 'ok' | 'warn' | 'error' {
 export function ImportPage() {
   const auth = useAuth();
   const toast = useToast();
+  const trackMenu = useTrackMenu();
 
   const [tab, setTab] = createSignal<'files' | 'youtube'>('files');
+  const [editJobTarget, setEditJobTarget] = createSignal<ImportJob | null>(null);
+  const [editJobBusy, setEditJobBusy] = createSignal(false);
+  const [deleteJobTarget, setDeleteJobTarget] = createSignal<ImportJob | null>(null);
+  const [deleteJobBusy, setDeleteJobBusy] = createSignal(false);
   const [capabilities, setCapabilities] = createSignal<ImportCapabilities | null>(null);
   const [summary, setSummary] = createSignal<ImportQueueSummary>({
     total: 0,
@@ -792,6 +806,102 @@ export function ImportPage() {
     }
     await loadQueue(true);
     schedulePoll();
+  };
+
+  const handleSaveJobEdit = async (e: SubmitEvent & { currentTarget: HTMLFormElement }, target: ImportJob) => {
+    e.preventDefault();
+    const csrf = auth.csrfToken();
+    if (!csrf || editJobBusy()) return;
+    const fd = new FormData(e.currentTarget);
+    const title = String(fd.get('title') ?? '').trim();
+    if (!title) return;
+    setEditJobBusy(true);
+    try {
+      await updateImportJob(
+        target.id,
+        {
+          title,
+          artist: String(fd.get('artist') ?? '').trim(),
+          album_artist: String(fd.get('album_artist') ?? '').trim(),
+          album: String(fd.get('album') ?? '').trim(),
+          genre: String(fd.get('genre') ?? '').trim(),
+          year: parseOptionalYear(String(fd.get('year') ?? '')),
+          track_number: parseOptionalTrack(String(fd.get('track_number') ?? '')),
+          target_folder: String(fd.get('target_folder') ?? '').trim(),
+        },
+        csrf,
+      );
+      setEditJobTarget(null);
+      toast.showToast(t('uiSaveChanges'));
+      await loadQueue(true);
+    } catch (err) {
+      toast.showToast({
+        tone: 'error',
+        message: err instanceof Error ? formatImportError(err.message) : t('authError'),
+      });
+    } finally {
+      setEditJobBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteJob = async () => {
+    const target = deleteJobTarget();
+    const csrf = auth.csrfToken();
+    if (!target || !csrf || deleteJobBusy()) return;
+    setDeleteJobBusy(true);
+    try {
+      await deleteImportJob(target.id, csrf);
+      setDeleteJobTarget(null);
+      toast.showToast(t('uiRemoved', [target.title]));
+      await loadQueue(true);
+    } catch (err) {
+      toast.showToast({
+        tone: 'error',
+        message: err instanceof Error ? formatImportError(err.message) : t('authError'),
+      });
+    } finally {
+      setDeleteJobBusy(false);
+    }
+  };
+
+  const jobMenuActions = (job: ImportJob, isActive: boolean): CustomMenuAction[] => {
+    const actions: CustomMenuAction[] = [
+      {
+        id: 'edit-job',
+        label: t('crudEditImportJob'),
+        icon: <EditIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => {
+          setEditJobTarget(job);
+        },
+      },
+    ];
+    if (isActive) {
+      actions.push({
+        id: 'cancel-job',
+        label: t('cancel'),
+        icon: <XIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => void handleCancel(job.id),
+      });
+    }
+    if (job.source_type === 'youtube' && (job.status === 'failed' || job.status === 'cancelled') && queueRemaining() > 0) {
+      actions.push({
+        id: 'retry-job',
+        label: t('uiRetry'),
+        icon: <RefreshIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />,
+        onSelect: () => void handleRetry(job.id),
+      });
+    }
+    actions.push({
+      id: 'delete-job',
+      label: t('crudDeleteImportJob'),
+      danger: true,
+      dividerBefore: true,
+      icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+      onSelect: () => {
+        setDeleteJobTarget(job);
+      },
+    });
+    return actions;
   };
 
   const handleClearCompleted = async () => {
@@ -1806,7 +1916,7 @@ export function ImportPage() {
         </div>
 
         <Show when={loading()}>
-          <StateView kind="loading" title={t('uiLoadingImportQueue')} description={t('uiCheckingServerJobs')} />
+          <SkeletonCardRows label={t('uiLoadingImportQueue')} rows={4} />
         </Show>
 
         <Show when={!loading() && loadErr()}>
@@ -1837,19 +1947,48 @@ export function ImportPage() {
                   job.status === 'downloading' ||
                   job.status === 'converting' ||
                   job.status === 'scanning';
+                const lp = createLongPress({
+                  onOpen: (pos) =>
+                    trackMenu.openActionMenu(
+                      { title: job.title, subtitle: job.artist || job.target_folder || undefined },
+                      jobMenuActions(job, isActive()),
+                      pos,
+                    ),
+                });
+                onCleanup(() => lp.dispose());
                 return (
-                  <li class="glass-card flex flex-col gap-2 rounded-2xl p-3.5">
+                  <li
+                    class="glass-card long-press-target flex flex-col gap-2 rounded-2xl p-3.5"
+                    onContextMenu={lp.onContextMenu}
+                    onPointerDown={lp.onPointerDown}
+                    onPointerMove={lp.onPointerMove}
+                    onPointerUp={lp.onPointerUp}
+                    onPointerCancel={lp.onPointerCancel}
+                  >
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <div class="flex min-w-0 flex-1 items-center gap-3">
-                        <Show when={job.has_cover}>
-                          <span
+                        <Show
+                          when={job.has_cover}
+                          fallback={
+                            <CoverArt
+                              alt={job.title}
+                              size={48}
+                              class="h-12 w-12 shrink-0 rounded-xl"
+                            />
+                          }
+                        >
+                          <div
                             role="img"
                             aria-label={t('uiHasCoverArt')}
                             title={t('uiHasCoverArt')}
-                            class="glass-pill inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--color-accent)]"
+                            class="relative shrink-0"
                           >
-                            <DiscIcon class="h-5 w-5" />
-                          </span>
+                            <CoverArt
+                              alt={job.title}
+                              size={48}
+                              class="h-12 w-12 rounded-xl ring-2 ring-[var(--color-accent)]/45"
+                            />
+                          </div>
                         </Show>
                         <div class="min-w-0 flex-1">
                           <p class="truncate text-sm font-semibold text-[var(--color-text)]">
@@ -1941,6 +2080,38 @@ export function ImportPage() {
                             {t('uiRetry')}
                           </Button>
                         </Show>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={t('crudEditImportJob')}
+                          onClick={() => setEditJobTarget(job)}
+                        >
+                          <EditIcon class="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={t('crudDeleteImportJob')}
+                          onClick={() => setDeleteJobTarget(job)}
+                        >
+                          <TrashIcon class="h-3.5 w-3.5 text-[var(--color-status-error-fg)]" />
+                        </Button>
+                        <button
+                          type="button"
+                          aria-label={t('uiMoreOptionsFor', [job.title])}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            trackMenu.openActionMenu(
+                              { title: job.title, subtitle: job.artist || job.target_folder || undefined },
+                              jobMenuActions(job, isActive()),
+                              { x: rect.left - 180, y: rect.bottom + 6 },
+                            );
+                          }}
+                          class="touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)]"
+                        >
+                          <MoreHorizontalIcon class="h-4 w-4" />
+                        </button>
                       </div>
                     </div>
 
@@ -1989,6 +2160,63 @@ export function ImportPage() {
           </ul>
         </Show>
       </section>
+
+      <Show when={editJobTarget()} keyed>
+        {(job) => (
+          <ModalDialog open title={t('crudEditImportJob')} onClose={() => setEditJobTarget(null)}>
+            <form onSubmit={(e) => void handleSaveJobEdit(e, job)}>
+              <fieldset disabled={editJobBusy()} class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+                <label class="flex flex-col gap-1 text-xs font-medium sm:col-span-2">
+                  {t('uiTitle')}
+                  <input name="title" required value={job.title} class="form-input min-h-10 py-1.5 text-sm" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-medium">
+                  {t('uiArtist')}
+                  <input name="artist" value={job.artist ?? ''} class="form-input min-h-10 py-1.5 text-sm" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-medium">
+                  {t('uiAlbumArtistOptional')}
+                  <input name="album_artist" value={job.album_artist ?? ''} class="form-input min-h-10 py-1.5 text-sm" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-medium">
+                  {t('uiAlbum')}
+                  <input name="album" value={job.album ?? ''} class="form-input min-h-10 py-1.5 text-sm" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-medium">
+                  {t('uiGenre')}
+                  <input name="genre" value={job.genre ?? ''} class="form-input min-h-10 py-1.5 text-sm" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-medium">
+                  {t('uiYear')}
+                  <input name="year" type="number" min={1900} max={2100} value={job.year && job.year >= 1900 ? String(job.year) : ''} class="form-input min-h-10 py-1.5 text-sm tabular-nums" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-medium">
+                  {t('uiTrackNumber')}
+                  <input name="track_number" type="number" min={1} max={999} value={job.track_number && job.track_number > 0 ? String(job.track_number) : ''} class="form-input min-h-10 py-1.5 text-sm tabular-nums" />
+                </label>
+                <label class="flex flex-col gap-1 text-xs font-medium sm:col-span-2">
+                  {t('uiFolderAlbumNameOptional')}
+                  <input name="target_folder" value={job.target_folder ?? ''} class="form-input min-h-10 py-1.5 text-sm" />
+                </label>
+                <div class="mobile-control-row flex justify-end gap-2 pt-1 sm:col-span-2">
+                  <Button variant="ghost" onClick={() => setEditJobTarget(null)}>{t('cancel')}</Button>
+                  <Button type="submit" variant="primary">{editJobBusy() ? t('working') : t('uiSaveChanges')}</Button>
+                </div>
+              </fieldset>
+            </form>
+          </ModalDialog>
+        )}
+      </Show>
+
+      <ConfirmDeleteDialog
+        open={!!deleteJobTarget()}
+        title={t('crudDeleteImportJob')}
+        description={t('crudDeleteImportJobConfirm', [deleteJobTarget()?.title ?? ''])}
+        confirmLabel={t('crudDeleteImportJob')}
+        busy={deleteJobBusy()}
+        onConfirm={handleConfirmDeleteJob}
+        onClose={() => setDeleteJobTarget(null)}
+      />
     </div>
   );
 }

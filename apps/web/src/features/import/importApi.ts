@@ -154,6 +154,35 @@ export async function retryImportJob(id: string, csrfToken: string): Promise<Imp
   return res.job;
 }
 
+export async function updateImportJob(
+  id: string,
+  payload: {
+    title?: string | undefined;
+    artist?: string | undefined;
+    album_artist?: string | undefined;
+    album?: string | undefined;
+    genre?: string | undefined;
+    year?: number | undefined;
+    track_number?: number | undefined;
+    target_folder?: string | undefined;
+  },
+  csrfToken: string,
+): Promise<ImportJob> {
+  const res = await apiJson<{ job: ImportJob }>(`/api/v1/imports/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: payload,
+    csrfToken,
+  });
+  return res.job;
+}
+
+export async function deleteImportJob(id: string, csrfToken: string): Promise<void> {
+  await apiJson(`/api/v1/imports/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    csrfToken,
+  });
+}
+
 export async function clearCompletedImports(csrfToken: string): Promise<number> {
   const res = await apiJson<{ removed: number }>('/api/v1/imports/completed', {
     method: 'DELETE',

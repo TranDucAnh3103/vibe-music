@@ -23,6 +23,8 @@ import {
 export interface MusicDataContextValue {
   favorites: Accessor<FavoriteTrack[]>;
   playlists: Accessor<Playlist[]>;
+  libraryVersion: Accessor<number>;
+  bumpLibraryVersion: () => void;
   isFavorite: (trackId: string) => boolean;
   toggleFavorite: (track: TrackSnapshot) => Promise<void>;
   refreshFavorites: () => Promise<void>;
@@ -38,6 +40,8 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
   const [favorites, setFavorites] = createSignal<FavoriteTrack[]>([]);
   const [playlists, setPlaylists] = createSignal<Playlist[]>([]);
   const [favSet, setFavSet] = createSignal<Set<string>>(new Set());
+  const [libraryVersion, setLibraryVersion] = createSignal(0);
+  const bumpLibraryVersion = () => setLibraryVersion((v) => v + 1);
 
   const syncFavorites = (items: FavoriteTrack[]) => {
     setFavorites(items);
@@ -118,6 +122,8 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
       value={{
         favorites,
         playlists,
+        libraryVersion,
+        bumpLibraryVersion,
         isFavorite,
         toggleFavorite,
         refreshFavorites,

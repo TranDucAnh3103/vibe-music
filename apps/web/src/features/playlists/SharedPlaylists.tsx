@@ -2,9 +2,11 @@ import { A, useParams } from '@solidjs/router';
 import { For, Show, createResource, createSignal } from 'solid-js';
 import { Button } from '../../components/Button';
 import { ModalDialog } from '../../components/ModalDialog';
+import { SkeletonDetailPage, SkeletonMediaGrid } from '../../components/Skeleton';
 import { apiJson } from '../../lib/http';
 import { t } from '../../lib/i18n';
 import { useAuth } from '../auth/authContext';
+import { MediaCard } from '../library/MediaCard';
 import { TrackRow } from '../library/TrackRow';
 import { usePlayer } from '../player/playerContext';
 import { editSharedPlaylist, fetchSharedPlaylist, fetchSharedPlaylists } from './playlistsApi';
@@ -104,12 +106,24 @@ export function SharedPlaylistsPage() {
       <h1 id="main-heading" tabindex="-1" class="text-2xl font-semibold">{t('sharedPlaylists')}</h1>
       <Show when={items.error}><p role="alert">{t('loadFailed')}</p></Show>
       <Show when={!items.error}>
-        <For each={items()} fallback={<p>{items.loading ? t('working') : t('noSharedPlaylists')}</p>}>
-          {(item) => <A href={`/shared-playlists/${encodeURIComponent(item.id)}`} class="glass-panel grid gap-1 rounded-xl p-4">
-            <span class="font-semibold">{item.name}</span>
-            <span class="text-sm text-[var(--color-text-muted)]">{item.owner} · {t(item.can_edit ? 'shareCanEdit' : 'shareViewOnly')}</span>
-          </A>}
-        </For>
+        <Show
+          when={!items.loading}
+          fallback={<SkeletonMediaGrid label={t('working')} count={6} />}
+        >
+          <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+            <For each={items()} fallback={<p class="col-span-full">{t('noSharedPlaylists')}</p>}>
+              {(item) => (
+                <MediaCard
+                  href={`/shared-playlists/${encodeURIComponent(item.id)}`}
+                  title={item.name}
+                  subtitle={`${item.owner} · ${t(item.can_edit ? 'shareCanEdit' : 'shareViewOnly')}`}
+                  coverArtId={item.cover_art_id}
+                  variant="playlist"
+                />
+              )}
+            </For>
+          </div>
+        </Show>
       </Show>
     </section>
   );
@@ -143,7 +157,7 @@ export function SharedPlaylistDetailPage() {
     <section class="motion-stage-in grid gap-4">
       <A href="/shared-playlists" class="text-[var(--color-accent)]">{t('sharedPlaylists')}</A>
       <h1 id="main-heading" tabindex="-1" class="text-2xl font-semibold">{detail.error ? t('sharedPlaylists') : detail()?.name}</h1>
-      <Show when={detail.loading}><p>{t('working')}</p></Show>
+      <Show when={detail.loading}><SkeletonDetailPage kind="playlist" label={t('working')} /></Show>
       <Show when={detail.error || error()}><p role="alert">{t('shareFailed')}</p></Show>
       <Show when={tracks().length}>
         <div class="mobile-control-row flex gap-2">

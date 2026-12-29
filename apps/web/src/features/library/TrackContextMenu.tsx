@@ -1,6 +1,7 @@
 import { t } from '../../lib/i18n';
 import { createExitPresence } from '../../lib/motion';
 import {
+  For,
   Show,
   createContext,
   createEffect,
@@ -10,26 +11,46 @@ import {
   type JSX,
 } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
+import { CoverArt } from '../../components/CoverArt';
 import { useToast } from '../../components/ToastContext';
 import {
   CopyIcon,
   DiscIcon,
+  EditIcon,
   HeartFilledIcon,
   HeartIcon,
   PlayIcon,
   PlusIcon,
   QueueIcon,
   RadioIcon,
+  TrashIcon,
+  UserIcon,
+  XIcon,
 } from '../../components/Icons';
+import { useAuth } from '../auth/authContext';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
+import { coverArtUrl, deleteAlbum, deleteArtist, deleteTrack, type Album, type Artist } from './libraryApi';
+import { ConfirmDeleteDialog, EditAlbumDialog, EditArtistDialog, EditTrackDialog } from './LibraryCrudDialogs';
 import { relatedTracks } from './relatedTracks';
 import { useMusicData } from './musicDataContext';
 
+export interface CustomMenuAction {
+  id: string;
+  label: string;
+  icon?: JSX.Element;
+  danger?: boolean | undefined;
+  dividerBefore?: boolean | undefined;
+  onSelect: () => void | Promise<void>;
+}
+
 interface MenuState {
-  track: PlayableTrack;
-  queueContext?: PlayableTrack[] | undefined;
+  title: string;
+  subtitle?: string | undefined;
+  coverArtId?: string | undefined;
+  roundCover?: boolean | undefined;
+  actions: CustomMenuAction[];
   x: number;
   y: number;
 }
@@ -39,18 +60,31 @@ export interface TrackMenuContextValue {
     track: PlayableTrack,
     position: { x: number; y: number },
     queueContext?: PlayableTrack[],
+    extraActions?: CustomMenuAction[],
+  ) => void;
+  openActionMenu: (
+    meta: { title: string; subtitle?: string | undefined; coverArtId?: string | undefined; roundCover?: boolean | undefined },
+    actions: CustomMenuAction[],
+    position: { x: number; y: number },
   ) => void;
   openAddToPlaylist: (track: PlayableTrack) => void;
+  openEditTrack: (track: PlayableTrack, onDone?: () => void) => void;
+  openDeleteTrack: (track: PlayableTrack, onDone?: () => void) => void;
+  openEditAlbum: (album: Album, onDone?: () => void) => void;
+  openDeleteAlbum: (album: Album, onDone?: () => void) => void;
+  openEditArtist: (artist: Artist, onDone?: () => void) => void;
+  openDeleteArtist: (artist: Artist, onDone?: () => void) => void;
 }
 
 const TrackMenuContext = createContext<TrackMenuContextValue>();
 
 /**
- * Global Liquid Glass track context menu opened via right-click or "..." overflow button.
- * Supports full keyboard navigation (ArrowUp/Down/Home/End/Escape), viewport clamping,
- * and outside-click dismissal.
+ * Global Liquid Glass action menu opened via desktop right-click, mobile long-press,
+ * or "..." overflow button. Renders a viewport-clamped floating menu on desktop and
+ * a thumb-friendly bottom sheet on mobile (< 640px).
  */
 export function TrackMenuProvider(props: { children: JSX.Element }) {
+  const auth = useAuth();
   const player = usePlayer();
   const musicData = useMusicData();
   const toast = useToast();
@@ -58,37 +92,202 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
 
   const [menu, setMenu] = createSignal<MenuState | null>(null);
   const [playlistTarget, setPlaylistTarget] = createSignal<PlayableTrack | null>(null);
+  const [editTrackState, setEditTrackState] = createSignal<{ item: PlayableTrack; onDone?: (() => void) | undefined } | null>(null);
+  const [deleteTrackState, setDeleteTrackState] = createSignal<{ item: PlayableTrack; onDone?: (() => void) | undefined } | null>(null);
+  const [editAlbumState, setEditAlbumState] = createSignal<{ item: Album; onDone?: (() => void) | undefined } | null>(null);
+  const [deleteAlbumState, setDeleteAlbumState] = createSignal<{ item: Album; onDone?: (() => void) | undefined } | null>(null);
+  const [editArtistState, setEditArtistState] = createSignal<{ item: Artist; onDone?: (() => void) | undefined } | null>(null);
+  const [deleteArtistState, setDeleteArtistState] = createSignal<{ item: Artist; onDone?: (() => void) | undefined } | null>(null);
+  const [deleteBusy, setDeleteBusy] = createSignal(false);
+
   const presence = createExitPresence(menu);
   let menuRef: HTMLDivElement | undefined;
   let opener: HTMLElement | null = null;
+
+  const isAdmin = () => auth.user()?.role === 'admin';
 
   const close = () => {
     if (menuRef?.contains(document.activeElement)) opener?.focus({ preventScroll: true });
     setMenu(null);
   };
 
-  const openTrackMenu = (
-    track: PlayableTrack,
-    position: { x: number; y: number },
-    queueContext?: PlayableTrack[],
-  ) => {
-    const menuW = 228;
-    const menuH = 310;
+  const openActionMenu: TrackMenuContextValue['openActionMenu'] = (meta, actions, position) => {
+    if (actions.length === 0) return;
+    const menuW = 248;
+    const estH = Math.min(440, 28 + actions.length * 40);
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
     const x = Math.max(8, Math.min(position.x, vw - menuW - 8));
-    const y = Math.max(8, Math.min(position.y, vh - menuH - 8));
+    const y = Math.max(8, Math.min(position.y, vh - estH - 8));
     if (!menuRef?.contains(document.activeElement)) {
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
-    setMenu({ track, queueContext, x, y });
+    setMenu({
+      title: meta.title,
+      subtitle: meta.subtitle,
+      coverArtId: meta.coverArtId,
+      roundCover: meta.roundCover,
+      actions,
+      x,
+      y,
+    });
+  };
+
+  const handleCopy = async (track: PlayableTrack) => {
+    const text = `${track.title} — ${track.artist || 'Unknown artist'}${
+      track.album ? ` (${track.album})` : ''
+    }`;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.showToast(t('uiCopiedTrackInfo'));
+    } catch {
+      toast.showToast({ message: 'Clipboard unavailable', tone: 'warn' });
+    }
+  };
+
+  const handleTrackRadio = async (track: PlayableTrack) => {
+    try {
+      const radio = [track, ...await relatedTracks(track)];
+      player.playTrack(track, radio);
+      toast.showToast(t('uiStartedRadioFromTracks', [track.title, radio.length]));
+    } catch {
+      player.playTrack(track);
+      toast.showToast({ message: 'Could not expand radio queue right now.', tone: 'warn' });
+    }
+  };
+
+  const openTrackMenu: TrackMenuContextValue['openTrackMenu'] = (
+    track,
+    position,
+    queueContext,
+    extraActions = [],
+  ) => {
+    const liked = musicData.isFavorite(track.id);
+    const actions: CustomMenuAction[] = [
+      {
+        id: 'play',
+        label: t('uiPlayNow'),
+        icon: <PlayIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />,
+        onSelect: () => player.playTrack(track, queueContext),
+      },
+      {
+        id: 'play-next',
+        label: t('uiPlayNext'),
+        icon: <QueueIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => {
+          player.playNext(track);
+          toast.showToast(t('uiPlayingNext', [track.title]));
+        },
+      },
+      {
+        id: 'add-queue',
+        label: t('uiAddToQueue'),
+        icon: <PlusIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => {
+          player.addToQueue(track);
+          toast.showToast(t('uiAddedToQueue', [track.title]));
+        },
+      },
+      {
+        id: 'radio',
+        label: t('uiStartTrackRadio'),
+        icon: <RadioIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />,
+        onSelect: () => void handleTrackRadio(track),
+      },
+      {
+        id: 'favorite',
+        label: liked ? t('uiRemoveFromFavorites') : t('uiSaveToFavorites'),
+        dividerBefore: true,
+        icon: liked
+          ? <HeartFilledIcon class="h-4 w-4 shrink-0 text-[var(--color-accent-warm)]" />
+          : <HeartIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () =>
+          void musicData.toggleFavorite({
+            track_id: track.id,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            album_id: track.album_id,
+            cover_art_id: track.cover_art_id,
+            duration_sec: track.duration_sec,
+          }),
+      },
+      {
+        id: 'add-playlist',
+        label: t('uiAddToPlaylist'),
+        icon: <PlusIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => setPlaylistTarget(track),
+      },
+    ];
+
+    if (extraActions.length > 0) {
+      actions.push(...extraActions.map((a, idx) => (idx === 0 ? { ...a, dividerBefore: true } : a)));
+    }
+
+    if (track.album_id) {
+      actions.push({
+        id: 'go-album',
+        label: t('uiGoToAlbum'),
+        dividerBefore: true,
+        icon: <DiscIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => navigate(`/albums/${encodeURIComponent(track.album_id!)}`),
+      });
+    }
+    if (track.artist_id) {
+      actions.push({
+        id: 'go-artist',
+        label: t('crudGoToArtist'),
+        dividerBefore: !track.album_id,
+        icon: <UserIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => navigate(`/artists/${encodeURIComponent(track.artist_id!)}`),
+      });
+    }
+    actions.push({
+      id: 'copy',
+      label: t('uiCopyTrackInfo'),
+      dividerBefore: !track.album_id && !track.artist_id,
+      icon: <CopyIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+      onSelect: () => void handleCopy(track),
+    });
+
+    if (isAdmin()) {
+      actions.push(
+        {
+          id: 'edit-track',
+          label: t('crudEditTrack'),
+          dividerBefore: true,
+          icon: <EditIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+          onSelect: () => {
+            setEditTrackState({ item: track });
+          },
+        },
+        {
+          id: 'delete-track',
+          label: t('crudDeleteTrack'),
+          danger: true,
+          icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+          onSelect: () => {
+            setDeleteTrackState({ item: track });
+          },
+        },
+      );
+    }
+
+    openActionMenu(
+      {
+        title: track.title,
+        subtitle: track.artist || t('uiUnknownArtist'),
+        coverArtId: track.cover_art_id,
+      },
+      actions,
+      position,
+    );
   };
 
   createEffect(() => {
     if (!menu()) return;
-    // Focus first item once mounted for keyboard parity.
     const focusTimer = window.setTimeout(() => {
-      menuRef?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+      menuRef?.querySelector<HTMLButtonElement>('button[role="menuitem"]')?.focus({ preventScroll: true });
     }, 0);
 
     const onDown = (e: MouseEvent) => {
@@ -101,7 +300,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
         return;
       }
       if (!menuRef) return;
-      const items = Array.from(menuRef.querySelectorAll<HTMLButtonElement>('button'));
+      const items = Array.from(menuRef.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'));
       if (items.length === 0) return;
       const idx = items.indexOf(document.activeElement as HTMLButtonElement);
       if (e.key === 'ArrowDown') {
@@ -120,7 +319,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     };
     const openedAt = performance.now();
     const onScroll = () => {
-      // Ignore immediate scroll-into-view jitter triggered when opening/focusing the menu.
+      if (window.innerWidth < 640) return;
       if (performance.now() - openedAt < 180) return;
       close();
     };
@@ -136,28 +335,60 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     });
   });
 
-  const handleCopy = async (track: PlayableTrack) => {
-    const text = `${track.title} — ${track.artist || 'Unknown artist'}${
-      track.album ? ` (${track.album})` : ''
-    }`;
+  const confirmDeleteTrack = async () => {
+    const target = deleteTrackState();
+    const csrf = auth.csrfToken();
+    if (!target || !csrf || deleteBusy()) return;
+    setDeleteBusy(true);
     try {
-      await navigator.clipboard.writeText(text);
-      toast.showToast(t('uiCopiedTrackInfo'));
-    } catch {
-      toast.showToast({ message: 'Clipboard unavailable', tone: 'warn' });
+      await deleteTrack(target.item.id, csrf);
+      toast.showToast(t('crudTrackDeleted', [target.item.title]));
+      await Promise.allSettled([musicData.refreshFavorites(), musicData.refreshPlaylists()]);
+      musicData.bumpLibraryVersion();
+      target.onDone?.();
+      setDeleteTrackState(null);
+    } catch (error) {
+      toast.showToast({ tone: 'error', message: error instanceof Error ? error.message : t('authError') });
+    } finally {
+      setDeleteBusy(false);
     }
-    close();
   };
 
-  const handleTrackRadio = async (track: PlayableTrack) => {
-    close();
+  const confirmDeleteAlbum = async () => {
+    const target = deleteAlbumState();
+    const csrf = auth.csrfToken();
+    if (!target || !csrf || deleteBusy()) return;
+    setDeleteBusy(true);
     try {
-      const radio = [track, ...await relatedTracks(track)];
-      player.playTrack(track, radio);
-      toast.showToast(t('uiStartedRadioFromTracks', [track.title, radio.length]));
-    } catch {
-      player.playTrack(track);
-      toast.showToast({ message: 'Could not expand radio queue right now.', tone: 'warn' });
+      await deleteAlbum(target.item.id, csrf);
+      toast.showToast(t('crudAlbumDeleted', [target.item.name]));
+      await Promise.allSettled([musicData.refreshFavorites(), musicData.refreshPlaylists()]);
+      musicData.bumpLibraryVersion();
+      target.onDone?.();
+      setDeleteAlbumState(null);
+    } catch (error) {
+      toast.showToast({ tone: 'error', message: error instanceof Error ? error.message : t('authError') });
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const confirmDeleteArtist = async () => {
+    const target = deleteArtistState();
+    const csrf = auth.csrfToken();
+    if (!target || !csrf || deleteBusy()) return;
+    setDeleteBusy(true);
+    try {
+      await deleteArtist(target.item.id, csrf);
+      toast.showToast(t('crudArtistDeleted', [target.item.name]));
+      await Promise.allSettled([musicData.refreshFavorites(), musicData.refreshPlaylists()]);
+      musicData.bumpLibraryVersion();
+      target.onDone?.();
+      setDeleteArtistState(null);
+    } catch (error) {
+      toast.showToast({ tone: 'error', message: error instanceof Error ? error.message : t('authError') });
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -165,152 +396,134 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     <TrackMenuContext.Provider
       value={{
         openTrackMenu,
+        openActionMenu,
         openAddToPlaylist: (tr) => setPlaylistTarget(tr),
+        openEditTrack: (item, onDone) => setEditTrackState({ item, onDone }),
+        openDeleteTrack: (item, onDone) => setDeleteTrackState({ item, onDone }),
+        openEditAlbum: (item, onDone) => setEditAlbumState({ item, onDone }),
+        openDeleteAlbum: (item, onDone) => setDeleteAlbumState({ item, onDone }),
+        openEditArtist: (item, onDone) => setEditArtistState({ item, onDone }),
+        openDeleteArtist: (item, onDone) => setDeleteArtistState({ item, onDone }),
       }}
     >
       {props.children}
 
       <Show when={presence.value()}>
-        {(m) => {
-          const liked = () => musicData.isFavorite(m().track.id);
-          return (
+        {(m) => (
+          <>
+            {/* Mobile backdrop for bottom-sheet action drawer */}
+            <div
+              aria-hidden="true"
+              onClick={close}
+              class="action-sheet-backdrop fixed inset-0 z-50 sm:hidden"
+            />
             <div
               ref={menuRef}
               role="menu"
               inert={presence.leaving()}
               aria-hidden={presence.leaving() ? 'true' : undefined}
               data-leaving={presence.leaving() ? 'true' : undefined}
-              aria-label={t('uiActionsFor', [m().track.title])}
-              class="context-menu glass-floating fixed flex flex-col gap-0.5 text-sm text-[var(--color-text)]"
-              style={{ left: `${m().x}px`, top: `${m().y}px` }}
+              aria-label={t('uiActionsFor', [m().title])}
+              class="context-menu action-sheet glass-floating fixed flex flex-col gap-0.5 text-sm text-[var(--color-text)]"
+              style={{ '--menu-x': `${m().x}px`, '--menu-y': `${m().y}px` }}
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  player.playTrack(m().track, m().queueContext);
-                  close();
-                }}
-                class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
-              >
-                <PlayIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />
-                <span>{t('uiPlayNow')}</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  player.playNext(m().track);
-                  toast.showToast(t('uiPlayingNext', [m().track.title]));
-                  close();
-                }}
-                class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
-              >
-                <QueueIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />
-                <span>{t('uiPlayNext')}</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  player.addToQueue(m().track);
-                  toast.showToast(t('uiAddedToQueue', [m().track.title]));
-                  close();
-                }}
-                class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
-              >
-                <PlusIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />
-                <span>{t('uiAddToQueue')}</span>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => void handleTrackRadio(m().track)}
-                class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
-              >
-                <RadioIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />
-                <span>{t('uiStartTrackRadio')}</span>
-              </button>
-
-              <hr aria-hidden="true" class="my-1 border-[var(--color-glass-border)]/70" />
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  void musicData.toggleFavorite({
-                    track_id: m().track.id,
-                    title: m().track.title,
-                    artist: m().track.artist,
-                    album: m().track.album,
-                    album_id: m().track.album_id,
-                    cover_art_id: m().track.cover_art_id,
-                    duration_sec: m().track.duration_sec,
-                  });
-                  close();
-                }}
-                class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
-              >
-                <Show
-                  when={liked()}
-                  fallback={<HeartIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />}
+              {/* Mobile sheet header */}
+              <div class="mb-1 flex items-center gap-3 border-b border-[var(--color-glass-border)]/70 px-2 pb-2.5 sm:hidden">
+                <CoverArt
+                  src={coverArtUrl(m().coverArtId, 96)}
+                  alt={m().title}
+                  size={44}
+                  class={`h-11 w-11 shrink-0 ${m().roundCover ? 'rounded-full' : 'rounded-xl'}`}
+                />
+                <div class="min-w-0 flex-1">
+                  <p class="truncate text-sm font-semibold text-[var(--color-text)]">{m().title}</p>
+                  <Show when={m().subtitle}>
+                    <p class="truncate text-xs text-[var(--color-text-muted)]">{m().subtitle}</p>
+                  </Show>
+                </div>
+                <button
+                  type="button"
+                  aria-label={t('cancel')}
+                  onClick={close}
+                  class="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)]"
                 >
-                  <HeartFilledIcon class="h-4 w-4 shrink-0 text-[var(--color-accent-warm)]" />
-                </Show>
-                <span>{liked() ? t('uiRemoveFromFavorites') : t('uiSaveToFavorites')}</span>
-              </button>
+                  <XIcon class="h-4 w-4" />
+                </button>
+              </div>
 
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const tr = m().track;
-                  close();
-                  setPlaylistTarget(tr);
-                }}
-                class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
-              >
-                <PlusIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />
-                <span>{t('uiAddToPlaylist')}</span>
-              </button>
-
-              <hr aria-hidden="true" class="my-1 border-[var(--color-glass-border)]/70" />
-
-              <Show when={m().track.album_id}>
-                {(alId) => (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      close();
-                      navigate(`/albums/${encodeURIComponent(alId())}`);
-                    }}
-                    class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
-                  >
-                    <DiscIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />
-                    <span>{t('uiGoToAlbum')}</span>
-                  </button>
+              <For each={m().actions}>
+                {(action) => (
+                  <>
+                    <Show when={action.dividerBefore}>
+                      <hr aria-hidden="true" class="my-1 border-[var(--color-glass-border)]/70" />
+                    </Show>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        close();
+                        void action.onSelect();
+                      }}
+                      class={`flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left transition-colors sm:min-h-0 ${
+                        action.danger
+                          ? 'text-[var(--color-status-error-fg)] hover:bg-[var(--color-status-error-bg)] focus-visible:bg-[var(--color-status-error-bg)]'
+                          : 'hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]'
+                      }`}
+                    >
+                      {action.icon}
+                      <span class="truncate">{action.label}</span>
+                    </button>
+                  </>
                 )}
-              </Show>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => void handleCopy(m().track)}
-                class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
-              >
-                <CopyIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />
-                <span>{t('uiCopyTrackInfo')}</span>
-              </button>
+              </For>
             </div>
-          );
-        }}
+          </>
+        )}
       </Show>
 
       <AddToPlaylistDialog track={playlistTarget()} onClose={() => setPlaylistTarget(null)} />
+      <EditTrackDialog
+        track={editTrackState()?.item ?? null}
+        onSaved={editTrackState()?.onDone}
+        onClose={() => setEditTrackState(null)}
+      />
+      <ConfirmDeleteDialog
+        open={!!deleteTrackState()}
+        title={t('crudDeleteTrack')}
+        description={t('crudDeleteTrackConfirm', [deleteTrackState()?.item.title ?? ''])}
+        confirmLabel={t('crudDeleteTrack')}
+        busy={deleteBusy()}
+        onConfirm={confirmDeleteTrack}
+        onClose={() => setDeleteTrackState(null)}
+      />
+      <EditAlbumDialog
+        album={editAlbumState()?.item ?? null}
+        onSaved={editAlbumState()?.onDone}
+        onClose={() => setEditAlbumState(null)}
+      />
+      <ConfirmDeleteDialog
+        open={!!deleteAlbumState()}
+        title={t('crudDeleteAlbum')}
+        description={t('crudDeleteAlbumConfirm', [deleteAlbumState()?.item.name ?? ''])}
+        confirmLabel={t('crudDeleteAlbum')}
+        busy={deleteBusy()}
+        onConfirm={confirmDeleteAlbum}
+        onClose={() => setDeleteAlbumState(null)}
+      />
+      <EditArtistDialog
+        artist={editArtistState()?.item ?? null}
+        onSaved={editArtistState()?.onDone}
+        onClose={() => setEditArtistState(null)}
+      />
+      <ConfirmDeleteDialog
+        open={!!deleteArtistState()}
+        title={t('crudDeleteArtist')}
+        description={t('crudDeleteArtistConfirm', [deleteArtistState()?.item.name ?? ''])}
+        confirmLabel={t('crudDeleteArtist')}
+        busy={deleteBusy()}
+        onConfirm={confirmDeleteArtist}
+        onClose={() => setDeleteArtistState(null)}
+      />
     </TrackMenuContext.Provider>
   );
 }
@@ -321,4 +534,8 @@ export function useTrackMenu(): TrackMenuContextValue {
     throw new Error('useTrackMenu must be used inside <TrackMenuProvider>.');
   }
   return ctx;
+}
+
+export function useOptionalTrackMenu(): TrackMenuContextValue | undefined {
+  return useContext(TrackMenuContext);
 }

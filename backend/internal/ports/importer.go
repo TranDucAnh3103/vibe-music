@@ -168,7 +168,32 @@ type ImportStore interface {
 	ResetStaleActiveJobs(ctx context.Context, errMsg string) error
 	CancelJob(ctx context.Context, userID, id string) error
 	RetryJob(ctx context.Context, userID, id string) (*ImportJob, error)
+	UpdateJobUser(ctx context.Context, userID, id string, meta ImportJobMetaUpdate) (*ImportJob, error)
+	DeleteJob(ctx context.Context, userID, id string) error
 	DeleteCompletedJobs(ctx context.Context, userID string) (int64, error)
+}
+
+// LibraryFileUpdateRequest describes edits written to an audio file's ID3 tags,
+// optional embedded/folder cover art, and optional Artist/Album/ move.
+type LibraryFileUpdateRequest struct {
+	Title       string
+	Artist      string
+	AlbumArtist string
+	Album       string
+	Genre       string
+	Year        int
+	TrackNumber int
+	Organize    bool
+	CoverData   []byte
+	CoverMIME   string
+	CoverName   string
+}
+
+// LibraryFileEditor safely edits or deletes shared audio files strictly inside MUSIC_ROOT_DIR.
+type LibraryFileEditor interface {
+	UpdateTrackFile(ctx context.Context, relPath string, req LibraryFileUpdateRequest) (newRelPath string, err error)
+	DeleteTrackFile(ctx context.Context, relPath string) error
+	WriteAlbumCover(ctx context.Context, relTrackPaths []string, coverData []byte, coverMIME, coverName string) error
 }
 
 // ImportService defines the HTTP-facing music import operations.
@@ -180,5 +205,7 @@ type ImportService interface {
 	ProbeYouTube(ctx context.Context, rawURL string) (*YouTubeProbeResult, error)
 	CancelJob(ctx context.Context, userID, id string) error
 	RetryJob(ctx context.Context, userID, id string) (*ImportJob, error)
+	UpdateJob(ctx context.Context, userID, id string, meta ImportJobMetaUpdate) (*ImportJob, error)
+	DeleteJob(ctx context.Context, userID, id string) error
 	ClearCompleted(ctx context.Context, userID string) (int64, error)
 }

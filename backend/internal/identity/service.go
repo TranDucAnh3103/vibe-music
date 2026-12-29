@@ -425,6 +425,96 @@ func (s *Service) SetUserDisabled(ctx context.Context, actorUserID, targetUserID
 	return &safe, nil
 }
 
+// AdminUpdateUserInput holds optional fields editable by an administrator.
+type AdminUpdateUserInput struct {
+	Username *string
+	Role     *Role
+	Disabled *bool
+}
+
+// AdminUpdateUser edits username, role, and/or disabled state with self & last-admin guards.
+func (s *Service) AdminUpdateUser(ctx context.Context, actorUserID, targetUserID string, in AdminUpdateUserInput) (*SafeUser, error) {
+	target, err := s.store.FindUserByID(ctx, targetUserID)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	nextUsername := target.Username
+	if in.Username != nil {
+		trimmed := strings.TrimSpace(*in.Username)
+		if err := ValidateUsername(trimmed); err != nil {
+			return nil, err
+		}
+		nextUsername = trimmed
+	}
+	nextRole := target.Role
+	if in.Role != nil {
+		r := Role(strings.TrimSpace(string(*in.Role)))
+		if r != RoleAdmin && r != RoleMember {
+			return nil, ErrInvalidRole
+		}
+		if actorUserID == targetUserID && r != RoleAdmin {
+			return nil, ErrCannotDemoteSelf
+		}
+		if target.Role == RoleAdmin && r != RoleAdmin && target.DisabledAt == nil {
+			activeAdmins, cErr := s.store.CountActiveAdmins(ctx)
+			if cErr != nil {
+				return nil, fmt.Errorf("count active admins: %w", cErr)
+			}
+			if activeAdmins <= 1 {
+				return nil, ErrLastActiveAdmin
+			}
+		}
+		nextRole = r
+	}
+	if in.Username != nil || in.Role != nil {
+		if err := s.store.UpdateUserAccount(ctx, targetUserID, nextUsername, nextRole, now); err != nil {
+			return nil, err
+		}
+		if target.Role == RoleAdmin && nextRole != RoleAdmin {
+			if err := s.store.RevokeUserSessions(ctx, targetUserID, now); err != nil {
+				return nil, fmt.Errorf("revoke demoted user sessions: %w", err)
+			}
+		}
+		target.Username = nextUsername
+		target.Role = nextRole
+		target.UpdatedAt = now
+	}
+	if in.Disabled != nil {
+		safe, err := s.SetUserDisabled(ctx, actorUserID, targetUserID, *in.Disabled)
+		if err != nil {
+			return nil, err
+		}
+		safe.AuthEmail = target.AuthEmail
+		return safe, nil
+	}
+	safe := target.ToSafe()
+	safe.AuthEmail = target.AuthEmail
+	return &safe, nil
+}
+
+// AdminDeleteUser permanently removes a user account (cascading owned rows)
+// while preventing self-deletion or removing the last active admin.
+func (s *Service) AdminDeleteUser(ctx context.Context, actorUserID, targetUserID string) error {
+	if actorUserID == targetUserID {
+		return ErrCannotDeleteSelf
+	}
+	target, err := s.store.FindUserByID(ctx, targetUserID)
+	if err != nil {
+		return err
+	}
+	if target.Role == RoleAdmin && target.DisabledAt == nil {
+		activeAdmins, cErr := s.store.CountActiveAdmins(ctx)
+		if cErr != nil {
+			return fmt.Errorf("count active admins: %w", cErr)
+		}
+		if activeAdmins <= 1 {
+			return ErrLastActiveAdmin
+		}
+	}
+	return s.store.DeleteUser(ctx, targetUserID)
+}
+
 // AdminResetPassword resets a target user's password and revokes all of their sessions.
 func (s *Service) AdminResetPassword(ctx context.Context, targetUserID, newPassword string) error {
 	if err := ValidatePassword(newPassword); err != nil {

@@ -3,6 +3,7 @@ import { t } from '../../lib/i18n';
 import { For, Show, createSignal, onMount } from 'solid-js';
 import { Button } from '../../components/Button';
 import { ActivityIcon, ShieldIcon } from '../../components/Icons';
+import { SkeletonCardRows } from '../../components/Skeleton';
 import { StatusBadge } from '../../components/StatusBadge';
 import { formatRelativeTime } from '../../lib/format';
 import { useAuth } from '../auth/authContext';
@@ -161,7 +162,7 @@ export function AccountSettings() {
       >
         <Show when={sessionsNotice()}>{(notice) => <SettingsFeedback {...notice()} />}</Show>
         <Show when={sessions()} fallback={
-          <Show when={sessionsLoading()}><p role="status" class="text-sm text-[var(--color-text-muted)]">{t('uiLoadingSessions')}</p></Show>
+          <Show when={sessionsLoading()}><SkeletonCardRows label={t('uiLoadingSessions')} rows={2} withThumb={false} /></Show>
         }>
           {(items) => (
             <ul class="divide-y divide-[var(--color-glass-border)]/70">

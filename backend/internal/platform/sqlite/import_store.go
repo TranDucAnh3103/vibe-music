@@ -377,6 +377,47 @@ func (s *ImportStore) RetryJob(ctx context.Context, userID, id string) (*ports.I
 	return s.GetJob(ctx, userID, id)
 }
 
+// UpdateJobUser updates display/tag metadata on a job strictly owned by userID.
+func (s *ImportStore) UpdateJobUser(ctx context.Context, userID, id string, meta ports.ImportJobMetaUpdate) (*ports.ImportJob, error) {
+	res, err := s.db.Writer.ExecContext(ctx, `
+		UPDATE import_jobs
+		SET title = ?,
+		    artist = ?,
+		    album_artist = ?,
+		    album = ?,
+		    genre = ?,
+		    year = ?,
+		    track_number = ?,
+		    target_folder = CASE WHEN ? <> '' THEN ? ELSE target_folder END,
+		    updated_at = ?
+		WHERE id = ? AND user_id = ?
+	`,
+		meta.Title, meta.Artist, meta.AlbumArtist, meta.Album,
+		meta.Genre, meta.Year, meta.TrackNumber,
+		meta.TargetFolder, meta.TargetFolder,
+		formatTS(s.now()), id, userID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("update user import job: %w", err)
+	}
+	if affected, aErr := res.RowsAffected(); aErr == nil && affected == 0 {
+		return nil, ports.ErrNotFound
+	}
+	return s.GetJob(ctx, userID, id)
+}
+
+// DeleteJob removes a single import job strictly owned by userID.
+func (s *ImportStore) DeleteJob(ctx context.Context, userID, id string) error {
+	res, err := s.db.Writer.ExecContext(ctx, `DELETE FROM import_jobs WHERE id = ? AND user_id = ?`, id, userID)
+	if err != nil {
+		return fmt.Errorf("delete import job: %w", err)
+	}
+	if affected, aErr := res.RowsAffected(); aErr == nil && affected == 0 {
+		return ports.ErrNotFound
+	}
+	return nil
+}
+
 // DeleteCompletedJobs clears finished (completed/failed/cancelled) jobs for userID.
 func (s *ImportStore) DeleteCompletedJobs(ctx context.Context, userID string) (int64, error) {
 	res, err := s.db.Writer.ExecContext(ctx, `

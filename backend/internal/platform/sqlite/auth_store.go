@@ -198,6 +198,35 @@ func (s *AuthStore) SetUserDisabled(ctx context.Context, userID string, disabled
 	return nil
 }
 
+// UpdateUserAccount updates username and role on an existing user account.
+func (s *AuthStore) UpdateUserAccount(ctx context.Context, userID, username string, role identity.Role, updatedAt time.Time) error {
+	res, err := s.db.Writer.ExecContext(ctx, `
+		UPDATE users SET username = ?, role = ?, updated_at = ? WHERE id = ?
+	`, username, string(role), formatTS(updatedAt), userID)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique constraint failed") {
+			return identity.ErrUserExists
+		}
+		return fmt.Errorf("update user account: %w", err)
+	}
+	if affected, aErr := res.RowsAffected(); aErr == nil && affected == 0 {
+		return identity.ErrUserNotFound
+	}
+	return nil
+}
+
+// DeleteUser removes a user account (cascading sessions, playlists, favorites, history, imports).
+func (s *AuthStore) DeleteUser(ctx context.Context, userID string) error {
+	res, err := s.db.Writer.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID)
+	if err != nil {
+		return fmt.Errorf("delete user: %w", err)
+	}
+	if affected, aErr := res.RowsAffected(); aErr == nil && affected == 0 {
+		return identity.ErrUserNotFound
+	}
+	return nil
+}
+
 // CountAdmins counts existing admin accounts on the Reader pool.
 func (s *AuthStore) CountAdmins(ctx context.Context) (int, error) {
 	var count int

@@ -97,7 +97,7 @@ describe('App Vibe Music shell & auth redirect', () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
 
     render(() => <App />);
-    expect(await screen.findByRole('status')).toHaveTextContent(/Backend unreachable/i);
+    expect(await screen.findByRole('heading', { name: /Backend unreachable/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument();
   });
 });

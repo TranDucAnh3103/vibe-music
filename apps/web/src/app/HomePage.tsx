@@ -3,15 +3,24 @@ import { t, translateText, t as translate } from '../lib/i18n';
 import { formatDuration } from '../lib/format';
 import { For, Show, createEffect, createSignal } from 'solid-js';
 import { A, useNavigate } from '@solidjs/router';
+import { Button } from '../components/Button';
 import { CoverArt } from '../components/CoverArt';
 import { HorizontalShelf } from '../components/HorizontalShelf';
+import { ModalDialog } from '../components/ModalDialog';
+import { SkeletonHomePage, SkeletonShell } from '../components/Skeleton';
 import { StateView } from '../components/StateView';
+import { useToast } from '../components/ToastContext';
 import {
   ClockIcon,
+  DiscIcon,
+  EditIcon,
   HeartFilledIcon,
+  ListMusicIcon,
   PauseIcon,
   PlayIcon,
   RadioIcon,
+  TrashIcon,
+  UserIcon,
 } from '../components/Icons';
 import { useAuth } from '../features/auth/authContext';
 import {
@@ -22,16 +31,22 @@ import {
   type Album,
   type Artist,
 } from '../features/library/libraryApi';
+import { ConfirmDeleteDialog } from '../features/library/LibraryCrudDialogs';
 import { MediaCard } from '../features/library/MediaCard';
 import { useMusicData } from '../features/library/musicDataContext';
+import { useTrackMenu, type CustomMenuAction } from '../features/library/TrackContextMenu';
 import { TrackRow } from '../features/library/TrackRow';
 import { usePlayer } from '../features/player/playerContext';
 import type { PlayableTrack } from '../features/player/playerTypes';
 import { AddToPlaylistDialog } from '../features/playlists/AddToPlaylistDialog';
 import {
+  dedupeHistory,
+  deletePlaylist,
   fetchHistory,
   fetchPlaylistDetail,
+  updatePlaylist,
   type HistoryEntry,
+  type Playlist,
 } from '../features/playlists/playlistsApi';
 
 type HomeFilter = 'all' | 'albums' | 'artists' | 'playlists' | 'recent';
@@ -41,6 +56,9 @@ export function HomePage() {
   const navigate = useNavigate();
   const player = usePlayer();
   const musicData = useMusicData();
+  const trackMenu = useTrackMenu();
+  const toast = useToast();
+  const isAdmin = () => auth.user()?.role === 'admin';
 
   const [filter, setFilter] = createSignal<HomeFilter>('all');
   const [albums, setAlbums] = createSignal<Album[]>([]);
@@ -49,16 +67,165 @@ export function HomePage() {
   const [loading, setLoading] = createSignal(true);
   const [mediaUnavailable, setMediaUnavailable] = createSignal(false);
   const [playlistTarget, setPlaylistTarget] = createSignal<PlayableTrack | null>(null);
+  const [editPl, setEditPl] = createSignal<Playlist | null>(null);
+  const [editPlName, setEditPlName] = createSignal('');
+  const [editPlDesc, setEditPlDesc] = createSignal('');
+  const [deletePl, setDeletePl] = createSignal<Playlist | null>(null);
+  const [plBusy, setPlBusy] = createSignal(false);
 
   createEffect(() => { document.title = `${t('uiHome')} | Vibe Music`; });
 
   createEffect(() => {
+    void musicData.libraryVersion();
     if (auth.status() === 'unauthenticated') {
       navigate('/login', { replace: true });
     } else if (auth.status() === 'authenticated') {
       void loadDashboard();
     }
   });
+
+  const albumMenuActions = (al: Album): CustomMenuAction[] => {
+    const actions: CustomMenuAction[] = [
+      {
+        id: 'open',
+        label: t('crudOpen'),
+        icon: <DiscIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => navigate(`/albums/${encodeURIComponent(al.id)}`),
+      },
+      {
+        id: 'play',
+        label: t('uiPlayNow'),
+        icon: <PlayIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />,
+        onSelect: () => void playAlbumDirect(al.id),
+      },
+    ];
+    if (isAdmin()) {
+      actions.push(
+        {
+          id: 'edit-album',
+          label: t('crudEditAlbum'),
+          dividerBefore: true,
+          icon: <EditIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+          onSelect: () => trackMenu.openEditAlbum(al),
+        },
+        {
+          id: 'delete-album',
+          label: t('crudDeleteAlbum'),
+          danger: true,
+          icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+          onSelect: () => trackMenu.openDeleteAlbum(al),
+        },
+      );
+    }
+    return actions;
+  };
+
+  const artistMenuActions = (ar: Artist): CustomMenuAction[] => {
+    const actions: CustomMenuAction[] = [
+      {
+        id: 'open',
+        label: t('crudOpen'),
+        icon: <UserIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => navigate(`/artists/${encodeURIComponent(ar.id)}`),
+      },
+    ];
+    if (isAdmin()) {
+      actions.push(
+        {
+          id: 'edit-artist',
+          label: t('crudEditArtist'),
+          dividerBefore: true,
+          icon: <EditIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+          onSelect: () => trackMenu.openEditArtist(ar),
+        },
+        {
+          id: 'delete-artist',
+          label: t('crudDeleteArtist'),
+          danger: true,
+          icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+          onSelect: () => trackMenu.openDeleteArtist(ar),
+        },
+      );
+    }
+    return actions;
+  };
+
+  const playlistMenuActions = (pl: Playlist): CustomMenuAction[] => {
+    const actions: CustomMenuAction[] = [
+      {
+        id: 'open',
+        label: t('crudOpen'),
+        icon: <ListMusicIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => navigate(`/playlists/${encodeURIComponent(pl.id)}`),
+      },
+    ];
+    if (pl.track_count > 0) {
+      actions.push({
+        id: 'play',
+        label: t('uiPlayNow'),
+        icon: <PlayIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />,
+        onSelect: () => void playPlaylistDirect(pl.id),
+      });
+    }
+    actions.push(
+      {
+        id: 'edit-playlist',
+        label: t('uiEditPlaylist'),
+        dividerBefore: true,
+        icon: <EditIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => {
+          setEditPlName(pl.name);
+          setEditPlDesc(pl.description);
+          setEditPl(pl);
+        },
+      },
+      {
+        id: 'delete-playlist',
+        label: t('uiDeletePlaylist'),
+        danger: true,
+        icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+        onSelect: () => {
+          setDeletePl(pl);
+        },
+      },
+    );
+    return actions;
+  };
+
+  const handleSavePlEdit = async (e: SubmitEvent) => {
+    e.preventDefault();
+    const target = editPl();
+    const csrf = auth.csrfToken();
+    if (!target || !csrf || !editPlName().trim() || plBusy()) return;
+    setPlBusy(true);
+    try {
+      await updatePlaylist(target.id, editPlName().trim(), editPlDesc().trim(), csrf);
+      await musicData.refreshPlaylists();
+      setEditPl(null);
+      toast.showToast(t('uiPlaylistUpdated'));
+    } catch (error) {
+      toast.showToast({ tone: 'error', message: error instanceof Error ? error.message : t('uiFailedToUpdatePlaylist') });
+    } finally {
+      setPlBusy(false);
+    }
+  };
+
+  const handleConfirmDeletePl = async () => {
+    const target = deletePl();
+    const csrf = auth.csrfToken();
+    if (!target || !csrf || plBusy()) return;
+    setPlBusy(true);
+    try {
+      await deletePlaylist(target.id, csrf);
+      await musicData.refreshPlaylists();
+      setDeletePl(null);
+      toast.showToast(t('uiPlaylistDeleted'));
+    } catch (error) {
+      toast.showToast({ tone: 'error', message: error instanceof Error ? error.message : t('uiFailedToDeletePlaylist') });
+    } finally {
+      setPlBusy(false);
+    }
+  };
 
   const loadDashboard = async () => {
     setLoading(true);
@@ -86,7 +253,7 @@ export function HomePage() {
   };
 
   const recentTracks = (): PlayableTrack[] =>
-    history().map((h) => ({
+    dedupeHistory(history()).map((h) => ({
       id: h.track_id,
       title: h.title || h.track_id,
       artist: h.artist,
@@ -239,11 +406,7 @@ export function HomePage() {
           <h1 id="main-heading" tabindex="-1" class="visually-hidden">
             {translate('uiCheckingSession')}
           </h1>
-          <StateView
-            kind="loading"
-            title={t('uiVerifyingSession')}
-            description={t('uiCheckingYourActiveVibeMusicSessionCookieWithTheBackend')}
-          />
+          <SkeletonShell label={t('uiVerifyingSession')} />
         </div>
       }
     >
@@ -304,11 +467,7 @@ export function HomePage() {
           </div>
 
           <Show when={loading()}>
-            <StateView
-              kind="loading"
-              title={translate('uiLoadingYourFeed')}
-              description={t('uiFetchingRecentAlbumsAndListeningHistory')}
-            />
+            <SkeletonHomePage label={translate('uiLoadingYourFeed')} />
           </Show>
 
           <Show when={!loading()}>
@@ -413,6 +572,7 @@ export function HomePage() {
                         variant="album"
                         isPlaying={player.currentTrack()?.album_id === al.id && player.isPlaying()}
                         onPlay={() => void playAlbumDirect(al.id)}
+                        menuActions={() => albumMenuActions(al)}
                         class="w-[172px] shrink-0 sm:w-[192px]"
                       />
                     )}
@@ -436,6 +596,7 @@ export function HomePage() {
                       subtitle={`${ar.album_count} ${ar.album_count === 1 ? 'album' : 'albums'}`}
                       coverArtId={ar.cover_art_id}
                       variant="artist"
+                      menuActions={() => artistMenuActions(ar)}
                       class="w-[164px] shrink-0 sm:w-[180px]"
                     />
                   )}
@@ -455,6 +616,7 @@ export function HomePage() {
                       coverArtId={pl.cover_art_id}
                       variant="playlist"
                       onPlay={pl.track_count > 0 ? () => void playPlaylistDirect(pl.id) : undefined}
+                      menuActions={() => playlistMenuActions(pl)}
                       class="w-[172px] shrink-0 sm:w-[192px]"
                     />
                   )}
@@ -502,6 +664,33 @@ export function HomePage() {
           </Show>
 
           <AddToPlaylistDialog track={playlistTarget()} onClose={() => setPlaylistTarget(null)} />
+          <Show when={editPl()}>
+            <ModalDialog open title={t('uiEditPlaylist')} onClose={() => setEditPl(null)}>
+              <form onSubmit={(e) => void handleSavePlEdit(e)} class="flex flex-col gap-4">
+                <label class="flex flex-col gap-1.5 text-sm font-medium">
+                  {t('uiName')}
+                  <input class="form-input" required maxlength={120} autofocus value={editPlName()} onInput={(e) => setEditPlName(e.currentTarget.value)} />
+                </label>
+                <label class="flex flex-col gap-1.5 text-sm font-medium">
+                  {t('uiDescription')}
+                  <textarea class="form-input min-h-20" rows={2} maxlength={500} value={editPlDesc()} onInput={(e) => setEditPlDesc(e.currentTarget.value)} />
+                </label>
+                <div class="mobile-control-row flex justify-end gap-2">
+                  <Button variant="ghost" onClick={() => setEditPl(null)}>{t('cancel')}</Button>
+                  <Button type="submit" variant="primary" disabled={plBusy() || !editPlName().trim()}>{t('uiSaveChanges')}</Button>
+                </div>
+              </form>
+            </ModalDialog>
+          </Show>
+          <ConfirmDeleteDialog
+            open={!!deletePl()}
+            title={t('uiDeletePlaylist2')}
+            description={`${t('deletePlaylistLead')} "${deletePl()?.name ?? ''}" ${t('deletePlaylistTail')}`}
+            confirmLabel={t('uiDeletePlaylist')}
+            busy={plBusy()}
+            onConfirm={handleConfirmDeletePl}
+            onClose={() => setDeletePl(null)}
+          />
         </div>
       )}
     </Show>

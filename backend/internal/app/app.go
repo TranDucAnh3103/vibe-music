@@ -203,6 +203,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 		Store:          importStore,
 		Catalog:        catalogPort,
 		Storage:        storageMgr,
+		MusicRootDir:   cfg.MusicRootDir,
 		ImportDir:      cfg.MusicImportDir,
 		MaxUploadBytes: cfg.ImportMaxUploadBytes,
 		Logger:         log,
@@ -212,6 +213,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	emailAuth.SetLogger(log)
 	accountHandlers := httpx.NewAccountHandlers(authSvc, log, emailAuth)
 	libraryHandlers := httpx.NewLibraryHandlers(catalogPort, log)
+	libraryCRUDHandlers := httpx.NewLibraryCRUDHandlers(catalogPort, importMgr, musicStore, log)
 	musicHandlers := httpx.NewMusicHandlers(musicStore, log)
 	importHandlers := httpx.NewImportHandlers(importMgr, cfg.ImportMaxUploadBytes, log)
 	storageHandlers := httpx.NewStorageHandlers(storageMgr, log)
@@ -281,9 +283,15 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("GET /api/v1/library/folders", authRead(libraryHandlers.HandleMusicFolders))
 	mux.Handle("GET /api/v1/library/albums", authRead(libraryHandlers.HandleListAlbums))
 	mux.Handle("GET /api/v1/library/albums/{id}", authRead(libraryHandlers.HandleGetAlbum))
+	mux.Handle("PATCH /api/v1/library/albums/{id}", adminMut(libraryCRUDHandlers.HandleUpdateAlbum))
+	mux.Handle("DELETE /api/v1/library/albums/{id}", adminMut(libraryCRUDHandlers.HandleDeleteAlbum))
 	mux.Handle("GET /api/v1/library/artists", authRead(libraryHandlers.HandleListArtists))
 	mux.Handle("GET /api/v1/library/artists/{id}", authRead(libraryHandlers.HandleGetArtist))
+	mux.Handle("PATCH /api/v1/library/artists/{id}", adminMut(libraryCRUDHandlers.HandleUpdateArtist))
+	mux.Handle("DELETE /api/v1/library/artists/{id}", adminMut(libraryCRUDHandlers.HandleDeleteArtist))
 	mux.Handle("GET /api/v1/library/tracks/{id}", authRead(libraryHandlers.HandleGetTrack))
+	mux.Handle("PATCH /api/v1/library/tracks/{id}", adminMut(libraryCRUDHandlers.HandleUpdateTrack))
+	mux.Handle("DELETE /api/v1/library/tracks/{id}", adminMut(libraryCRUDHandlers.HandleDeleteTrack))
 	mux.Handle("GET /api/v1/library/search", authRead(libraryHandlers.HandleSearch))
 	mux.Handle("GET /api/v1/library/cover/{coverID}", httpx.Chain(http.HandlerFunc(libraryHandlers.HandleCoverArt), seekLimiter.Middleware(), requireAuth))
 
@@ -293,6 +301,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("PUT /api/v1/collections/{kind}/{id}", authMut(collections.Mutate))
 	mux.Handle("DELETE /api/v1/collections/{kind}/{id}", authMut(collections.Mutate))
 	mux.Handle("GET /api/v1/favorites", authRead(musicHandlers.HandleListFavorites))
+	mux.Handle("DELETE /api/v1/favorites", authMut(musicHandlers.HandleClearFavorites))
 	mux.Handle("PUT /api/v1/favorites/{trackID}", authMut(musicHandlers.HandleAddFavorite))
 	mux.Handle("DELETE /api/v1/favorites/{trackID}", authMut(musicHandlers.HandleRemoveFavorite))
 
@@ -327,12 +336,16 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("PUT /api/v1/resume", authMut(httpx.ResumeHandler(musicStore)))
 	mux.Handle("GET /api/v1/history", authRead(musicHandlers.HandleListHistory))
 	mux.Handle("POST /api/v1/history", authMut(musicHandlers.HandleRecordHistory))
+	mux.Handle("DELETE /api/v1/history", authMut(musicHandlers.HandleClearHistory))
+	mux.Handle("DELETE /api/v1/history/{id}", authMut(musicHandlers.HandleDeleteHistoryEntry))
 
 	// Music import endpoints (file/folder uploads & YouTube-to-MP3 queue).
 	mux.Handle("GET /api/v1/imports", authRead(importHandlers.HandleListImports))
 	mux.Handle("POST /api/v1/imports/upload", authMut(importHandlers.HandleUpload))
 	mux.Handle("POST /api/v1/imports/youtube", authMut(importHandlers.HandleEnqueueYouTube))
 	mux.Handle("POST /api/v1/imports/youtube/probe", authMut(importHandlers.HandleProbeYouTube))
+	mux.Handle("PATCH /api/v1/imports/{id}", authMut(importHandlers.HandleUpdateImport))
+	mux.Handle("DELETE /api/v1/imports/{id}", authMut(importHandlers.HandleDeleteImport))
 	mux.Handle("POST /api/v1/imports/{id}/cancel", authMut(importHandlers.HandleCancelImport))
 	mux.Handle("POST /api/v1/imports/{id}/retry", authMut(importHandlers.HandleRetryImport))
 	mux.Handle("DELETE /api/v1/imports/completed", authMut(importHandlers.HandleClearCompleted))
@@ -341,6 +354,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("GET /api/v1/admin/users", adminRead(accountHandlers.HandleListUsers))
 	mux.Handle("POST /api/v1/admin/users", adminMut(accountHandlers.HandleCreateUser))
 	mux.Handle("PATCH /api/v1/admin/users/{id}", adminMut(accountHandlers.HandleUpdateUser))
+	mux.Handle("DELETE /api/v1/admin/users/{id}", adminMut(accountHandlers.HandleDeleteUser))
 	mux.Handle("PUT /api/v1/admin/users/{id}/email", adminMut(authHandlers.HandleSetAuthEmail))
 	mux.Handle("POST /api/v1/admin/users/{id}/password", adminMut(accountHandlers.HandleResetUserPassword))
 	mux.Handle("POST /api/v1/admin/library/scan", adminMut(libraryHandlers.HandleStartScan))

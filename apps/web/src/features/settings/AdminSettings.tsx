@@ -1,33 +1,42 @@
 import { ApiError } from '../../lib/http';
 import { t } from '../../lib/i18n';
+import { createLongPress } from '../../lib/longPress';
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import { Button } from '../../components/Button';
-import { LibraryIcon, PlusIcon, RefreshIcon, SearchIcon, UsersIcon } from '../../components/Icons';
+import { EditIcon, LibraryIcon, MoreHorizontalIcon, PlusIcon, RefreshIcon, SearchIcon, TrashIcon, UsersIcon } from '../../components/Icons';
 import { ModalDialog } from '../../components/ModalDialog';
+import { SkeletonCardRows } from '../../components/Skeleton';
 import { StatusBadge } from '../../components/StatusBadge';
 import { useAuth } from '../auth/authContext';
+import { ConfirmDeleteDialog } from '../library/LibraryCrudDialogs';
+import { useOptionalTrackMenu, type CustomMenuAction } from '../library/TrackContextMenu';
 import { PasswordField, newPasswordHint, validNewPassword } from './PasswordField';
 import { SettingsFeedback, SettingsPanel, type SettingsNotice } from './SettingsPanel';
 import {
   createAdminUser,
+  deleteAdminUser,
   fetchAdminUsers,
   fetchLibraryScanStatus,
   resetAdminUserPassword,
   setAdminUserDisabled,
   setAdminUserEmail,
   startLibraryScan,
+  updateAdminUser,
   type ManagedUser,
   type ScanStatus,
 } from './settingsApi';
 
 export function AdminSettings() {
   const auth = useAuth();
+  const trackMenu = useOptionalTrackMenu();
   const [users, setUsers] = createSignal<ManagedUser[]>();
   const [search, setSearch] = createSignal('');
   const [accountNotice, setAccountNotice] = createSignal<SettingsNotice>();
   const [accountBusy, setAccountBusy] = createSignal(false);
   const [usersLoading, setUsersLoading] = createSignal(false);
   const [createOpen, setCreateOpen] = createSignal(false);
+  const [editTarget, setEditTarget] = createSignal<ManagedUser>();
+  const [deleteTarget, setDeleteTarget] = createSignal<ManagedUser>();
   const [emailTarget, setEmailTarget] = createSignal<ManagedUser>();
   const [resetTarget, setResetTarget] = createSignal<ManagedUser>();
   const [dialogError, setDialogError] = createSignal<string>();
@@ -116,6 +125,104 @@ export function AdminSettings() {
     }
   };
 
+  const saveAccountEdit = async (event: SubmitEvent & { currentTarget: HTMLFormElement }, target: ManagedUser) => {
+    event.preventDefault();
+    const csrf = auth.csrfToken();
+    if (!csrf || accountBusy()) return;
+    const form = new FormData(event.currentTarget);
+    const username = String(form.get('username') ?? '').trim();
+    const isSelf = target.id === auth.user()?.id;
+    const role = isSelf ? target.role : (form.get('role') === 'admin' ? 'admin' : 'member');
+    const disabled = isSelf ? false : form.get('disabled') === 'on';
+    if (!username) {
+      setDialogError(t('uiEnterAUsername'));
+      return;
+    }
+    setAccountBusy(true);
+    setDialogError(undefined);
+    try {
+      const updated = await updateAdminUser(target.id, { username, role, disabled }, csrf);
+      setUsers((previous) => previous?.map((item) => item.id === target.id ? updated : item));
+      setEditTarget(undefined);
+      if (isSelf) await auth.refresh();
+      setAccountNotice({ tone: 'ok', text: t('crudAccountUpdated', [updated.username]) });
+    } catch (error) {
+      setDialogError(error instanceof Error ? error.message : t('uiCouldNotUpdateTheAccount'));
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const confirmDeleteAccount = async () => {
+    const target = deleteTarget();
+    const csrf = auth.csrfToken();
+    if (!target || !csrf || accountBusy() || target.id === auth.user()?.id) return;
+    setAccountBusy(true);
+    setAccountNotice(undefined);
+    try {
+      await deleteAdminUser(target.id, csrf);
+      setUsers((previous) => previous?.filter((item) => item.id !== target.id));
+      setDeleteTarget(undefined);
+      setAccountNotice({ tone: 'ok', text: t('crudAccountDeleted', [target.username]) });
+    } catch (error) {
+      setAccountNotice({ tone: 'error', text: error instanceof Error ? error.message : t('uiCouldNotUpdateTheAccount') });
+      setDeleteTarget(undefined);
+    } finally {
+      setAccountBusy(false);
+    }
+  };
+
+  const userMenuActions = (user: ManagedUser): CustomMenuAction[] => {
+    const isSelf = user.id === auth.user()?.id;
+    const actions: CustomMenuAction[] = [
+      {
+        id: 'edit-account',
+        label: t('crudEditAccount'),
+        icon: <EditIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => {
+          setDialogError(undefined);
+          setEditTarget(user);
+        },
+      },
+      {
+        id: 'edit-email',
+        label: t('editEmail'),
+        onSelect: () => {
+          setDialogError(undefined);
+          setEmailTarget(user);
+        },
+      },
+      {
+        id: 'reset-password',
+        label: t('uiResetPassword'),
+        onSelect: () => {
+          setDialogError(undefined);
+          setResetTarget(user);
+        },
+      },
+    ];
+    if (!isSelf) {
+      actions.push(
+        {
+          id: 'toggle-disable',
+          label: user.disabled ? t('uiEnable') : t('uiDisable'),
+          dividerBefore: true,
+          onSelect: () => void toggleAccount(user),
+        },
+        {
+          id: 'delete-account',
+          label: t('crudDeleteAccount'),
+          danger: true,
+          icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+          onSelect: () => {
+            setDeleteTarget(user);
+          },
+        },
+      );
+    }
+    return actions;
+  };
+
   const toggleAccount = async (user: ManagedUser) => {
     const csrf = auth.csrfToken();
     if (!csrf || accountBusy() || user.id === auth.user()?.id) return;
@@ -192,7 +299,7 @@ export function AdminSettings() {
           <Show when={accountNotice()}>{(notice) => <SettingsFeedback {...notice()} />}</Show>
           <Show when={users()} fallback={
             <Show when={usersLoading()} fallback={<Button size="sm" onClick={() => void loadUsers()}>{t('uiRetryLoadingAccounts')}</Button>}>
-              <p role="status" class="text-sm text-[var(--color-text-muted)]">{t('uiLoadingAccounts')}</p>
+              <SkeletonCardRows label={t('uiLoadingAccounts')} rows={3} withThumb={false} />
             </Show>
           }>
             <div class="relative">
@@ -204,34 +311,78 @@ export function AdminSettings() {
               <For each={matches()} fallback={<li class="py-2 text-sm text-[var(--color-text-muted)]">
                 {search().trim() ? t('uiNoAccountsMatchYourSearch') : t('uiNoAccountsFound')}
               </li>}>
-                {(user) => (
-                  <li class="flex flex-wrap items-center justify-between gap-2 py-3">
-                    <div class="flex min-w-0 flex-wrap items-center gap-2">
-                      <span class="break-all text-sm font-semibold">{user.username}</span>
-                      <StatusBadge tone="neutral" label={user.role === 'admin' ? t('uiAdministrator') : t('uiMember')} />
-                      <span class="basis-full break-all text-xs text-[var(--color-text-muted)]">
-                        {user.auth_email || t('noRecoveryEmail')}
-                      </span>
-                      <Show when={user.disabled}><StatusBadge tone="error" label={t('uiDisabled')} /></Show>
-                      <Show when={user.id === auth.user()?.id}><span class="text-xs text-[var(--color-text-muted)]">{t('uiYou')}</span></Show>
-                    </div>
-                    <div class="mobile-control-row flex flex-wrap items-center gap-1">
-                      <Button size="sm" variant="ghost" disabled={accountBusy()} onClick={() => {
-                        setDialogError(undefined);
-                        setEmailTarget(user);
-                      }}>{t('editEmail')}</Button>
-                      <Button size="sm" variant="ghost" disabled={accountBusy()} onClick={() => {
-                        setDialogError(undefined);
-                        setResetTarget(user);
-                      }}>{t('uiResetPassword')}</Button>
-                      <Show when={user.id !== auth.user()?.id}>
-                        <Button size="sm" disabled={accountBusy()} onClick={() => void toggleAccount(user)}>
-                          {user.disabled ? t('uiEnable') : t('uiDisable')}
-                        </Button>
-                      </Show>
-                    </div>
-                  </li>
-                )}
+                {(user) => {
+                  const lp = createLongPress({
+                    disabled: () => !trackMenu,
+                    onOpen: (pos) =>
+                      trackMenu?.openActionMenu(
+                        { title: user.username, subtitle: user.auth_email || t('noRecoveryEmail') },
+                        userMenuActions(user),
+                        pos,
+                      ),
+                  });
+                  onCleanup(() => lp.dispose());
+                  return (
+                    <li
+                      class="long-press-target flex flex-wrap items-center justify-between gap-2 py-3"
+                      onContextMenu={lp.onContextMenu}
+                      onPointerDown={lp.onPointerDown}
+                      onPointerMove={lp.onPointerMove}
+                      onPointerUp={lp.onPointerUp}
+                      onPointerCancel={lp.onPointerCancel}
+                    >
+                      <div class="flex min-w-0 flex-wrap items-center gap-2">
+                        <span class="break-all text-sm font-semibold">{user.username}</span>
+                        <StatusBadge tone="neutral" label={user.role === 'admin' ? t('uiAdministrator') : t('uiMember')} />
+                        <span class="basis-full break-all text-xs text-[var(--color-text-muted)]">
+                          {user.auth_email || t('noRecoveryEmail')}
+                        </span>
+                        <Show when={user.disabled}><StatusBadge tone="error" label={t('uiDisabled')} /></Show>
+                        <Show when={user.id === auth.user()?.id}><span class="text-xs text-[var(--color-text-muted)]">{t('uiYou')}</span></Show>
+                      </div>
+                      <div class="mobile-control-row flex flex-wrap items-center gap-1">
+                        <Button size="sm" variant="ghost" disabled={accountBusy()} onClick={() => {
+                          setDialogError(undefined);
+                          setEditTarget(user);
+                        }}>{t('uiEdit')}</Button>
+                        <Button size="sm" variant="ghost" disabled={accountBusy()} onClick={() => {
+                          setDialogError(undefined);
+                          setEmailTarget(user);
+                        }}>{t('editEmail')}</Button>
+                        <Button size="sm" variant="ghost" disabled={accountBusy()} onClick={() => {
+                          setDialogError(undefined);
+                          setResetTarget(user);
+                        }}>{t('uiResetPassword')}</Button>
+                        <Show when={user.id !== auth.user()?.id}>
+                          <Button size="sm" disabled={accountBusy()} onClick={() => void toggleAccount(user)}>
+                            {user.disabled ? t('uiEnable') : t('uiDisable')}
+                          </Button>
+                          <Button size="sm" variant="ghost" aria-label={t('crudDeleteAccount')} disabled={accountBusy()} onClick={() => setDeleteTarget(user)}>
+                            <TrashIcon class="h-4 w-4 text-[var(--color-status-error-fg)]" />
+                          </Button>
+                        </Show>
+                        <Show when={trackMenu}>
+                          <button
+                            type="button"
+                            aria-label={t('uiMoreOptionsFor', [user.username])}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              trackMenu?.openActionMenu(
+                                { title: user.username, subtitle: user.auth_email || t('noRecoveryEmail') },
+                                userMenuActions(user),
+                                { x: rect.left - 180, y: rect.bottom + 6 },
+                              );
+                            }}
+                            class="touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)]"
+                          >
+                            <MoreHorizontalIcon class="h-4 w-4" />
+                          </button>
+                        </Show>
+                      </div>
+                    </li>
+                  );
+                }}
               </For>
             </ul>
           </Show>
@@ -291,6 +442,52 @@ export function AdminSettings() {
           </form>
         </ModalDialog>
       </Show>
+
+      <Show when={editTarget()} keyed>
+        {(target) => {
+          const isSelf = target.id === auth.user()?.id;
+          return (
+            <ModalDialog open title={t('crudEditAccount')} onClose={() => setEditTarget(undefined)}>
+              <form onSubmit={(event) => void saveAccountEdit(event, target)}>
+                <fieldset disabled={accountBusy()} class="grid min-w-0 gap-4">
+                  <label class="grid gap-1.5 text-sm font-medium">
+                    {t('username')}
+                    <input name="username" type="text" minlength={3} maxlength={32} required autofocus value={target.username} class="form-input" />
+                  </label>
+                  <label class="grid gap-1.5 text-sm font-medium">
+                    {t('uiRole')}
+                    <select name="role" class="form-input" disabled={isSelf} value={target.role}>
+                      <option value="member">{t('uiMember')}</option>
+                      <option value="admin">{t('uiAdministrator')}</option>
+                    </select>
+                  </label>
+                  <Show when={!isSelf}>
+                    <label class="glass-pill flex cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-sm">
+                      <input type="checkbox" name="disabled" checked={target.disabled} class="h-4 w-4 accent-[var(--color-accent)]" />
+                      <span>{t('uiDisabled')}</span>
+                    </label>
+                  </Show>
+                  <Show when={dialogError()}>{(error) => <SettingsFeedback tone="error" text={error()} />}</Show>
+                  <div class="mobile-control-row flex flex-wrap justify-end gap-2">
+                    <Button variant="ghost" onClick={() => setEditTarget(undefined)}>{t('cancel')}</Button>
+                    <Button type="submit" variant="primary">{accountBusy() ? t('working') : t('uiSaveChanges')}</Button>
+                  </div>
+                </fieldset>
+              </form>
+            </ModalDialog>
+          );
+        }}
+      </Show>
+
+      <ConfirmDeleteDialog
+        open={!!deleteTarget()}
+        title={t('crudDeleteAccount')}
+        description={t('crudDeleteAccountConfirm', [deleteTarget()?.username ?? ''])}
+        confirmLabel={t('crudDeleteAccount')}
+        busy={accountBusy()}
+        onConfirm={confirmDeleteAccount}
+        onClose={() => setDeleteTarget(undefined)}
+      />
 
       <Show when={emailTarget()} keyed>
         {(target) => (

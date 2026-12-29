@@ -2,13 +2,14 @@ import { t, t as translate } from '../../lib/i18n';
 import { SaveCollectionButton } from './SavedCollections';
 import { VirtualCollection } from '../../components/VirtualCollection';
 import { Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
-import { A, useParams } from '@solidjs/router';
+import { A, useNavigate, useParams } from '@solidjs/router';
 import { ApiError } from '../../lib/http';
 import { formatDuration } from '../../lib/format';
 import { CoverArt } from '../../components/CoverArt';
 import { Button } from '../../components/Button';
+import { SkeletonDetailPage } from '../../components/Skeleton';
 import { StateView } from '../../components/StateView';
-import { ClockIcon, PlayIcon, QueueIcon, ShuffleIcon } from '../../components/Icons';
+import { ClockIcon, EditIcon, PlayIcon, QueueIcon, ShuffleIcon, TrashIcon } from '../../components/Icons';
 import { warmTrackCount } from '../player/audioWarmup';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
@@ -16,12 +17,17 @@ import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
 import { saveOffline } from '../playlists/offlineDownloads';
 import { useAuth } from '../auth/authContext';
 import { coverArtUrl, fetchAlbumDetail, type AlbumDetail } from './libraryApi';
+import { useMusicData } from './musicDataContext';
+import { useTrackMenu } from './TrackContextMenu';
 import { TrackRow } from './TrackRow';
 
 export function AlbumDetailPage() {
   const params = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const player = usePlayer();
   const auth = useAuth();
+  const musicData = useMusicData();
+  const trackMenu = useTrackMenu();
   const [album, setAlbum] = createSignal<AlbumDetail | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<{ message: string; reqId?: string | undefined } | null>(null);
@@ -59,6 +65,7 @@ export function AlbumDetailPage() {
   };
 
   createEffect(() => {
+    void musicData.libraryVersion();
     if (params.id) void load(params.id);
   });
 
@@ -67,6 +74,7 @@ export function AlbumDetailPage() {
       id: t.id,
       title: t.title,
       artist: t.artist || album()?.artist || '',
+      artist_id: t.artist_id || album()?.artist_id,
       album: t.album || album()?.name || '',
       album_id: t.album_id || album()?.id,
       cover_art_id: t.cover_art_id || album()?.cover_art_id,
@@ -131,7 +139,7 @@ export function AlbumDetailPage() {
   return (
     <div class="motion-stage-in flex flex-col gap-6">
       <Show when={loading()}>
-        <StateView kind="loading" title={t('uiLoadingAlbum')} description={t('uiFetchingTrackListing')} />
+        <SkeletonDetailPage kind="album" label={t('uiLoadingAlbum')} />
       </Show>
 
       <Show when={!loading() && error()}>
@@ -156,7 +164,7 @@ export function AlbumDetailPage() {
                 alt={translate('uiCover', [al().name])}
                 size={240}
                 priority="high"
-                class="h-44 w-44 rounded-2xl shadow-[var(--color-shadow-lg)] sm:h-52 sm:w-52"
+                class="h-48 w-48 rounded-2xl shadow-[var(--color-shadow-lg)] sm:h-56 sm:w-56"
               />
               <div class="flex min-w-0 flex-1 flex-col gap-2">
                 <p class="text-xs font-medium text-[var(--color-text-muted)]">{t('uiAlbum')}</p>
@@ -230,6 +238,16 @@ export function AlbumDetailPage() {
               <Button disabled={downloading() || !playableTracks().length} onClick={() => void downloadAlbum()}>
                 {t('downloadAlbum')}
               </Button>
+              <Show when={auth.user()?.role === 'admin'}>
+                <Button variant="ghost" onClick={() => trackMenu.openEditAlbum(al(), () => params.id && void load(params.id))}>
+                  <EditIcon class="h-4 w-4" />
+                  <span>{t('uiEdit')}</span>
+                </Button>
+                <Button variant="ghost" onClick={() => trackMenu.openDeleteAlbum(al(), () => navigate('/library', { replace: true }))}>
+                  <TrashIcon class="h-4 w-4" />
+                  <span>{t('uiDelete')}</span>
+                </Button>
+              </Show>
               <A href="/downloads" class="inline-flex min-h-9 items-center px-2 text-sm text-[var(--color-accent)]">{t('downloads')}</A>
             </div>
             <Show when={downloadStatus()}><p role="status" class="text-sm">{downloadStatus()}</p></Show>
@@ -249,7 +267,7 @@ export function AlbumDetailPage() {
                   aria-hidden="true"
                   class="hidden grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-[var(--color-glass-border)]/60 px-2 pb-2 text-xs font-medium text-[var(--color-text-muted)] sm:grid"
                 >
-                  <span class="w-9 text-center">#</span>
+                  <span class="w-8 text-center">#</span>
                   <span>{t('uiTitle')}</span>
                   <span class="flex w-36 items-center justify-end pr-8">
                     <ClockIcon class="h-3.5 w-3.5" />
@@ -261,6 +279,8 @@ export function AlbumDetailPage() {
                     <TrackRow
                       track={tr}
                       index={idx()}
+                      showCover
+                      hideAlbumSubtitle
                       queueContext={playableTracks()}
                       onAddToPlaylist={(t) => setPlaylistTarget(t)}
                     />

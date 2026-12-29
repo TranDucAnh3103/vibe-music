@@ -126,6 +126,20 @@ func (h *MusicHandlers) HandleRemoveFavorite(w http.ResponseWriter, r *http.Requ
 	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// HandleClearFavorites handles DELETE /api/v1/favorites.
+func (h *MusicHandlers) HandleClearFavorites(w http.ResponseWriter, r *http.Request) {
+	principal, ok := identity.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		return
+	}
+	if err := h.store.ClearFavorites(r.Context(), principal.UserID); err != nil {
+		h.internalErr(w, r, "clear_favorites", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
 // HandleListPlaylists handles GET /api/v1/playlists.
 func (h *MusicHandlers) HandleListPlaylists(w http.ResponseWriter, r *http.Request) {
 	principal, ok := identity.PrincipalFromContext(r.Context())
@@ -380,4 +394,41 @@ func (h *MusicHandlers) HandleRecordHistory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	WriteJSON(w, http.StatusCreated, map[string]any{"entry": entry})
+}
+
+// HandleDeleteHistoryEntry handles DELETE /api/v1/history/{id}.
+func (h *MusicHandlers) HandleDeleteHistoryEntry(w http.ResponseWriter, r *http.Request) {
+	principal, ok := identity.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		return
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("id")), 10, 64)
+	if err != nil || id <= 0 {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_ID", "history entry id is invalid")
+		return
+	}
+	if err := h.store.DeleteHistoryEntry(r.Context(), principal.UserID, id); err != nil {
+		if errors.Is(err, ports.ErrNotFound) {
+			WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "history entry not found")
+			return
+		}
+		h.internalErr(w, r, "delete_history_entry", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// HandleClearHistory handles DELETE /api/v1/history.
+func (h *MusicHandlers) HandleClearHistory(w http.ResponseWriter, r *http.Request) {
+	principal, ok := identity.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		return
+	}
+	if err := h.store.ClearHistory(r.Context(), principal.UserID); err != nil {
+		h.internalErr(w, r, "clear_history", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

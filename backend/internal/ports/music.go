@@ -62,6 +62,7 @@ type MusicStore interface {
 	ListFavorites(ctx context.Context, userID string) ([]FavoriteTrack, error)
 	AddFavorite(ctx context.Context, userID string, track TrackSnapshot) error
 	RemoveFavorite(ctx context.Context, userID, trackID string) error
+	ClearFavorites(ctx context.Context, userID string) error
 
 	ListPlaylists(ctx context.Context, userID string) ([]Playlist, error)
 	CreatePlaylist(ctx context.Context, userID, id, name, description string) (*Playlist, error)
@@ -75,4 +76,10 @@ type MusicStore interface {
 
 	ListHistory(ctx context.Context, userID string, limit, offset int) ([]HistoryEntry, error)
 	RecordPlay(ctx context.Context, userID string, track TrackSnapshot) (*HistoryEntry, error)
+	DeleteHistoryEntry(ctx context.Context, userID string, id int64) error
+	ClearHistory(ctx context.Context, userID string) error
+
+	SyncTrackSnapshot(ctx context.Context, trackID, title, artist, album string) error
+	DeleteTrackRefs(ctx context.Context, trackID string) error
+	DeleteCollectionRefs(ctx context.Context, kind, mediaID string) error
 }

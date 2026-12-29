@@ -23,7 +23,7 @@ import { BrandMark } from '../components/BrandMark';
 import { Button } from '../components/Button';
 import { CoverArt } from '../components/CoverArt';
 import { ModalDialog } from '../components/ModalDialog';
-import { StateView } from '../components/StateView';
+import { SkeletonShell } from '../components/Skeleton';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { useToast } from '../components/ToastContext';
 import {
@@ -276,11 +276,7 @@ export function Layout(props: LayoutProps) {
                         <h1 id="main-heading" tabindex="-1" class="visually-hidden">
                           {t('uiCheckingSession')}
                         </h1>
-                        <StateView
-                          kind="loading"
-                          title={t('uiVerifyingSession')}
-                          description={t('uiCheckingYourActiveVibeMusicSessionCookieWithTheBackend')}
-                        />
+                        <SkeletonShell label={t('uiVerifyingSession')} />
                       </div>
                     }
                   >

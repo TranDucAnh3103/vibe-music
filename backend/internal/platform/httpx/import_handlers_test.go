@@ -71,6 +71,10 @@ func (s *stubImportService) CancelJob(context.Context, string, string) error { r
 func (s *stubImportService) RetryJob(context.Context, string, string) (*ports.ImportJob, error) {
 	return nil, nil
 }
+func (s *stubImportService) UpdateJob(_ context.Context, _, id string, meta ports.ImportJobMetaUpdate) (*ports.ImportJob, error) {
+	return &ports.ImportJob{ID: id, Title: meta.Title, Artist: meta.Artist, Album: meta.Album}, nil
+}
+func (s *stubImportService) DeleteJob(context.Context, string, string) error       { return nil }
 func (s *stubImportService) ClearCompleted(context.Context, string) (int64, error) { return 0, nil }
 
 func withTestPrincipal(r *http.Request) *http.Request {

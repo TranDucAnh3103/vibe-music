@@ -31,6 +31,8 @@ var (
 	ErrWeakPassword           = errors.New("password must be between 12 and 128 characters")
 	ErrInvalidRole            = errors.New("role must be admin or member")
 	ErrCannotDisableSelf      = errors.New("cannot disable your own account")
+	ErrCannotDeleteSelf       = errors.New("cannot delete your own account")
+	ErrCannotDemoteSelf       = errors.New("cannot demote your own admin role")
 	ErrLastActiveAdmin        = errors.New("cannot disable the last active admin account")
 	ErrForbidden              = errors.New("forbidden")
 )
@@ -128,6 +130,8 @@ type AuthStore interface {
 	ListUsers(ctx context.Context) ([]User, error)
 	UpdateUserPassword(ctx context.Context, userID, passwordHash string, updatedAt time.Time) error
 	SetUserDisabled(ctx context.Context, userID string, disabledAt *time.Time, updatedAt time.Time) error
+	UpdateUserAccount(ctx context.Context, userID, username string, role Role, updatedAt time.Time) error
+	DeleteUser(ctx context.Context, userID string) error
 	CountAdmins(ctx context.Context) (int, error)
 	CountActiveAdmins(ctx context.Context) (int, error)
 	CreateSession(ctx context.Context, s SessionRecord) error

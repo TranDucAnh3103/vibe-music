@@ -67,6 +67,13 @@ func (h ShareHandlers) Read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items, err := h.Store.ListSharedPlaylists(r.Context(), principal.UserID)
+	if err == nil && h.CanReadTrack != nil {
+		for i := range items {
+			if items[i].CoverArtID != "" && !h.CanReadTrack(r.Context(), items[i].CoverArtID) {
+				items[i].CoverArtID = ""
+			}
+		}
+	}
 	writeShareResult(w, r, map[string]any{"playlists": items}, err)
 }
 

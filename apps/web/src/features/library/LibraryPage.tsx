@@ -2,11 +2,14 @@ import { t, translateText, t as translate } from '../../lib/i18n';
 import { ScrollSentinel } from '../../components/ScrollSentinel';
 import { VirtualCollection } from '../../components/VirtualCollection';
 import { For, Show, createEffect, createResource, createSignal, onCleanup, untrack } from 'solid-js';
-import { A, useSearchParams } from '@solidjs/router';
+import { A, useNavigate, useSearchParams } from '@solidjs/router';
 import { ApiError } from '../../lib/http';
+import { createLongPress } from '../../lib/longPress';
 import { CoverArt } from '../../components/CoverArt';
+import { SkeletonMediaGrid } from '../../components/Skeleton';
 import { StateView } from '../../components/StateView';
-import { DiscIcon, GridIcon, ListIcon, UserIcon } from '../../components/Icons';
+import { DiscIcon, EditIcon, GridIcon, ListIcon, MoreHorizontalIcon, PlayIcon, TrashIcon, UserIcon } from '../../components/Icons';
+import { useAuth } from '../auth/authContext';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 import {
@@ -20,6 +23,8 @@ import {
   type Artist,
 } from './libraryApi';
 import { MediaCard } from './MediaCard';
+import { useMusicData } from './musicDataContext';
+import { useTrackMenu, type CustomMenuAction } from './TrackContextMenu';
 
 const ALBUM_BATCH_SIZE = 24;
 
@@ -33,7 +38,12 @@ const sortOptions: readonly { value: AlbumSortType; label: string }[] = [
 ];
 
 export function LibraryPage() {
+  const auth = useAuth();
+  const navigate = useNavigate();
   const player = usePlayer();
+  const musicData = useMusicData();
+  const trackMenu = useTrackMenu();
+  const isAdmin = () => auth.user()?.role === 'admin';
   const [searchParams, setSearchParams] = useSearchParams<{ tab?: string; folder?: string }>();
   const [tab, setTab] = createSignal<'albums' | 'artists'>(
     searchParams.tab === 'artists' ? 'artists' : 'albums',
@@ -137,11 +147,78 @@ export function LibraryPage() {
 
   createEffect(() => {
     const selectedTab = tab();
+    void musicData.libraryVersion();
     if (selectedTab === 'albums') void searchParams.folder;
     const selectedSort = selectedTab === 'albums' ? sort() : 'newest';
     untrack(() => void load(selectedTab, selectedSort));
   });
   onCleanup(() => controller?.abort());
+
+  const albumMenuActions = (al: Album): CustomMenuAction[] => {
+    const actions: CustomMenuAction[] = [
+      {
+        id: 'open',
+        label: t('crudOpen'),
+        icon: <DiscIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => navigate(`/albums/${encodeURIComponent(al.id)}`),
+      },
+      {
+        id: 'play',
+        label: t('uiPlayNow'),
+        icon: <PlayIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />,
+        onSelect: () => void playAlbumDirect(al.id),
+      },
+    ];
+    if (isAdmin()) {
+      actions.push(
+        {
+          id: 'edit-album',
+          label: t('crudEditAlbum'),
+          dividerBefore: true,
+          icon: <EditIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+          onSelect: () => trackMenu.openEditAlbum(al),
+        },
+        {
+          id: 'delete-album',
+          label: t('crudDeleteAlbum'),
+          danger: true,
+          icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+          onSelect: () => trackMenu.openDeleteAlbum(al),
+        },
+      );
+    }
+    return actions;
+  };
+
+  const artistMenuActions = (ar: Artist): CustomMenuAction[] => {
+    const actions: CustomMenuAction[] = [
+      {
+        id: 'open',
+        label: t('crudOpen'),
+        icon: <UserIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+        onSelect: () => navigate(`/artists/${encodeURIComponent(ar.id)}`),
+      },
+    ];
+    if (isAdmin()) {
+      actions.push(
+        {
+          id: 'edit-artist',
+          label: t('crudEditArtist'),
+          dividerBefore: true,
+          icon: <EditIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
+          onSelect: () => trackMenu.openEditArtist(ar),
+        },
+        {
+          id: 'delete-artist',
+          label: t('crudDeleteArtist'),
+          danger: true,
+          icon: <TrashIcon class="h-4 w-4 shrink-0" />,
+          onSelect: () => trackMenu.openDeleteArtist(ar),
+        },
+      );
+    }
+    return actions;
+  };
 
   const playAlbumDirect = async (albumId: string) => {
     if (player.currentTrack()?.album_id === albumId) {
@@ -270,10 +347,10 @@ export function LibraryPage() {
       </Show>
 
       <Show when={loading()}>
-        <StateView
-          kind="loading"
-          title={translate('uiLoadingLibrary')}
-          description={translate('uiFetchingMediaCatalogFromYourServer')}
+        <SkeletonMediaGrid
+          label={translate('uiLoadingLibrary')}
+          round={tab() === 'artists'}
+          list={view() === 'list'}
         />
       </Show>
 
@@ -308,35 +385,72 @@ export function LibraryPage() {
             when={view() === 'grid'}
             fallback={
               <VirtualCollection as="ul" items={albums()} class="divide-y divide-[var(--color-glass-border)]/50 rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
-                {(al) => (
-                  <li>
-                    <A
-                      href={`/albums/${encodeURIComponent(al.id)}`}
-                      class="pressable flex items-center gap-3.5 rounded-xl px-3 py-2.5 hover:bg-[var(--color-glass-subtle)]"
+                {(al) => {
+                  const lp = createLongPress({
+                    onOpen: (pos) =>
+                      trackMenu.openActionMenu(
+                        { title: al.name, subtitle: al.artist || t('uiUnknownArtist'), coverArtId: al.cover_art_id },
+                        albumMenuActions(al),
+                        pos,
+                      ),
+                  });
+                  onCleanup(() => lp.dispose());
+                  return (
+                    <li
+                      class="long-press-target flex items-center gap-1 rounded-xl pr-2 hover:bg-[var(--color-glass-subtle)]"
+                      onContextMenu={lp.onContextMenu}
+                      onPointerDown={lp.onPointerDown}
+                      onPointerMove={lp.onPointerMove}
+                      onPointerUp={lp.onPointerUp}
+                      onPointerCancel={lp.onPointerCancel}
                     >
-                      <CoverArt
-                        src={coverArtUrl(al.cover_art_id, 128)}
-                        alt={translate('uiCover', [al.name])}
-                        size={48}
-                        class="h-12 w-12 rounded-lg"
-                      />
-                      <div class="min-w-0 flex-1">
-                        <p class="truncate text-sm font-semibold text-[var(--color-text)]">
-                          {al.name}
-                        </p>
-                        <p class="truncate text-xs text-[var(--color-text-muted)]">
-                          {al.artist || translate('uiUnknownArtist')}
-                          <Show when={al.year}>
-                            <span> &middot; {al.year}</span>
-                          </Show>
-                        </p>
-                      </div>
-                      <span class="tabular-nums text-xs text-[var(--color-text-muted)]">
-                        {al.song_count} {translate('uiTracks2')}
-                      </span>
-                    </A>
-                  </li>
-                )}
+                      <A
+                        href={`/albums/${encodeURIComponent(al.id)}`}
+                        onClick={(e) => {
+                          if (lp.consumeLongPressClick()) e.preventDefault();
+                        }}
+                        class="pressable flex min-w-0 flex-1 items-center gap-3.5 rounded-xl px-3 py-2.5"
+                      >
+                        <CoverArt
+                          src={coverArtUrl(al.cover_art_id, 128)}
+                          alt={translate('uiCover', [al.name])}
+                          size={56}
+                          class="h-14 w-14 rounded-xl"
+                        />
+                        <div class="min-w-0 flex-1">
+                          <p class="truncate text-sm font-semibold text-[var(--color-text)]">
+                            {al.name}
+                          </p>
+                          <p class="truncate text-xs text-[var(--color-text-muted)]">
+                            {al.artist || translate('uiUnknownArtist')}
+                            <Show when={al.year}>
+                              <span> &middot; {al.year}</span>
+                            </Show>
+                          </p>
+                        </div>
+                        <span class="tabular-nums text-xs text-[var(--color-text-muted)]">
+                          {al.song_count} {translate('uiTracks2')}
+                        </span>
+                      </A>
+                      <button
+                        type="button"
+                        aria-label={t('uiMoreOptionsFor', [al.name])}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          trackMenu.openActionMenu(
+                            { title: al.name, subtitle: al.artist || t('uiUnknownArtist'), coverArtId: al.cover_art_id },
+                            albumMenuActions(al),
+                            { x: rect.left - 180, y: rect.bottom + 6 },
+                          );
+                        }}
+                        class="touch-target pressable inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)]"
+                      >
+                        <MoreHorizontalIcon class="h-4 w-4" />
+                      </button>
+                    </li>
+                  );
+                }}
               </VirtualCollection>
             }
           >
@@ -354,6 +468,7 @@ export function LibraryPage() {
                   variant="album"
                   isPlaying={player.currentTrack()?.album_id === al.id && player.isPlaying()}
                   onPlay={() => void playAlbumDirect(al.id)}
+                  menuActions={() => albumMenuActions(al)}
                 />
               )}
             </VirtualCollection>
@@ -395,29 +510,76 @@ export function LibraryPage() {
             when={view() === 'grid'}
             fallback={
               <VirtualCollection as="ul" items={artists()} class="divide-y divide-[var(--color-glass-border)]/50 rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
-                {(ar) => (
-                  <li>
-                    <A
-                      href={`/artists/${encodeURIComponent(ar.id)}`}
-                      class="pressable flex items-center gap-3.5 rounded-xl px-3 py-2.5 hover:bg-[var(--color-glass-subtle)]"
+                {(ar) => {
+                  const lp = createLongPress({
+                    onOpen: (pos) =>
+                      trackMenu.openActionMenu(
+                        {
+                          title: ar.name,
+                          subtitle: `${ar.album_count} ${ar.album_count === 1 ? translate('uiAlbum2') : translate('uiAlbums2')}`,
+                          coverArtId: ar.cover_art_id,
+                          roundCover: true,
+                        },
+                        artistMenuActions(ar),
+                        pos,
+                      ),
+                  });
+                  onCleanup(() => lp.dispose());
+                  return (
+                    <li
+                      class="long-press-target flex items-center gap-1 rounded-xl pr-2 hover:bg-[var(--color-glass-subtle)]"
+                      onContextMenu={lp.onContextMenu}
+                      onPointerDown={lp.onPointerDown}
+                      onPointerMove={lp.onPointerMove}
+                      onPointerUp={lp.onPointerUp}
+                      onPointerCancel={lp.onPointerCancel}
                     >
-                      <CoverArt
-                        src={coverArtUrl(ar.cover_art_id, 128)}
-                        alt={ar.name}
-                        size={48}
-                        class="h-12 w-12 rounded-full"
-                      />
-                      <div class="min-w-0 flex-1">
-                        <p class="truncate text-sm font-semibold text-[var(--color-text)]">
-                          {ar.name}
-                        </p>
-                        <p class="tabular-nums text-xs text-[var(--color-text-muted)]">
-                          {ar.album_count} {ar.album_count === 1 ? translate('uiAlbum2') : translate('uiAlbums2')}
-                        </p>
-                      </div>
-                    </A>
-                  </li>
-                )}
+                      <A
+                        href={`/artists/${encodeURIComponent(ar.id)}`}
+                        onClick={(e) => {
+                          if (lp.consumeLongPressClick()) e.preventDefault();
+                        }}
+                        class="pressable flex min-w-0 flex-1 items-center gap-3.5 rounded-xl px-3 py-2.5"
+                      >
+                        <CoverArt
+                          src={coverArtUrl(ar.cover_art_id, 128)}
+                          alt={ar.name}
+                          size={56}
+                          class="h-14 w-14 rounded-full"
+                        />
+                        <div class="min-w-0 flex-1">
+                          <p class="truncate text-sm font-semibold text-[var(--color-text)]">
+                            {ar.name}
+                          </p>
+                          <p class="tabular-nums text-xs text-[var(--color-text-muted)]">
+                            {ar.album_count} {ar.album_count === 1 ? translate('uiAlbum2') : translate('uiAlbums2')}
+                          </p>
+                        </div>
+                      </A>
+                      <button
+                        type="button"
+                        aria-label={t('uiMoreOptionsFor', [ar.name])}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          trackMenu.openActionMenu(
+                            {
+                              title: ar.name,
+                              subtitle: `${ar.album_count} ${ar.album_count === 1 ? translate('uiAlbum2') : translate('uiAlbums2')}`,
+                              coverArtId: ar.cover_art_id,
+                              roundCover: true,
+                            },
+                            artistMenuActions(ar),
+                            { x: rect.left - 180, y: rect.bottom + 6 },
+                          );
+                        }}
+                        class="touch-target pressable inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)]"
+                      >
+                        <MoreHorizontalIcon class="h-4 w-4" />
+                      </button>
+                    </li>
+                  );
+                }}
               </VirtualCollection>
             }
           >
@@ -429,6 +591,7 @@ export function LibraryPage() {
                   subtitle={`${ar.album_count} ${ar.album_count === 1 ? 'album' : 'albums'}`}
                   coverArtId={ar.cover_art_id}
                   variant="artist"
+                  menuActions={() => artistMenuActions(ar)}
                 />
               )}
             </VirtualCollection>

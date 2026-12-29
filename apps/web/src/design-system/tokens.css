@@ -1493,3 +1493,82 @@ progress.import-progress::-moz-progress-bar {
     .context-menu { transform: none; }
   }
 }
+
+/* Unified desktop context menu + mobile bottom-sheet action drawer + touch long-press safety */
+.long-press-target {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.action-sheet-backdrop {
+  background: rgb(10 18 30 / 0.36);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+
+.context-menu.action-sheet {
+  left: var(--menu-x, 12px);
+  top: var(--menu-y, 12px);
+  min-width: 15rem;
+  max-width: min(19rem, calc(100vw - 1rem));
+  max-height: min(72dvh, 32rem);
+  overflow-y: auto;
+  z-index: 60;
+}
+
+@media (max-width: 639px) {
+  .context-menu.action-sheet {
+    inset: auto 0.5rem calc(0.5rem + env(safe-area-inset-bottom, 0px)) 0.5rem;
+    min-width: 0;
+    max-width: none;
+    max-height: 78dvh;
+    border-radius: 1.5rem;
+    padding: 0.75rem;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .context-menu.action-sheet[data-leaving="true"] {
+      transform: translateY(1.25rem);
+      opacity: 0;
+    }
+
+    @starting-style {
+      .context-menu.action-sheet {
+        transform: translateY(1.25rem);
+        opacity: 0;
+      }
+    }
+  }
+}
+
+/* Responsive Liquid Glass loading skeletons (GPU-only transform shimmer, reduced-motion safe) */
+.skeleton-block {
+  position: relative;
+  overflow: hidden;
+  border-radius: 0.5rem;
+  background-color: color-mix(in oklch, var(--color-text-muted) 14%, var(--color-glass-subtle));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton-block::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in oklch, var(--color-glass-specular) 46%, transparent) 50%,
+      transparent 100%
+    );
+    animation: vibe-skeleton-shimmer 1.5s var(--motion-ease-out) infinite;
+    will-change: transform;
+  }
+}
+
+@keyframes vibe-skeleton-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}

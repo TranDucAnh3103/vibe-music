@@ -2,21 +2,29 @@ import { t, t as translate } from '../../lib/i18n';
 import { SaveCollectionButton } from './SavedCollections';
 import { VirtualCollection } from '../../components/VirtualCollection';
 import { Show, createEffect, createSignal, onCleanup } from 'solid-js';
-import { useParams } from '@solidjs/router';
+import { useNavigate, useParams } from '@solidjs/router';
 import { ApiError } from '../../lib/http';
 import { CoverArt } from '../../components/CoverArt';
 import { Button } from '../../components/Button';
+import { SkeletonDetailPage } from '../../components/Skeleton';
 import { StateView } from '../../components/StateView';
-import { PlayIcon, ShuffleIcon } from '../../components/Icons';
+import { DiscIcon, EditIcon, PlayIcon, ShuffleIcon, TrashIcon } from '../../components/Icons';
+import { useAuth } from '../auth/authContext';
 import { warmTrackCount } from '../player/audioWarmup';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 import { coverArtUrl, fetchAlbumDetail, fetchArtistDetail, type AlbumDetail, type ArtistDetail } from './libraryApi';
 import { MediaCard } from './MediaCard';
+import { useMusicData } from './musicDataContext';
+import { useTrackMenu } from './TrackContextMenu';
 
 export function ArtistDetailPage() {
   const params = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const auth = useAuth();
   const player = usePlayer();
+  const musicData = useMusicData();
+  const trackMenu = useTrackMenu();
   const [artist, setArtist] = createSignal<ArtistDetail | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<{ message: string; reqId?: string | undefined } | null>(null);
@@ -47,6 +55,7 @@ export function ArtistDetailPage() {
   };
 
   createEffect(() => {
+    void musicData.libraryVersion();
     if (params.id) void load(params.id);
   });
 
@@ -128,7 +137,7 @@ export function ArtistDetailPage() {
   return (
     <div class="motion-stage-in flex flex-col gap-6">
       <Show when={loading()}>
-        <StateView kind="loading" title={translate('uiLoadingArtist')} description={translate('uiFetchingDiscography')} />
+        <SkeletonDetailPage kind="artist" label={translate('uiLoadingArtist')} />
       </Show>
 
       <Show when={!loading() && error()}>
@@ -169,9 +178,19 @@ export function ArtistDetailPage() {
               </div>
             </section>
 
-            <div>
+            <div class="mobile-control-row flex flex-wrap items-center gap-2">
               <SaveCollectionButton item={{ kind: 'artist', id: ar().id, name: ar().name,
                 subtitle: '', cover_art_id: ar().cover_art_id ?? '' }} />
+              <Show when={auth.user()?.role === 'admin'}>
+                <Button size="sm" variant="ghost" onClick={() => trackMenu.openEditArtist(ar(), () => params.id && void load(params.id))}>
+                  <EditIcon class="h-4 w-4" />
+                  <span>{t('uiEdit')}</span>
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => trackMenu.openDeleteArtist(ar(), () => navigate('/library?tab=artists', { replace: true }))}>
+                  <TrashIcon class="h-4 w-4" />
+                  <span>{t('uiDelete')}</span>
+                </Button>
+              </Show>
             </div>
             <Show when={ar().albums.length > 0}>
               <div class="mobile-control-row flex items-center gap-3">
@@ -214,6 +233,14 @@ export function ArtistDetailPage() {
                       variant="album"
                       isPlaying={player.currentTrack()?.album_id === al.id && player.isPlaying()}
                       onPlay={() => void playAlbumDirect(al.id)}
+                      menuActions={() => [
+                        { id: 'open', label: t('crudOpen'), icon: <DiscIcon class="h-4 w-4 shrink-0" />, onSelect: () => navigate(`/albums/${encodeURIComponent(al.id)}`) },
+                        { id: 'play', label: t('playAll'), icon: <PlayIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />, onSelect: () => void playAlbumDirect(al.id) },
+                        ...(auth.user()?.role === 'admin' ? [
+                          { id: 'edit', label: t('crudEditAlbum'), dividerBefore: true, icon: <EditIcon class="h-4 w-4 shrink-0" />, onSelect: () => trackMenu.openEditAlbum(al) },
+                          { id: 'delete', label: t('crudDeleteAlbum'), danger: true, icon: <TrashIcon class="h-4 w-4 shrink-0" />, onSelect: () => trackMenu.openDeleteAlbum(al) },
+                        ] : []),
+                      ]}
                     />
                   )}
                 </VirtualCollection>

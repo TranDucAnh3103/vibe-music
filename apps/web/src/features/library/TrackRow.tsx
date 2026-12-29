@@ -1,5 +1,6 @@
 import { t } from '../../lib/i18n';
-import { Show, createSignal, type JSX } from 'solid-js';
+import { createLongPress } from '../../lib/longPress';
+import { Show, createSignal, onCleanup, type JSX } from 'solid-js';
 import { A } from '@solidjs/router';
 import { formatDuration } from '../../lib/format';
 import { CoverArt } from '../../components/CoverArt';
@@ -16,7 +17,7 @@ import {
 } from '../../components/Icons';
 import { coverArtUrl } from './libraryApi';
 import { useMusicData } from './musicDataContext';
-import { useTrackMenu } from './TrackContextMenu';
+import { useTrackMenu, type CustomMenuAction } from './TrackContextMenu';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 
@@ -25,7 +26,9 @@ export interface TrackRowProps {
   index?: number | undefined;
   showCover?: boolean | undefined;
   showAlbumCol?: boolean | undefined;
+  hideAlbumSubtitle?: boolean | undefined;
   queueContext?: PlayableTrack[] | undefined;
+  extraMenuActions?: CustomMenuAction[] | undefined;
   onAddToPlaylist?: ((track: PlayableTrack) => void) | undefined;
   extraActions?: JSX.Element;
   leadingHandle?: JSX.Element;
@@ -53,8 +56,16 @@ export function TrackRow(props: TrackRowProps) {
   const isCurrent = () => player.currentTrack()?.id === props.track.id;
   const isPlayingCurrent = () => isCurrent() && player.isPlaying();
   const liked = () => musicData.isFavorite(props.track.id);
+  const showCover = () => props.showCover !== false;
+
+  const longPress = createLongPress({
+    onOpen: (pos) =>
+      trackMenu.openTrackMenu(props.track, pos, props.queueContext, props.extraMenuActions),
+  });
+  onCleanup(() => longPress.dispose());
 
   const handlePlay = () => {
+    if (longPress.consumeLongPressClick()) return;
     if (isCurrent()) {
       player.togglePlayPause();
       return;
@@ -62,18 +73,14 @@ export function TrackRow(props: TrackRowProps) {
     player.playTrack(props.track, props.queueContext);
   };
 
-  const handleContextMenu = (e: MouseEvent) => {
-    e.preventDefault();
-    trackMenu.openTrackMenu(props.track, { x: e.clientX, y: e.clientY }, props.queueContext);
-  };
-
   const handleMoreClick = (e: MouseEvent) => {
     e.stopPropagation();
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     trackMenu.openTrackMenu(
       props.track,
-      { x: rect.left - 180, y: rect.bottom + 6 },
+      { x: rect.left - 190, y: rect.bottom + 6 },
       props.queueContext,
+      props.extraMenuActions,
     );
   };
 
@@ -103,8 +110,9 @@ export function TrackRow(props: TrackRowProps) {
       onDragOver={props.onDragOver}
       onDragLeave={props.onDragLeave}
       onDrop={props.onDrop}
-      onContextMenu={handleContextMenu}
+      onContextMenu={longPress.onContextMenu}
       onPointerDown={(e) => {
+        longPress.onPointerDown(e);
         if (e.pointerType !== 'touch') return;
         touchActive = true;
         touchLockedHoriz = false;
@@ -112,6 +120,7 @@ export function TrackRow(props: TrackRowProps) {
         touchStartY = e.clientY;
       }}
       onPointerMove={(e) => {
+        longPress.onPointerMove(e);
         if (!touchActive) return;
         const dx = e.clientX - touchStartX;
         const dy = e.clientY - touchStartY;
@@ -125,6 +134,7 @@ export function TrackRow(props: TrackRowProps) {
         setSwipeX(Math.max(0, Math.min(84, dx * 0.78)));
       }}
       onPointerUp={() => {
+        longPress.onPointerUp();
         if (!touchActive) return;
         const dx = swipeX();
         touchActive = false;
@@ -136,11 +146,12 @@ export function TrackRow(props: TrackRowProps) {
         }
       }}
       onPointerCancel={() => {
+        longPress.onPointerCancel();
         touchActive = false;
         touchLockedHoriz = false;
         setSwipeX(0);
       }}
-      class={`swipe-pan-y group relative cursor-pointer overflow-clip rounded-xl transition-colors ${
+      class={`swipe-pan-y long-press-target group relative cursor-pointer overflow-clip rounded-xl transition-colors ${
         props.dragOver ? 'drag-over-row' : ''
       } ${
         isCurrent()
@@ -180,7 +191,7 @@ export function TrackRow(props: TrackRowProps) {
               e.stopPropagation();
               handlePlay();
             }}
-            class={`touch-target pressable inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-glass-floating)] ${
+            class={`touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-glass-floating)] ${
               isCurrent() ? 'text-[var(--color-accent)]' : 'text-[var(--color-text-muted)]'
             }`}
           >
@@ -204,42 +215,35 @@ export function TrackRow(props: TrackRowProps) {
               <PauseIcon class="hidden h-4 w-4 group-hover:block" />
             </Show>
           </button>
-
-          <Show when={props.showCover && !props.showAlbumCol}>
-            <CoverArt
-              src={coverArtUrl(props.track.cover_art_id, 128)}
-              alt={t('trackArtwork', [props.track.album || props.track.title])}
-              size={40}
-              class="h-10 w-10 rounded-lg"
-            />
-          </Show>
         </div>
 
-        <div class="flex min-w-0 items-center gap-3">
-          <Show when={props.showCover && props.showAlbumCol}>
-            <CoverArt
-              src={coverArtUrl(props.track.cover_art_id, 128)}
-              alt={t('trackArtwork', [props.track.album || props.track.title])}
-              size={40}
-              class="h-10 w-10 rounded-lg"
-            />
-          </Show>
-
+        <div class="min-w-0">
           <button
             type="button"
             onClick={handlePlay}
-            class="min-w-0 flex-1 cursor-pointer rounded-lg text-left"
+            class="flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-lg text-left"
           >
-            <span
-              class={`block truncate text-sm font-medium ${
-                isCurrent() ? 'font-semibold text-[var(--color-accent)]' : 'text-[var(--color-text)]'
-              }`}
-            >
-              {props.track.title}
-            </span>
-            <span class="block truncate text-xs text-[var(--color-text-muted)]">
-              {props.track.artist || t('uiUnknownArtist')}
-              {!props.showAlbumCol && props.track.album ? ` · ${props.track.album}` : ''}
+            <Show when={showCover()}>
+              <CoverArt
+                src={coverArtUrl(props.track.cover_art_id, 128)}
+                alt={t('trackArtwork', [props.track.album || props.track.title])}
+                size={48}
+                zoomOnHover
+                class="h-12 w-12 rounded-xl"
+              />
+            </Show>
+            <span class="min-w-0 flex-1">
+              <span
+                class={`block truncate text-sm font-semibold ${
+                  isCurrent() ? 'text-[var(--color-accent)]' : 'text-[var(--color-text)]'
+                }`}
+              >
+                {props.track.title}
+              </span>
+              <span class="block truncate text-xs text-[var(--color-text-muted)]">
+                {props.track.artist || t('uiUnknownArtist')}
+                {!props.showAlbumCol && !props.hideAlbumSubtitle && props.track.album ? ` · ${props.track.album}` : ''}
+              </span>
             </span>
           </button>
         </div>
