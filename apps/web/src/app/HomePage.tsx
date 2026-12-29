@@ -327,10 +327,10 @@ export function HomePage() {
     const list: PlayableTrack[] = detail.tracks.map((t) => ({
       id: t.id,
       title: t.title,
-      artist: t.artist || detail.artist,
+      artist: t.artist,
       album: t.album || detail.name,
       album_id: t.album_id || detail.id,
-      cover_art_id: t.cover_art_id || detail.cover_art_id,
+      cover_art_id: t.cover_art_id,
       duration_sec: t.duration_sec,
     }));
     if (list[0]) player.playTrack(list[0], list);
@@ -613,7 +613,7 @@ export function HomePage() {
                       <MediaCard
                         href={`/albums/${encodeURIComponent(al.id)}`}
                         title={al.name}
-                        subtitle={al.artist || t('uiUnknownArtist')}
+                        subtitle={al.artist}
                         coverArtId={al.cover_art_id}
                         variant="album"
                         isPlaying={player.currentTrack()?.album_id === al.id && player.isPlaying()}

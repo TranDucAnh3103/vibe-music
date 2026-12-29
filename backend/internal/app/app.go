@@ -220,6 +220,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	emailAuth.SetLogger(log)
 	accountHandlers := httpx.NewAccountHandlers(authSvc, log, emailAuth)
 	libraryHandlers := httpx.NewLibraryHandlers(catalogPort, log)
+	libraryHandlers.SetEmbeddedCover(importer.NewEmbeddedCoverLoader(catalogPort, cfg.MusicRootDir))
 	libraryCRUDHandlers := httpx.NewLibraryCRUDHandlers(catalogPort, importMgr, musicStore, log)
 	musicHandlers := httpx.NewMusicHandlers(musicStore, log)
 	importHandlers := httpx.NewImportHandlers(importMgr, cfg.ImportMaxUploadBytes, log)

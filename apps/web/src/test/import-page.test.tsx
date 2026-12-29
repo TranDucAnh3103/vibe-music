@@ -254,6 +254,43 @@ describe('ImportPage (Files/Folder & YouTube Queue)', () => {
     const uploadedCover = fd.get('cover') as File | null;
     expect(uploadedCover).not.toBeNull();
     expect(uploadedCover?.name).toBe('cover.jpg');
+    expect(fd.get('cover_if_missing')).toBe('true');
+  });
+
+  it('uses companion artwork only in the corresponding folder', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        return jsonResp({ user: { id: 'u-1', username: 'admin', role: 'admin' }, csrf_token: 'csrf-upload' });
+      }
+      if (url.startsWith('/api/v1/imports')) return jsonResp({
+        capabilities: { import_dir_configured: true, max_upload_bytes: 67108864 },
+        summary: { total: 0, queued: 0, active: 0, completed: 0, failed: 0 }, jobs: [],
+      });
+      return jsonResp({});
+    }));
+    const file = (path: string, type: string) => {
+      const item = new File([path], path.split('/').at(-1)!, { type });
+      Object.defineProperty(item, 'webkitRelativePath', { value: path });
+      return item;
+    };
+    const { container } = render(() => <App />);
+    await screen.findByRole('heading', { name: 'Import Music' });
+    fireEvent.change(container.querySelector<HTMLInputElement>('input[webkitdirectory]')!, {
+      target: { files: [
+        file('Mix/A/one.mp3', 'audio/mpeg'), file('Mix/A/cover.jpg', 'image/jpeg'),
+        file('Mix/B/two.mp3', 'audio/mpeg'), file('Mix/B/folder.png', 'image/png'),
+        file('Mix/C/three.mp3', 'audio/mpeg'),
+      ] },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Upload 3 files' }));
+    await waitFor(() => expect(MockXHR.instances).toHaveLength(3));
+    const sent = new Map(MockXHR.instances.map(({ body }) => [body?.get('relative_path'), body]));
+    expect((sent.get('Mix/A/one.mp3')?.get('cover') as File).name).toBe('cover.jpg');
+    expect((sent.get('Mix/B/two.mp3')?.get('cover') as File).name).toBe('folder.png');
+    expect(sent.get('Mix/C/three.mp3')?.get('cover')).toBeNull();
+    expect(sent.get('Mix/C/three.mp3')?.get('artist')).toBeNull();
+    expect(sent.get('Mix/C/three.mp3')?.get('album')).toBeNull();
   });
 
   it('probes a YouTube link, shows preview, prefills metadata, and submits overrides', async () => {

@@ -29,7 +29,7 @@ import {
   VolumeMuteIcon,
   XIcon,
 } from '../../components/Icons';
-import { coverArtUrl, isSyntheticSingleAlbum } from '../library/libraryApi';
+import { isSyntheticSingleAlbum, trackCoverUrl, metadataText } from '../library/libraryApi';
 import { useMusicData } from '../library/musicDataContext';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
 import { usePlayer } from './playerContext';
@@ -157,7 +157,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
             };
 
             return (
-              <div class="flex max-h-[88dvh] min-w-0 flex-col gap-4 overflow-y-auto px-3 py-4 min-[380px]:p-5">
+              <div class="now-playing-content min-w-0 px-3 min-[380px]:px-5">
                 {/* Swipe-down handle + header */}
                 <div
                   class="swipe-pan-y flex flex-col gap-2"
@@ -266,7 +266,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                                   class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
                                 >
                                   <CoverArt
-                                    src={coverArtUrl(qTrack.cover_art_id, 128)}
+                                    src={trackCoverUrl(qTrack, 128)}
                                     alt={qTrack.title}
                                     size={40}
                                     class="h-10 w-10 rounded-lg"
@@ -282,7 +282,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                                       {qTrack.title}
                                     </p>
                                     <p class="truncate text-xs text-[var(--color-text-muted)]">
-                                      {qTrack.artist || t('uiUnknownArtist')}
+                                      {metadataText(qTrack.artist)}
                                     </p>
                                   </div>
                                   <Show when={isCur()}>
@@ -310,7 +310,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                 >
                   {/* Swipeable cover art area (left = next, right = previous) */}
                   <div
-                    class="swipe-pan-y relative mx-auto w-full max-w-[260px] select-none"
+                    class="now-playing-art swipe-pan-y relative mx-auto w-full select-none"
                     onPointerDown={(e) => {
                       artActive = true;
                       artLockedHoriz = false;
@@ -357,14 +357,14 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                       }
                     >
                       <CoverArt
-                        src={coverArtUrl(track().cover_art_id, 512)}
+                        src={trackCoverUrl(track(), 512)}
                         alt={t('uiCover', [track().album || track().title])}
                         size={260}
                         priority="high"
                         class="w-full rounded-2xl shadow-[var(--color-shadow-lg)]"
                       />
                     </div>
-                    <div class="mt-2 flex flex-col items-center gap-1">
+                    <div class="mt-2 hidden flex-col items-center gap-1 min-[42rem]:flex">
                       <AudioVisualizer playing={player.isPlaying()} bars={18} />
                       <p class="text-center text-[11px] text-[var(--color-text-muted)]">
                         {t('uiSwipeCoverLeftRightToSkipTrack')}
@@ -378,12 +378,11 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                       <h2 class="truncate text-xl font-bold tracking-tight text-[var(--color-text)]">
                         {track().title}
                       </h2>
-                      <p class="mt-0.5 truncate text-sm text-[var(--color-text-muted)]">
-                        {track().artist || t('uiUnknownArtist')}
-                        <Show when={!isSyntheticSingleAlbum({ name: track().album })}>
-                          <span> &middot; {track().album}</span>
-                        </Show>
-                      </p>
+                      <Show when={metadataText(track().artist) || !isSyntheticSingleAlbum({ name: track().album })}>
+                        <p class="mt-0.5 truncate text-sm text-[var(--color-text-muted)]">
+                          {[metadataText(track().artist), isSyntheticSingleAlbum({ name: track().album }) ? '' : track().album].filter(Boolean).join(' · ')}
+                        </p>
+                      </Show>
                     </div>
                     <div class="flex shrink-0 items-center gap-1">
                       <button
@@ -510,7 +509,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                   </div>
 
                   {/* Power feature chips: Sleep timer, Speed, EQ */}
-                  <div class="mobile-control-row flex flex-wrap items-center justify-center gap-2">
+                  <div class="compact-action-row flex items-center justify-[safe_center] gap-2">
                     <button
                       type="button"
                       aria-expanded={sleepMenuOpen()}
@@ -573,7 +572,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                   <LocalLyrics />
 
                   {/* Volume row */}
-                  <div class="flex w-full items-center gap-3">
+                  <div class="flex w-full min-w-0 items-center gap-2">
                     <button
                       type="button"
                       aria-label={player.muted() ? t('uiUnmute') : t('uiMute')}
@@ -587,14 +586,16 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                         <VolumeMuteIcon class="h-4 w-4" />
                       </Show>
                     </button>
-                    <RangeSlider
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={Math.round((player.muted() ? 0 : player.volume()) * 100)}
-                      ariaLabel="Modal volume"
-                      onInput={(v) => player.setVolume(v / 100)}
-                    />
+                    <div class="min-w-0 flex-1">
+                      <RangeSlider
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={Math.round((player.muted() ? 0 : player.volume()) * 100)}
+                        ariaLabel="Modal volume"
+                        onInput={(v) => player.setVolume(v / 100)}
+                      />
+                    </div>
                     <A
                       href="/queue"
                       onClick={() => dialogRef?.close()}

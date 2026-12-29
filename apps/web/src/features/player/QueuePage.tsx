@@ -17,7 +17,7 @@ import {
   TrashIcon,
   XIcon,
 } from '../../components/Icons';
-import { coverArtUrl } from '../library/libraryApi';
+import { trackCoverUrl, metadataText } from '../library/libraryApi';
 import { useTrackMenu, type CustomMenuAction } from '../library/TrackContextMenu';
 import { usePlayer } from './playerContext';
 
@@ -145,7 +145,7 @@ export function QueuePage() {
                     </Show>
                   </button>
                   <CoverArt
-                    src={coverArtUrl(cur().cover_art_id, 128)}
+                    src={trackCoverUrl(cur(), 128)}
                     alt={t('uiCover', [cur().album || cur().title])}
                     size={56}
                     class="h-14 w-14 rounded-xl"
@@ -155,7 +155,7 @@ export function QueuePage() {
                       {cur().title}
                     </p>
                     <p class="truncate text-xs text-[var(--color-text-muted)]">
-                      {cur().artist || t('uiUnknownArtist')}
+                      {metadataText(cur().artist)}
                     </p>
                   </div>
                   <EqualizerBars playing={player.isPlaying()} class="text-[var(--color-accent)]" />
@@ -266,7 +266,7 @@ export function QueuePage() {
                       </button>
 
                       <CoverArt
-                        src={coverArtUrl(item.track.cover_art_id, 128)}
+                        src={trackCoverUrl(item.track, 128)}
                         alt={t('uiCover', [item.track.album || item.track.title])}
                         size={48}
                         class="h-12 w-12 rounded-xl"
@@ -277,7 +277,7 @@ export function QueuePage() {
                           {item.track.title}
                         </p>
                         <p class="truncate text-xs text-[var(--color-text-muted)]">
-                          {item.track.artist || t('uiUnknownArtist')}
+                          {metadataText(item.track.artist)}
                         </p>
                       </div>
 

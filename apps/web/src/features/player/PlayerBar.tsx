@@ -28,7 +28,7 @@ import {
   VolumeMuteIcon,
   XIcon,
 } from '../../components/Icons';
-import { albumLinkId, coverArtUrl } from '../library/libraryApi';
+import { albumLinkId, trackCoverUrl, metadataText } from '../library/libraryApi';
 import { useMusicData } from '../library/musicDataContext';
 import { NowPlayingSheet } from './NowPlayingSheet';
 import { usePlayer } from './playerContext';
@@ -309,7 +309,7 @@ export function PlayerBar() {
                     class="group long-press-target flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl text-left md:hidden"
                   >
                     <CoverArt
-                      src={coverArtUrl(track().cover_art_id, 128)}
+                      src={trackCoverUrl(track(), 128)}
                       alt={t('uiCover', [track().album || track().title])}
                       size={44}
                       class="h-11 w-11 shrink-0 rounded-lg"
@@ -319,14 +319,14 @@ export function PlayerBar() {
                         {track().title}
                       </p>
                       <p class="truncate text-xs leading-tight text-[var(--color-text-muted)]">
-                        {track().artist || t('uiUnknownArtist')}
+                        {metadataText(track().artist)}
                       </p>
                     </div>
                   </button>
 
                   <div class="hidden min-w-0 items-center gap-3 md:flex">
                     <CoverArt
-                      src={coverArtUrl(track().cover_art_id, 128)}
+                      src={trackCoverUrl(track(), 128)}
                       alt={t('uiCover', [track().album || track().title])}
                       size={56}
                       class="h-13 w-13 shrink-0 rounded-xl shadow-sm"
@@ -350,7 +350,7 @@ export function PlayerBar() {
                         )}
                       </Show>
                       <p class="truncate text-xs text-[var(--color-text-muted)]">
-                        {track().artist || t('uiUnknownArtist')}
+                        {metadataText(track().artist)}
                       </p>
                     </div>
                   </div>

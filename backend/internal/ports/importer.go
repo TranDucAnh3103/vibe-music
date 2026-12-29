@@ -122,6 +122,7 @@ type ImportUploadRequest struct {
 	CoverBody        io.Reader
 	CoverContentType string
 	CoverFilename    string
+	CoverIfMissing   bool
 	CoverSize        int64
 }
 

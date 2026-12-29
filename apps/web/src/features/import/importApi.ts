@@ -273,6 +273,7 @@ export function uploadAudioFile(options: {
   trackNumber?: number | undefined;
   organize?: boolean | undefined;
   cover?: File | undefined;
+  coverIfMissing?: boolean | undefined;
   onProgress?: ((pct: number) => void) | undefined;
 }): Promise<ImportJob> {
   return new Promise((resolve, reject) => {
@@ -303,6 +304,7 @@ export function uploadAudioFile(options: {
     }
     if (options.cover) {
       fd.append('cover', options.cover, options.cover.name);
+      if (options.coverIfMissing) fd.append('cover_if_missing', 'true');
     }
 
     const xhr = new XMLHttpRequest();

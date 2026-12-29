@@ -1205,6 +1205,19 @@ dialog.dialog-sheet {
   max-height: min(92dvh, 48rem);
 }
 
+.now-playing-content {
+  display: grid;
+  gap: 0.75rem;
+  max-block-size: min(90dvh, 47rem);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding-block: 0.875rem max(1rem, env(safe-area-inset-bottom));
+}
+
+.now-playing-art {
+  max-inline-size: clamp(6.5rem, 30dvh, 16rem);
+}
+
 @media (max-width: 639px) {
   dialog.dialog-sheet {
     margin-block: auto 0.5rem;

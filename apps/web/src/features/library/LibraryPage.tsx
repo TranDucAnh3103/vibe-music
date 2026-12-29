@@ -268,10 +268,10 @@ export function LibraryPage() {
     const list: PlayableTrack[] = detail.tracks.map((t) => ({
       id: t.id,
       title: t.title,
-      artist: t.artist || detail.artist,
+      artist: t.artist,
       album: t.album || detail.name,
       album_id: t.album_id || detail.id,
-      cover_art_id: t.cover_art_id || detail.cover_art_id,
+      cover_art_id: t.cover_art_id,
       duration_sec: t.duration_sec,
     }));
     if (list[0]) player.playTrack(list[0], list);
@@ -450,7 +450,7 @@ export function LibraryPage() {
                   const lp = createLongPress({
                     onOpen: (pos) =>
                       trackMenu.openActionMenu(
-                        { title: al.name, subtitle: al.artist || t('uiUnknownArtist'), coverArtId: al.cover_art_id },
+                        { title: al.name, subtitle: al.artist, coverArtId: al.cover_art_id },
                         albumMenuActions(al),
                         pos,
                       ),
@@ -483,7 +483,7 @@ export function LibraryPage() {
                             {al.name}
                           </p>
                           <p class="truncate text-xs text-[var(--color-text-muted)]">
-                            {al.artist || translate('uiUnknownArtist')}
+                            {al.artist}
                             <Show when={al.year}>
                               <span> &middot; {al.year}</span>
                             </Show>
@@ -500,7 +500,7 @@ export function LibraryPage() {
                           e.stopPropagation();
                           const rect = e.currentTarget.getBoundingClientRect();
                           trackMenu.openActionMenu(
-                            { title: al.name, subtitle: al.artist || t('uiUnknownArtist'), coverArtId: al.cover_art_id },
+                            { title: al.name, subtitle: al.artist, coverArtId: al.cover_art_id },
                             albumMenuActions(al),
                             { x: rect.left - 180, y: rect.bottom + 6 },
                           );
@@ -522,8 +522,8 @@ export function LibraryPage() {
                   title={al.name}
                   subtitle={
                     al.year
-                      ? `${al.artist || t('uiUnknownArtist')} · ${al.year}`
-                      : al.artist || t('uiUnknownArtist')
+                      ? [al.artist, al.year].filter(Boolean).join(' · ')
+                      : al.artist
                   }
                   coverArtId={al.cover_art_id}
                   variant="album"

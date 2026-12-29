@@ -660,7 +660,13 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		extractedCover string
 		coverCleanup   func()
 	)
-	if len(coverData) > 0 {
+	if (convertToMP3 || req.CoverIfMissing) && ffmpegAvailable {
+		tmpCover := filepath.Join(stageDir, "extracted.jpg")
+		if extractEmbeddedCover(ctx, m.runner, stageDir, tmpPath, tmpCover) {
+			extractedCover = tmpCover
+		}
+	}
+	if len(coverData) > 0 && (!req.CoverIfMissing || extractedCover == "") {
 		var cErr error
 		coverJPGPath, coverCleanup, cErr = writeCoverTempJPEG(ctx, m.runner, stageDir, id, coverExt, coverData)
 		if cErr != nil {
@@ -668,12 +674,6 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 			return nil, cErr
 		}
 		defer coverCleanup()
-	} else if convertToMP3 && ffmpegAvailable {
-		// Extract embedded artwork BEFORE non-MP3 -vn conversion strips it.
-		tmpCover := filepath.Join(stageDir, "extracted.jpg")
-		if extractEmbeddedCover(ctx, m.runner, stageDir, tmpPath, tmpCover) {
-			extractedCover = tmpCover
-		}
 	}
 
 	embedCoverPath := coverJPGPath
@@ -700,49 +700,21 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		relCover string
 		hasCover bool
 	)
-	inSinglesDir := isSameDirName(importDir, destDir, singlesFolderName)
-	if inSinglesDir {
-		// Multiple unrelated artists share Singles/: keep cover embedded in the MP3 only.
-		hasCover = embedCoverPath != ""
-		if !hasCover && ffmpegAvailable {
-			tmpCover := filepath.Join(stageDir, "checkcover.jpg")
-			if extractEmbeddedCover(ctx, m.runner, stageDir, stagedPath, tmpCover) {
-				hasCover = true
-			}
+	trackCover := extractedCover
+	if (convertToMP3 || needMetadataPass) && embedCoverPath != "" {
+		trackCover = embedCoverPath
+	}
+	if trackCover == "" && ffmpegAvailable {
+		tmpCover := filepath.Join(stageDir, "checkcover.jpg")
+		if extractEmbeddedCover(ctx, m.runner, stageDir, stagedPath, tmpCover) {
+			trackCover = tmpCover
 		}
-	} else if coverJPGPath != "" {
-		if writtenPath, _, cErr := writeCoverFileAtomic(destDir, coverJPGPath, true); cErr == nil {
-			if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
-				relCover = filepath.ToSlash(r)
-				hasCover = true
-			}
-		}
-	} else {
-		existingCover := filepath.Join(destDir, "cover.jpg")
-		if fi, statErr := os.Stat(existingCover); statErr == nil && fi.Size() > 0 {
-			_ = chmodPublicFile(existingCover)
-			if r, rErr := filepath.Rel(importDir, existingCover); rErr == nil && !strings.HasPrefix(r, "..") {
-				relCover = filepath.ToSlash(r)
-				hasCover = true
-			}
-		} else if extractedCover != "" {
-			if writtenPath, _, cErr := writeCoverFileAtomic(destDir, extractedCover, false); cErr == nil {
-				if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
-					relCover = filepath.ToSlash(r)
-					hasCover = true
-				}
-			}
-		} else if ffmpegAvailable {
-			tmpCover := filepath.Join(stageDir, "extracted.jpg")
-			if extractEmbeddedCover(ctx, m.runner, stageDir, stagedPath, tmpCover) {
-				if writtenPath, _, cErr := writeCoverFileAtomic(destDir, tmpCover, false); cErr == nil {
-					if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
-						relCover = filepath.ToSlash(r)
-						hasCover = true
-					}
-				}
-			}
-		}
+	}
+	hasCover = trackCover != ""
+	// Folder art belongs only to a named, organized album. Never count an
+	// existing folder cover as evidence that this audio has its own artwork.
+	if hasCover && req.Organize && isOrganizedAlbumFolder(destFolder, effectiveMeta) {
+		relCover = publishAlbumCover(importDir, destDir, trackCover, coverJPGPath != "")
 	}
 
 	// Serialize finalization and cancellation so a cancelled upload cannot move
@@ -772,7 +744,7 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 			TargetFolder: destFolder,
 			CoverPath:    relCover,
 			HasCover:     hasCover,
-			UpdateCover:  hasCover,
+			UpdateCover:  true,
 		})
 		return m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusCompleted, 100, filepath.ToSlash(relOut), "")
 	}()
@@ -1822,34 +1794,14 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 			}
 		}
 
-		// Extract embedded artwork into <albumDir>/cover.jpg (0o644) only for album folders.
-		// Singles/ is shared across unrelated artists so cover art stays embedded in the MP3.
 		if finalPath != "" {
-			inSinglesDir := isSameDirName(importDir, finalDir, singlesFolderName)
-			if inSinglesDir {
-				if ffmpegAvailable {
-					tmpCover := filepath.Join(stageDir, "ytcover.jpg")
-					if extractEmbeddedCover(jobCtx, m.runner, stageDir, finalPath, tmpCover) {
-						hasCover = true
-					}
-				}
-			} else {
-				existingCover := filepath.Join(finalDir, "cover.jpg")
-				if fi, statErr := os.Stat(existingCover); statErr == nil && fi.Size() > 0 {
-					_ = chmodPublicFile(existingCover)
-					if r, rErr := filepath.Rel(importDir, existingCover); rErr == nil && !strings.HasPrefix(r, "..") {
-						relCover = filepath.ToSlash(r)
-						hasCover = true
-					}
-				} else if ffmpegAvailable {
-					tmpCover := filepath.Join(stageDir, "ytcover.jpg")
-					if extractEmbeddedCover(jobCtx, m.runner, stageDir, finalPath, tmpCover) {
-						if writtenPath, _, cErr := writeCoverFileAtomic(finalDir, tmpCover, false); cErr == nil {
-							if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
-								relCover = filepath.ToSlash(r)
-								hasCover = true
-							}
-						}
+			if ffmpegAvailable {
+				tmpCover := filepath.Join(stageDir, "ytcover.jpg")
+				if extractEmbeddedCover(jobCtx, m.runner, stageDir, finalPath, tmpCover) {
+					hasCover = true
+					folder, _ := filepath.Rel(importDir, finalDir)
+					if opts.organize && isOrganizedAlbumFolder(filepath.ToSlash(folder), metaUpdate) {
+						relCover = publishAlbumCover(importDir, finalDir, tmpCover, false)
 					}
 				}
 			}
@@ -1878,7 +1830,7 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 		TargetFolder: resolvedFolder,
 		CoverPath:    relCover,
 		HasCover:     hasCover,
-		UpdateCover:  hasCover,
+		UpdateCover:  true,
 	})
 
 	_ = m.store.UpdateJobProgress(context.Background(), job.ID, ports.ImportStatusScanning, 98, relOut, "")

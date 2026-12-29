@@ -78,11 +78,11 @@ export function AlbumDetailPage() {
       .map((t) => ({
         id: t.id,
         title: t.title,
-        artist: t.artist || album()?.artist || '',
+        artist: t.artist,
         artist_id: t.artist_id || album()?.artist_id,
         album: t.album || album()?.name || '',
         album_id: t.album_id || album()?.id,
-        cover_art_id: t.cover_art_id || album()?.cover_art_id,
+        cover_art_id: t.cover_art_id,
         duration_sec: t.duration_sec,
       })),
   );

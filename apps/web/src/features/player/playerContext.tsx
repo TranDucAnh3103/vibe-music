@@ -21,7 +21,7 @@ import { applyEqPreset, disconnectAudioSource, getDecodedAudioOutput, resumeEqCo
 import { canDecodeGapless, createGaplessPlayback, decodeGapless } from './gaplessPlayback';
 import { playbackConnection, playbackNetwork, shouldWarmNext, streamQuality, type StreamingPreference, type StreamQuality } from './playbackNetwork';
 import { useAuth } from '../auth/authContext';
-import { coverArtUrl, fetchTrack, streamTrackUrl } from '../library/libraryApi';
+import { fetchTrack, streamTrackUrl, trackCoverUrl } from '../library/libraryApi';
 import { t, t as translate } from '../../lib/i18n';
 import { ApiError } from '../../lib/http';
 import { useMusicData } from '../library/musicDataContext';
@@ -506,7 +506,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
           if (restoredTrack) {
             setDuration(restoredTrack.duration_sec || 0);
             setCurrentTime(Math.max(0, Number(parsed.currentTime ?? 0)));
-            applyAmbientTintFromUrl(coverArtUrl(restoredTrack.cover_art_id, 128));
+            applyAmbientTintFromUrl(trackCoverUrl(restoredTrack, 128));
           }
         }
       } catch {
@@ -521,7 +521,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
       navigator.mediaSession.metadata = null;
       return;
     }
-    const art = coverArtUrl(track.cover_art_id, 512);
+    const art = trackCoverUrl(track, 512);
     const artwork = art ? [{ src: art, sizes: '512x512' }] : [];
     if (typeof MediaMetadata !== 'undefined') {
       navigator.mediaSession.metadata = new MediaMetadata({
@@ -639,7 +639,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     setBufferedTime(0);
     setDuration(track.duration_sec || 0);
     updateMediaSession(track);
-    applyAmbientTintFromUrl(coverArtUrl(track.cover_art_id, 128));
+    applyAmbientTintFromUrl(trackCoverUrl(track, 128));
     lastListeningPosition = undefined;
     if (newTrack && track.id !== activeHistoryTrackId) {
       activeHistoryTrackId = track.id;
@@ -1444,7 +1444,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     const track = snap.queue[snap.currentIndex];
     if (track) {
       setDuration(track.duration_sec || 0);
-      applyAmbientTintFromUrl(coverArtUrl(track.cover_art_id, 128));
+      applyAmbientTintFromUrl(trackCoverUrl(track, 128));
     }
     saveState(true);
   };

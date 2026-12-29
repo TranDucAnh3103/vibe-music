@@ -210,6 +210,7 @@ func (h *ImportHandlers) HandleUpload(w http.ResponseWriter, r *http.Request) {
 		defer func() { _ = coverFile.Close() }()
 		req.CoverBody = coverFile
 		req.CoverFilename = coverHeader.Filename
+		req.CoverIfMissing = r.FormValue("cover_if_missing") == "true"
 		req.CoverContentType = coverHeader.Header.Get("Content-Type")
 		req.CoverSize = coverHeader.Size
 	} else if !errors.Is(coverErr, http.ErrMissingFile) {

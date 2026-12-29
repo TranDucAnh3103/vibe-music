@@ -34,6 +34,7 @@ import {
 import { useAuth } from '../auth/authContext';
 import { ConfirmDeleteDialog } from '../library/LibraryCrudDialogs';
 import { useMusicData } from '../library/musicDataContext';
+import { metadataText } from '../library/libraryApi';
 import { useTrackMenu, type CustomMenuAction } from '../library/TrackContextMenu';
 import { startLibraryScan } from '../settings/settingsApi';
 import {
@@ -93,6 +94,7 @@ const COMPANION_COVER_ORDER = [
 interface StagedFile {
   id: string;
   file: File;
+  companionCover?: File | undefined;
   relativePath: string;
   progress: number;
   state: 'ready' | 'uploading' | 'done' | 'error';
@@ -165,7 +167,12 @@ function parseOptionalTrack(raw: string): number | undefined {
   return num >= 1 && num <= 999 ? num : undefined;
 }
 
-function parseTrackDefaults(fileName: string, relativePath: string): {
+function sourceFolder(relativePath: string) {
+  const parts = relativePath.replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts.slice(0, -1).join('/');
+}
+
+function parseTrackDefaults(fileName: string): {
   title: string;
   artist: string;
   album: string;
@@ -175,38 +182,16 @@ function parseTrackDefaults(fileName: string, relativePath: string): {
   const stem = (ext ? fileName.slice(0, -ext.length) : fileName).replace(/_/g, ' ').trim();
 
   let trackNumber = '';
-  let artist = '';
   let title = stem;
-  let album = '';
-
-  const fullMatch = stem.match(/^\s*(\d{1,3})\s*[-._)]\s*(.+?)\s*[-–—]\s*(.+)\s*$/);
-  if (fullMatch) {
-    trackNumber = String(Number(fullMatch[1]));
-    artist = (fullMatch[2] ?? '').trim();
-    title = (fullMatch[3] ?? '').trim();
-  } else {
-    const trackMatch = stem.match(/^\s*(\d{1,3})\s*(?:[-._)]|\s+)\s*(.+)\s*$/);
-    if (trackMatch) {
-      trackNumber = String(Number(trackMatch[1]));
-      title = (trackMatch[2] ?? '').trim();
-    } else {
-      const dashMatch = stem.match(/^(.+?)\s*[-–—]\s*(.+)$/);
-      if (dashMatch) {
-        artist = (dashMatch[1] ?? '').trim();
-        title = (dashMatch[2] ?? '').trim();
-      }
-    }
+  const trackMatch = stem.match(/^\s*(\d{1,3})\s*[-.)]\s*(.+)\s*$/);
+  if (trackMatch) {
+    trackNumber = String(Number(trackMatch[1]));
+    title = (trackMatch[2] ?? '').trim();
+    const titled = title.match(/^.+?\s+[-–—]\s+(.+)$/);
+    if (titled?.[1]) title = titled[1].trim();
   }
 
-  const segments = relativePath.split(/[\\/]+/).filter((seg) => seg.length > 0);
-  if (segments.length >= 3) {
-    album = segments[segments.length - 2] ?? '';
-    if (!artist) artist = segments[segments.length - 3] ?? '';
-  } else if (segments.length === 2) {
-    album = segments[0] ?? '';
-  }
-
-  return { title, artist, album, trackNumber };
+  return { title, artist: '', album: '', trackNumber };
 }
 
 function formatBytes(bytes: number): string {
@@ -504,6 +489,11 @@ export function ImportPage() {
     setCoverPreviewUrl(null);
     setCoverAutoDetected(false);
     setCoverErr(null);
+  };
+
+  const removeCover = () => {
+    setStaged((items) => items.map((item) => ({ ...item, companionCover: undefined })));
+    clearCover();
   };
 
   const clearYoutubeMetadata = () => {
@@ -892,20 +882,21 @@ export function ImportPage() {
     safeRevokeObjectUrl(coverPreviewUrl());
   });
 
-  const pickBestCompanionCover = (items: { file: File; relativePath: string }[]) => {
-    if (coverFile() && !coverAutoDetected()) return;
+  const companionCovers = (items: { file: File; relativePath: string }[]) => {
+    const byFolder = new Map<string, File>();
     const candidates = items
       .map((item) => ({ item, rank: companionCoverRank(item.file.name) }))
       .filter((entry) => entry.rank >= 0 && entry.item.file.size <= MAX_COVER_BYTES)
       .sort((a, b) => a.rank - b.rank);
-    const best = candidates[0]?.item;
-    if (best && (!coverFile() || coverAutoDetected())) {
-      applyCoverFile(best.file, true);
+    for (const { item } of candidates) {
+      const folder = sourceFolder(item.relativePath);
+      if (folder && !byFolder.has(folder)) byFolder.set(folder, item.file);
     }
+    return byFolder;
   };
 
   const addFiles = (items: { file: File; relativePath: string }[]) => {
-    pickBestCompanionCover(items);
+    const byFolder = companionCovers(items);
 
     const audioCandidates = items.filter((it) => isSupportedAudio(it.file.name));
     const coverCandidatesCount = items.filter((it) => companionCoverRank(it.file.name) >= 0).length;
@@ -931,10 +922,11 @@ export function ImportPage() {
           ...finished.slice(Math.max(0, finished.length - remainingDone)),
           ...prev.filter((item) => item.state !== 'done'),
           ...accepted.map((item) => {
-            const defaults = parseTrackDefaults(item.file.name, item.relativePath);
+            const defaults = parseTrackDefaults(item.file.name);
             return {
               id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
               file: item.file,
+              companionCover: byFolder.get(sourceFolder(item.relativePath)),
               relativePath: item.relativePath,
               progress: 0,
               state: 'ready' as const,
@@ -951,6 +943,12 @@ export function ImportPage() {
           }),
         ];
       });
+      if (!coverFile() || coverAutoDetected()) {
+        const pendingCovers = staged().filter((item) => item.state !== 'done').map((item) => item.companionCover);
+        const only = pendingCovers[0];
+        if (only && pendingCovers.every((cover) => cover === only)) applyCoverFile(only, true);
+        else if (coverAutoDetected()) clearCover();
+      }
     }
     if (accepted.length < audioCandidates.length) {
       toast.showToast({
@@ -1056,7 +1054,7 @@ export function ImportPage() {
     const sharedAlbum = metaAlbum().trim();
     const sharedGenre = metaGenre().trim();
     const sharedYear = parseOptionalYear(metaYear());
-    const sharedCover = coverFile() ?? undefined;
+    const sharedCover = !coverAutoDetected() ? coverFile() ?? undefined : undefined;
     const organize = organizeFiles();
 
     let cursor = 0;
@@ -1096,7 +1094,8 @@ export function ImportPage() {
             year: sharedYear,
             trackNumber: resolvedTrack,
             organize,
-            cover: sharedCover,
+            cover: sharedCover ?? item.companionCover,
+            coverIfMissing: !sharedCover && !!item.companionCover,
             onProgress: (pct) => {
               setStaged((prev) =>
                 prev.map((s) => (s.id === item.id ? { ...s, progress: pct } : s)),
@@ -1887,7 +1886,7 @@ export function ImportPage() {
                         <span>{t('uiChooseCover')}</span>
                       </Button>
                       <Show when={coverFile()}>
-                        <Button variant="ghost" size="sm" onClick={clearCover}>
+                        <Button variant="ghost" size="sm" onClick={removeCover}>
                           <XIcon class="h-3.5 w-3.5" />
                           <span>{t('uiRemoveCover')}</span>
                         </Button>
@@ -2909,7 +2908,7 @@ export function ImportPage() {
                 onCleanup(() => lp.dispose());
                 return (
                   <li
-                    class={`glass-card long-press-target flex flex-col gap-2 rounded-2xl p-3.5 transition-colors ${
+                    class={`glass-card long-press-target @container flex min-w-0 flex-col gap-2 rounded-2xl p-3.5 transition-colors ${
                       isSelected() ? 'ring-2 ring-[var(--color-accent)]/60' : ''
                     }`}
                     onContextMenu={lp.onContextMenu}
@@ -2918,8 +2917,8 @@ export function ImportPage() {
                     onPointerUp={lp.onPointerUp}
                     onPointerCancel={lp.onPointerCancel}
                   >
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <div class="flex min-w-0 flex-1 items-center gap-3">
+                    <div class="grid min-w-0 items-center gap-2 @min-[40rem]:grid-cols-[minmax(0,1fr)_auto]">
+                      <div class="flex min-w-0 items-center gap-2.5">
                         <input
                           type="checkbox"
                           checked={isSelected()}
@@ -2952,7 +2951,7 @@ export function ImportPage() {
                           </div>
                         </Show>
                         <div class="min-w-0 flex-1">
-                          <p class="truncate text-sm font-semibold text-[var(--color-text)]">
+                          <p title={job.title} class="line-clamp-2 text-sm leading-5 font-semibold [overflow-wrap:anywhere] text-[var(--color-text)]">
                             {job.title}
                           </p>
                           <p class="truncate text-xs text-[var(--color-text-muted)]">
@@ -2963,38 +2962,38 @@ export function ImportPage() {
                           </p>
                           <Show
                             when={
-                              job.artist ||
-                              job.album_artist ||
-                              job.album ||
-                              job.genre ||
+                              metadataText(job.artist) ||
+                              metadataText(job.album_artist) ||
+                              metadataText(job.album) ||
+                              metadataText(job.genre) ||
                               (job.year && job.year >= 1900) ||
                               (job.track_number && job.track_number > 0)
                             }
                           >
-                            <div class="mt-1 flex flex-wrap items-center gap-1">
+                            <div class="compact-action-row mt-1 flex items-center gap-1 [&>span]:max-w-40 [&>span]:truncate">
                               <Show when={job.track_number && job.track_number > 0}>
                                 <span class="glass-pill tabular-nums rounded-full px-2 py-0.5 text-[10px] font-medium text-[var(--color-text-muted)]">
                                   {t('uiTrackNumberBadge', [job.track_number!])}
                                 </span>
                               </Show>
-                              <Show when={job.artist}>
+                              <Show when={metadataText(job.artist)}>
                                 <span class="glass-pill rounded-full px-2 py-0.5 text-[10px] font-medium text-[var(--color-text)]">
-                                  {job.artist}
+                                  {metadataText(job.artist)}
                                 </span>
                               </Show>
-                              <Show when={job.album_artist && job.album_artist !== job.artist}>
+                              <Show when={metadataText(job.album_artist) && metadataText(job.album_artist) !== metadataText(job.artist)}>
                                 <span class="glass-pill rounded-full px-2 py-0.5 text-[10px] font-medium text-[var(--color-text-muted)]">
-                                  {job.album_artist}
+                                  {metadataText(job.album_artist)}
                                 </span>
                               </Show>
-                              <Show when={job.album}>
+                              <Show when={metadataText(job.album)}>
                                 <span class="glass-pill rounded-full px-2 py-0.5 text-[10px] font-medium text-[var(--color-text-muted)]">
-                                  {job.album}
+                                  {metadataText(job.album)}
                                 </span>
                               </Show>
-                              <Show when={job.genre}>
+                              <Show when={metadataText(job.genre)}>
                                 <span class="glass-pill rounded-full px-2 py-0.5 text-[10px] font-medium text-[var(--color-text-muted)]">
-                                  {job.genre}
+                                  {metadataText(job.genre)}
                                 </span>
                               </Show>
                               <Show when={job.year && job.year >= 1900}>
@@ -3006,7 +3005,7 @@ export function ImportPage() {
                           </Show>
                         </div>
                       </div>
-                      <div class="flex shrink-0 items-center gap-1.5">
+                      <div class="compact-action-row flex items-center gap-1 @min-[40rem]:justify-end">
                         <StatusBadge
                           tone={jobTone(job.status)}
                           label={
@@ -3044,6 +3043,7 @@ export function ImportPage() {
                         <Button
                           variant="ghost"
                           size="sm"
+                          class="hidden @min-[32rem]:inline-flex"
                           aria-label={t('crudEditImportJob')}
                           onClick={() => setEditJobTarget(job)}
                         >
@@ -3052,6 +3052,7 @@ export function ImportPage() {
                         <Button
                           variant="ghost"
                           size="sm"
+                          class="hidden @min-[32rem]:inline-flex"
                           aria-label={t('crudDeleteImportJob')}
                           onClick={() => setDeleteJobTarget(job)}
                         >
@@ -3069,7 +3070,7 @@ export function ImportPage() {
                               { x: rect.left - 180, y: rect.bottom + 6 },
                             );
                           }}
-                          class="touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)]"
+                          class="touch-target pressable ml-auto inline-flex size-11 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)] @min-[40rem]:ml-0"
                         >
                           <MoreHorizontalIcon class="h-4 w-4" />
                         </button>
@@ -3133,15 +3134,15 @@ export function ImportPage() {
                 </label>
                 <label class="flex flex-col gap-1 text-xs font-medium">
                   {t('uiArtist')}
-                  <input name="artist" value={job.artist ?? ''} class="form-input min-h-10 py-1.5 text-sm" />
+                  <input name="artist" value={metadataText(job.artist)} class="form-input min-h-10 py-1.5 text-sm" />
                 </label>
                 <label class="flex flex-col gap-1 text-xs font-medium">
                   {t('uiAlbumArtistOptional')}
-                  <input name="album_artist" value={job.album_artist ?? ''} class="form-input min-h-10 py-1.5 text-sm" />
+                  <input name="album_artist" value={metadataText(job.album_artist)} class="form-input min-h-10 py-1.5 text-sm" />
                 </label>
                 <label class="flex flex-col gap-1 text-xs font-medium">
                   {t('uiAlbum')}
-                  <input name="album" value={job.album ?? ''} class="form-input min-h-10 py-1.5 text-sm" />
+                  <input name="album" value={metadataText(job.album)} class="form-input min-h-10 py-1.5 text-sm" />
                 </label>
                 <label class="flex flex-col gap-1 text-xs font-medium">
                   {t('uiGenre')}

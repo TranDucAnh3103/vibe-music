@@ -742,7 +742,7 @@
   "uiTagsCount": "{0} trường",
   "uiCoverAttached": "Đã gắn ảnh bìa",
   "uiCoverArt": "Ảnh bìa",
-  "uiCoverArtHint": "JPEG, PNG hoặc WebP · tối đa 4 MB. Tự nhận cover.jpg / cover.png khi chọn thư mục.",
+  "uiCoverArtHint": "JPEG, PNG hoặc WebP · tối đa 4 MB. Ảnh trong thư mục chỉ dùng cho bài cùng thư mục chưa có ảnh nhúng.",
   "uiChooseCover": "Chọn ảnh",
   "uiRemoveCover": "Gỡ ảnh bìa",
   "uiCoverAutoDetected": "Tự nhận từ thư mục",

@@ -89,12 +89,20 @@ func cleanMetaText(s string, maxRunes int) string {
 }
 
 func cleanAudioMeta(m audioMeta) audioMeta {
+	optional := func(value string, maxRunes int) string {
+		value = cleanMetaText(value, maxRunes)
+		switch strings.ToLower(value) {
+		case "unknown", "unknow", "unknown artist", "unknown album", "unknown genre", "<unknown>":
+			return ""
+		}
+		return value
+	}
 	return audioMeta{
 		Title:       cleanMetaText(m.Title, 200),
-		Artist:      cleanMetaText(m.Artist, 160),
-		AlbumArtist: cleanMetaText(m.AlbumArtist, 160),
-		Album:       cleanMetaText(m.Album, 160),
-		Genre:       cleanMetaText(m.Genre, 80),
+		Artist:      optional(m.Artist, 160),
+		AlbumArtist: optional(m.AlbumArtist, 160),
+		Album:       optional(m.Album, 160),
+		Genre:       optional(m.Genre, 80),
 		Year:        m.Year,
 		TrackNumber: m.TrackNumber,
 	}
@@ -375,7 +383,7 @@ func extractEmbeddedCover(ctx context.Context, runner CommandRunner, tmpDir, aud
 	if _, err := runner.LookPath("ffmpeg"); err != nil {
 		return false
 	}
-	if _, err := runOutputInDir(ctx, runner, tmpDir, "ffmpeg", "-y", "-i", audioPath, "-an", "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", tmpOutJPG); err != nil {
+	if _, err := runOutputInDir(ctx, runner, tmpDir, "ffmpeg", "-y", "-i", audioPath, "-map", "0:v:disp:attached_pic", "-an", "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "2", tmpOutJPG); err != nil {
 		_ = os.Remove(tmpOutJPG)
 		return false
 	}
@@ -386,6 +394,22 @@ func extractEmbeddedCover(ctx context.Context, runner CommandRunner, tmpDir, aud
 	}
 	_ = chmodPublicFile(tmpOutJPG)
 	return true
+}
+
+func isOrganizedAlbumFolder(folder string, meta audioMeta) bool {
+	return !isSyntheticAlbumName(meta.Album) && folder != "" && folder == buildArtistAlbumFolder(meta)
+}
+
+func publishAlbumCover(importDir, albumDir, cover string, replace bool) string {
+	written, created, err := writeCoverFileAtomic(albumDir, cover, replace)
+	if err != nil || !created {
+		return ""
+	}
+	relative, err := filepath.Rel(importDir, written)
+	if err != nil || !filepath.IsLocal(relative) {
+		return ""
+	}
+	return filepath.ToSlash(relative)
 }
 
 func buildFFmpegMetadataArgs(inAudio, coverJPG, outAudio string, convertToMP3 bool, meta audioMeta) []string {
@@ -571,17 +595,6 @@ func moveFileAtomicSafe(src, dst string) error {
 	}
 	_ = os.Remove(src)
 	return chmodPublicFile(dst)
-}
-
-func isSameDirName(importDir, targetDir, name string) bool {
-	if importDir == "" || targetDir == "" {
-		return false
-	}
-	rel, err := filepath.Rel(importDir, targetDir)
-	if err != nil {
-		return false
-	}
-	return strings.EqualFold(filepath.ToSlash(rel), name)
 }
 
 func isSyntheticAlbumName(name string) bool {

@@ -61,7 +61,12 @@ func prefixTrack(track *ports.Track, prefix string) {
 	track.ID = namespaced(prefix, track.ID)
 	track.AlbumID = namespaced(prefix, track.AlbumID)
 	track.ArtistID = namespaced(prefix, track.ArtistID)
-	track.CoverArtID = namespaced(prefix, track.CoverArtID)
+	if prefix != "" && strings.HasPrefix(track.CoverArtID, ports.EmbeddedCoverPrefix) {
+		// The remote source does not share the local filesystem.
+		track.CoverArtID = ""
+	} else {
+		track.CoverArtID = namespaced(prefix, track.CoverArtID)
+	}
 }
 
 func (m *MultiLibrary) GetMusicFolders(ctx context.Context) ([]ports.MusicFolder, error) {

@@ -67,13 +67,28 @@ export function coverArtUrl(coverArtId: string | undefined, size = 300): string 
   return `/api/v1/library/cover/${encodeURIComponent(coverArtId)}?size=${size}`;
 }
 
+export function metadataText(value?: string): string {
+  const text = value?.trim() ?? '';
+  return /^(?:<?unknow[n]?>?|unknown (?:artist|album|genre))$/i.test(text) ? '' : text;
+}
+
 export function isSyntheticSingleAlbum(album: Pick<Album, 'name'>): boolean {
-  const low = album.name.trim().toLowerCase();
-  return low === '' || low === 'unknown album' || low === 'singles';
+  const low = metadataText(album.name).toLowerCase();
+  return low === '' || low === 'singles';
 }
 
 export function albumLinkId(track: Pick<Track, 'album' | 'album_id'>): string | undefined {
   return isSyntheticSingleAlbum({ name: track.album ?? '' }) ? undefined : track.album_id;
+}
+
+export function trackCoverUrl(track: Pick<Track, 'id' | 'cover_art_id' | 'album' | 'album_id'>, size = 300) {
+  const cover = track.cover_art_id;
+  if (!cover || cover === track.album_id) return undefined;
+  // Older queues and favorites may still hold a synthetic album's shared artwork.
+  if (isSyntheticSingleAlbum({ name: track.album }) && cover !== track.id && !cover.startsWith('embedded:')) {
+    return undefined;
+  }
+  return coverArtUrl(cover, size);
 }
 
 export function streamTrackUrl(trackId: string, quality: 'original' | 'saver' = 'original'): string {

@@ -742,7 +742,7 @@
   "uiTagsCount": "{0} tags",
   "uiCoverAttached": "Cover attached",
   "uiCoverArt": "Cover art",
-  "uiCoverArtHint": "JPEG, PNG, or WebP · max 4 MB. Auto-detected from folder cover.jpg / cover.png.",
+  "uiCoverArtHint": "JPEG, PNG or WebP · up to 4 MB. A folder cover is used only for tracks in that folder with no embedded artwork.",
   "uiChooseCover": "Choose image",
   "uiRemoveCover": "Remove cover",
   "uiCoverAutoDetected": "Auto-detected from folder",

@@ -99,8 +99,10 @@ type ScanStatus struct {
 	Count    int  `json:"count"`
 }
 
-// CoverArtResponse wraps an upstream album/artist cover art image stream.
-// Caller MUST close Body.
+// EmbeddedCoverPrefix identifies an audio file's attached picture.
+const EmbeddedCoverPrefix = "embedded:"
+
+// CoverArtResponse wraps a cover art image stream. The caller closes Body.
 type CoverArtResponse struct {
 	ContentType string
 	Body        io.ReadCloser

@@ -189,7 +189,9 @@ func (c *Client) GetArtists(ctx context.Context) ([]ports.Artist, error) {
 	if env.SubsonicResponse.Artists != nil {
 		for _, idx := range env.SubsonicResponse.Artists.Index {
 			for _, a := range idx.Artist {
-				out = append(out, mapArtist(a))
+				if optionalMetadata(a.Name) != "" {
+					out = append(out, mapArtist(a))
+				}
 			}
 		}
 	}
@@ -353,7 +355,9 @@ func (c *Client) Search(ctx context.Context, query ports.SearchQuery) (*ports.Se
 		if query.Kind == "" || query.Kind == "artists" {
 			res.HasMore["artists"] = len(sr.Artist) > limit
 			for _, a := range sr.Artist[:min(len(sr.Artist), limit)] {
-				res.Artists = append(res.Artists, mapArtist(a))
+				if optionalMetadata(a.Name) != "" {
+					res.Artists = append(res.Artists, mapArtist(a))
+				}
 			}
 		}
 		if query.Kind == "" || query.Kind == "albums" {
@@ -465,29 +469,59 @@ func mapArtist(a subsonicArtist) ports.Artist {
 	}
 }
 
+func optionalMetadata(value string) string {
+	value = strings.TrimSpace(value)
+	switch strings.ToLower(value) {
+	case "unknown", "unknow", "unknown artist", "unknown album", "unknown genre", "<unknown>":
+		return ""
+	}
+	return value
+}
+
 func mapAlbum(al subsonicAlbum) ports.Album {
+	artist := optionalMetadata(al.Artist)
+	artistID := string(al.ArtistID)
+	if artist == "" {
+		artistID = ""
+	}
+	cover := string(al.CoverArt)
+	if optionalMetadata(al.Name) == "" || strings.EqualFold(strings.TrimSpace(al.Name), "singles") {
+		cover = ""
+	}
 	return ports.Album{
 		ID:          string(al.ID),
 		Name:        al.Name,
-		Artist:      al.Artist,
-		ArtistID:    string(al.ArtistID),
-		CoverArtID:  string(al.CoverArt),
+		Artist:      artist,
+		ArtistID:    artistID,
+		CoverArtID:  cover,
 		Year:        al.Year,
-		Genre:       al.Genre,
+		Genre:       optionalMetadata(al.Genre),
 		SongCount:   al.SongCount,
 		DurationSec: al.Duration,
 	}
 }
 
 func mapTrack(s subsonicSong) ports.Track {
+	artist := optionalMetadata(s.Artist)
+	artistID := string(s.ArtistID)
+	if artist == "" {
+		artistID = ""
+	}
+	cover := ""
+	if s.Path != "" && s.ID != "" {
+		cover = ports.EmbeddedCoverPrefix + string(s.ID)
+	} else if s.CoverArt != s.AlbumID {
+		// Some connected catalogs supply a distinct cover without exposing a file path.
+		cover = string(s.CoverArt)
+	}
 	return ports.Track{
 		ID:          string(s.ID),
 		Title:       s.Title,
-		Artist:      s.Artist,
-		ArtistID:    string(s.ArtistID),
-		Album:       s.Album,
+		Artist:      artist,
+		ArtistID:    artistID,
+		Album:       optionalMetadata(s.Album),
 		AlbumID:     string(s.AlbumID),
-		CoverArtID:  string(s.CoverArt),
+		CoverArtID:  cover,
 		TrackNumber: s.Track,
 		DiscNumber:  s.DiscNumber,
 		DurationSec: s.Duration,
@@ -495,7 +529,7 @@ func mapTrack(s subsonicSong) ports.Track {
 		ContentType: s.ContentType,
 		Suffix:      s.Suffix,
 		Year:        s.Year,
-		Genre:       s.Genre,
+		Genre:       optionalMetadata(s.Genre),
 		Path:        s.Path,
 	}
 }

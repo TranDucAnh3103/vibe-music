@@ -19,7 +19,7 @@ import {
   TrashIcon,
   XIcon,
 } from '../../components/Icons';
-import { albumLinkId, coverArtUrl, isSyntheticSingleAlbum } from '../library/libraryApi';
+import { albumLinkId, isSyntheticSingleAlbum, metadataText, trackCoverUrl } from '../library/libraryApi';
 import { useMusicData } from '../library/musicDataContext';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
 import { dedupeHistory, fetchHistory, type HistoryEntry } from '../playlists/playlistsApi';
@@ -168,7 +168,7 @@ export function NowPlayingSidebar() {
             <Show when={player.rightSidebarTab() === 'now'}>
               <div class="app-shell-scroll motion-tab-pane flex flex-1 flex-col gap-4 p-4">
                 <CoverArt
-                  src={coverArtUrl(track().cover_art_id, 512)}
+                  src={trackCoverUrl(track(), 512)}
                   alt={translate('uiCover', [track().album || track().title])}
                   size={320}
                   priority="high"
@@ -197,7 +197,7 @@ export function NowPlayingSidebar() {
                       )}
                     </Show>
                     <p class="truncate text-sm text-[var(--color-text-muted)]">
-                      {track().artist || translate('uiUnknownArtist')}
+                      {metadataText(track().artist)}
                     </p>
                     <Show when={!isSyntheticSingleAlbum({ name: track().album })}>
                       <p class="truncate text-xs text-[var(--color-text-muted)]/85">
@@ -336,7 +336,7 @@ export function NowPlayingSidebar() {
                               class="pressable flex w-full cursor-pointer items-center gap-2.5 rounded-xl p-1.5 text-left hover:bg-[var(--color-glass-subtle)]"
                             >
                               <CoverArt
-                                src={coverArtUrl(item.track.cover_art_id, 128)}
+                                src={trackCoverUrl(item.track, 128)}
                                 alt={item.track.album || item.track.title}
                                 size={44}
                                 class="h-11 w-11 rounded-lg"
@@ -346,7 +346,7 @@ export function NowPlayingSidebar() {
                                   {item.track.title}
                                 </p>
                                 <p class="truncate text-[11px] text-[var(--color-text-muted)]">
-                                  {item.track.artist || translate('uiUnknownArtist')}
+                                  {metadataText(item.track.artist)}
                                 </p>
                               </div>
                               <span class="tabular-nums text-[11px] text-[var(--color-text-muted)]">
@@ -397,7 +397,7 @@ export function NowPlayingSidebar() {
                             class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
                           >
                             <CoverArt
-                              src={coverArtUrl(item.cover_art_id, 128)}
+                              src={trackCoverUrl(item, 128)}
                               alt={item.title}
                               size={44}
                               class="h-11 w-11 rounded-lg"
@@ -411,7 +411,7 @@ export function NowPlayingSidebar() {
                                 {item.title}
                               </p>
                               <p class="truncate text-[11px] text-[var(--color-text-muted)]">
-                                {item.artist || translate('uiUnknownArtist')}
+                                {metadataText(item.artist)}
                               </p>
                             </div>
                             <Show when={isCur()}>
@@ -463,7 +463,7 @@ export function NowPlayingSidebar() {
                             class="pressable flex w-full cursor-pointer items-center gap-2.5 rounded-xl p-1.5 text-left hover:bg-[var(--color-glass-subtle)]"
                           >
                             <CoverArt
-                              src={coverArtUrl(tr.cover_art_id, 128)}
+                              src={trackCoverUrl(tr, 128)}
                               alt={tr.title}
                               size={44}
                               class="h-11 w-11 rounded-lg"
@@ -473,7 +473,7 @@ export function NowPlayingSidebar() {
                                 {tr.title}
                               </p>
                               <p class="truncate text-[11px] text-[var(--color-text-muted)]">
-                                {tr.artist || translate('uiUnknownArtist')}
+                                {metadataText(tr.artist)}
                               </p>
                             </div>
                             <span class="tabular-nums text-[11px] text-[var(--color-text-muted)]">

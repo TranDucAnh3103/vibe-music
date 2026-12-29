@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -19,8 +20,13 @@ const maxCoverArtBytes = 4 << 20 // 4 MiB cover art safety bound
 // LibraryHandlers exposes authenticated catalog, search, cover-art proxy,
 // and admin scan endpoints over ports.MediaCatalogPort.
 type LibraryHandlers struct {
-	catalog ports.MediaCatalogPort
-	log     *slog.Logger
+	catalog       ports.MediaCatalogPort
+	log           *slog.Logger
+	embeddedCover func(context.Context, string, int) (*ports.CoverArtResponse, error)
+}
+
+func (h *LibraryHandlers) SetEmbeddedCover(loader func(context.Context, string, int) (*ports.CoverArtResponse, error)) {
+	h.embeddedCover = loader
 }
 
 // NewLibraryHandlers constructs LibraryHandlers. catalog may be nil when Gonic is unconfigured.
@@ -190,7 +196,17 @@ func (h *LibraryHandlers) HandleCoverArt(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	size, _ := strconv.Atoi(r.URL.Query().Get("size"))
-	art, err := h.catalog.GetCoverArt(r.Context(), coverID, size)
+	var art *ports.CoverArtResponse
+	var err error
+	if trackID, embedded := strings.CutPrefix(coverID, ports.EmbeddedCoverPrefix); embedded {
+		if h.embeddedCover == nil {
+			err = ports.ErrNotFound
+		} else {
+			art, err = h.embeddedCover(r.Context(), trackID, size)
+		}
+	} else {
+		art, err = h.catalog.GetCoverArt(r.Context(), coverID, size)
+	}
 	if err != nil {
 		h.handleCatalogError(w, r, "cover_art", err)
 		return

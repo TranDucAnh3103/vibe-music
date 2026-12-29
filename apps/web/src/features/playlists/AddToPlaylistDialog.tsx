@@ -1,3 +1,4 @@
+import { metadataText } from '../library/libraryApi';
 import { For, Show, createResource, createSignal } from 'solid-js';
 import { createExitPresence } from '../../lib/motion';
 import { ModalDialog } from '../../components/ModalDialog';
@@ -91,7 +92,7 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
         {(tr) => (
           <div class="flex flex-col gap-4">
             <p class="truncate text-sm text-[var(--color-text-muted)]">
-              {tr().title} &middot; {tr().artist || t('uiUnknownArtist')}
+              {[tr().title, metadataText(tr().artist)].filter(Boolean).join(' · ')}
             </p>
 
             <Show when={error()}>

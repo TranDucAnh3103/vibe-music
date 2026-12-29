@@ -31,7 +31,7 @@ import { useAuth } from '../auth/authContext';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
-import { albumLinkId, coverArtUrl, deleteAlbum, deleteArtist, deleteTrack, type Album, type Artist } from './libraryApi';
+import { metadataText, albumLinkId, coverArtUrl, deleteAlbum, deleteArtist, deleteTrack, type Album, type Artist } from './libraryApi';
 import { ConfirmDeleteDialog, EditAlbumDialog, EditArtistDialog, EditTrackDialog } from './LibraryCrudDialogs';
 import { relatedTracks } from './relatedTracks';
 import { useMusicData } from './musicDataContext';
@@ -277,7 +277,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     openActionMenu(
       {
         title: track.title,
-        subtitle: track.artist || t('uiUnknownArtist'),
+        subtitle: metadataText(track.artist),
         coverArtId: track.cover_art_id,
       },
       actions,

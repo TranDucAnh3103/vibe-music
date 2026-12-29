@@ -15,7 +15,7 @@ import {
   PlusIcon,
   QueueIcon,
 } from '../../components/Icons';
-import { albumLinkId, coverArtUrl, isSyntheticSingleAlbum } from './libraryApi';
+import { albumLinkId, isSyntheticSingleAlbum, trackCoverUrl, metadataText } from './libraryApi';
 import { useMusicData } from './musicDataContext';
 import { useTrackMenu, type CustomMenuAction } from './TrackContextMenu';
 import { usePlayer } from '../player/playerContext';
@@ -229,7 +229,7 @@ export function TrackRow(props: TrackRowProps) {
           >
             <Show when={showCover()}>
               <CoverArt
-                src={coverArtUrl(props.track.cover_art_id, 128)}
+                src={trackCoverUrl(props.track, 128)}
                 alt={t('trackArtwork', [props.track.album || props.track.title])}
                 size={48}
                 zoomOnHover
@@ -244,10 +244,11 @@ export function TrackRow(props: TrackRowProps) {
               >
                 {props.track.title}
               </span>
-              <span class="block truncate text-xs text-[var(--color-text-muted)]">
-                {props.track.artist || t('uiUnknownArtist')}
-                {!props.showAlbumCol && !props.hideAlbumSubtitle && !isSyntheticSingleAlbum({ name: props.track.album }) ? ` · ${props.track.album}` : ''}
-              </span>
+              <Show when={[metadataText(props.track.artist),
+                !props.showAlbumCol && !props.hideAlbumSubtitle && !isSyntheticSingleAlbum({ name: props.track.album }) ? props.track.album : '',
+              ].filter(Boolean).join(' · ')}>
+                {(subtitle) => <span class="block truncate text-xs text-[var(--color-text-muted)]">{subtitle()}</span>}
+              </Show>
             </span>
           </button>
         </div>

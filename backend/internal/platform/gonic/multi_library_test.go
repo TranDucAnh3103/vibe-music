@@ -37,3 +37,21 @@ func TestMultiLibraryChecksAccessBeforeCatalogAndStream(t *testing.T) {
 		t.Fatalf("authorized track lost its source namespace: %+v %v", track, err)
 	}
 }
+
+func TestLocalTrackUsesItsOwnArtworkAndBlankMissingMetadata(t *testing.T) {
+	first := mapTrack(subsonicSong{
+		ID: "one", Path: "Singles/one.mp3", Artist: "Unknown Artist", ArtistID: "missing",
+		Album: "Unknown Album", AlbumID: "group", CoverArt: "group", Genre: "Unknown",
+	})
+	second := mapTrack(subsonicSong{ID: "two", Path: "Singles/two.mp3", AlbumID: "group", CoverArt: "group"})
+	if first.Artist != "" || first.ArtistID != "" || first.Album != "" || first.Genre != "" {
+		t.Fatalf("missing tags must be empty: %+v", first)
+	}
+	if first.CoverArtID != "embedded:one" || second.CoverArtID != "embedded:two" {
+		t.Fatalf("shared folder artwork leaked to tracks: %q, %q", first.CoverArtID, second.CoverArtID)
+	}
+	prefixTrack(&first, "remote~")
+	if first.CoverArtID != "" {
+		t.Fatalf("remote track must not resolve a local file: %q", first.CoverArtID)
+	}
+}

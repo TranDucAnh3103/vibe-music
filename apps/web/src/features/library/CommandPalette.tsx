@@ -19,7 +19,7 @@ import {
 } from '../../components/Icons';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
-import { coverArtUrl, searchLibrary, type SearchResult } from './libraryApi';
+import { metadataText, coverArtUrl, searchLibrary, type SearchResult } from './libraryApi';
 import { useMusicData } from './musicDataContext';
 
 interface PaletteItem {
@@ -114,7 +114,7 @@ export function CommandPalette() {
         out.push({
           id: `tr-${tr.id}`,
           label: tr.title,
-          subtitle: t('playHint', [tr.artist || t('uiUnknownArtist')]),
+          subtitle: metadataText(tr.artist) ? t('playHint', [metadataText(tr.artist)]) : t('playTrack'),
           group: t('uiTracks'),
           coverArtId: tr.cover_art_id,
           icon: 'play',
