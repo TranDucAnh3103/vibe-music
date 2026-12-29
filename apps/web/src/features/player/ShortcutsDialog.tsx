@@ -1,3 +1,4 @@
+import { translateText, t } from '../../lib/i18n';
 import { For } from 'solid-js';
 import { ModalDialog } from '../../components/ModalDialog';
 import { usePlayer } from './playerContext';
@@ -24,16 +25,16 @@ export function ShortcutsDialog() {
   return (
     <ModalDialog
       open={player.shortcutsOpen()}
-      title="Keyboard Shortcuts"
+      title={t('uiKeyboardShortcuts2')}
       onClose={() => player.setShortcutsOpen(false)}
     >
       <ul class="flex flex-col divide-y divide-[var(--color-glass-border)]/50">
         <For each={SHORTCUTS}>
           {(row) => (
             <li class="flex items-center justify-between gap-4 py-2.5 text-sm">
-              <span class="text-[var(--color-text)]">{row.action}</span>
+              <span class="text-[var(--color-text)]">{translateText(row.action)}</span>
               <span class="flex shrink-0 items-center gap-1">
-                <For each={row.keys}>{(k) => <kbd class="kbd-pill">{k}</kbd>}</For>
+                <For each={row.keys}>{(k) => <kbd class="kbd-pill">{k === 'Space' ? t('spaceKey') : k}</kbd>}</For>
               </span>
             </li>
           )}

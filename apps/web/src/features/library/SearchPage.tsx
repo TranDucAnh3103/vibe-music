@@ -1,9 +1,11 @@
-import { For, Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
-import { A, useSearchParams } from '@solidjs/router';
+import { t, translateText, t as translate } from '../../lib/i18n';
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from 'solid-js';
+import { A, useBeforeLeave, useSearchParams } from '@solidjs/router';
 import { ApiError } from '../../lib/http';
 import { Button } from '../../components/Button';
 import { CoverArt } from '../../components/CoverArt';
 import { HorizontalShelf } from '../../components/HorizontalShelf';
+import { VirtualCollection } from '../../components/VirtualCollection';
 import { StateView } from '../../components/StateView';
 import { PlayIcon, SearchIcon, XIcon } from '../../components/Icons';
 import { useAuth } from '../auth/authContext';
@@ -19,17 +21,45 @@ import {
   type Album,
   type Artist,
   type SearchResult,
+  type SearchKind,
 } from './libraryApi';
 import { MediaCard } from './MediaCard';
 import { TrackRow } from './TrackRow';
 
 const RECENT_SEARCHES_PREFIX = 'vibe-recent-searches:';
+const PAGE_SIZE = 24;
+const filters = [
+  { key: 'all', label: 'All' },
+  { key: 'tracks', label: 'Tracks' },
+  { key: 'albums', label: 'Albums' },
+  { key: 'artists', label: 'Artists' },
+] as const;
+
+type Filter = SearchKind | 'all';
+type SearchSnapshot = {
+  key: string;
+  result: SearchResult;
+  offsets: Record<SearchKind, number>;
+  scroll: number;
+};
+let previousSearch: SearchSnapshot | undefined;
+
+function appendUnique<T extends { id: string }>(previous: T[], incoming: T[]): T[] {
+  const ids = new Set(previous.map((item) => item.id));
+  return [...previous, ...incoming.filter(({ id }) => {
+    if (ids.has(id)) return false;
+    ids.add(id);
+    return true;
+  })];
+}
 
 export function SearchPage() {
   const auth = useAuth();
   const player = usePlayer();
-  const [searchParams, setSearchParams] = useSearchParams<{ q?: string }>();
-  const [query, setQuery] = createSignal(searchParams.q ?? '');
+  const [searchParams, setSearchParams] = useSearchParams<{ q?: string; type?: string }>();
+  const urlQuery = () => typeof searchParams.q === 'string' ? searchParams.q.trim() : '';
+  const filter = (): Filter => filters.find(({ key }) => key === searchParams.type)?.key ?? 'all';
+  const [query, setQuery] = createSignal(urlQuery());
   const [result, setResult] = createSignal<SearchResult | null>(null);
   const [browseAlbums, setBrowseAlbums] = createSignal<Album[]>([]);
   const [browseArtists, setBrowseArtists] = createSignal<Artist[]>([]);
@@ -40,7 +70,32 @@ export function SearchPage() {
 
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let formRef: HTMLFormElement | undefined;
+  let pageRef!: HTMLDivElement;
+  let request: AbortController | undefined;
+  let offsets: Record<SearchKind, number> = { tracks: 0, albums: 0, artists: 0 };
+  let scrollFrame = 0;
   let lastSearched = '';
+  const [loadingMore, setLoadingMore] = createSignal(false);
+  const [moreError, setMoreError] = createSignal('');
+  const scrollSurface = () => {
+    const main = pageRef?.closest('main');
+    return main && /auto|scroll/.test(getComputedStyle(main).overflowY) ? main : window;
+  };
+  const scrollTo = (top: number) => scrollSurface().scrollTo({ top, behavior: 'instant' });
+  const snapshotKey = () => JSON.stringify([auth.user()?.id, urlQuery(), filter()]);
+
+  useBeforeLeave((event) => {
+    const leavingPage = typeof event.to === 'number' || new URL(event.to, window.location.href).pathname !== '/search';
+    const current = result();
+    if (!leavingPage || !current || lastSearched !== urlQuery() || !urlQuery()) return;
+    const surface = scrollSurface();
+    previousSearch = {
+      key: snapshotKey(),
+      result: current,
+      offsets,
+      scroll: surface instanceof HTMLElement ? surface.scrollTop : window.scrollY,
+    };
+  });
 
   const recentKey = () => {
     const uid = auth.user()?.id;
@@ -65,8 +120,9 @@ export function SearchPage() {
     persistRecent(deduped);
   };
 
+  createEffect(() => { document.title = `${t('uiSearch')} | Vibe Music`; });
+
   onMount(() => {
-    document.title = 'Search | Vibe Music';
     const k = recentKey();
     if (k && typeof localStorage !== 'undefined') {
       try {
@@ -88,54 +144,114 @@ export function SearchPage() {
   });
 
   onCleanup(() => {
-    if (debounceTimer) clearTimeout(debounceTimer);
+    clearTimeout(debounceTimer);
+    request?.abort();
+    cancelAnimationFrame(scrollFrame);
   });
 
-  const runSearch = async (raw: string) => {
-    const q = raw.trim();
+  const runSearch = async (q: string) => {
+    request?.abort();
+    const controller = new AbortController();
+    request = controller;
     lastSearched = q;
-    if (!q) {
-      setResult(null);
-      setError(null);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
+    setResult(null);
     setError(null);
+    setMoreError('');
+    setLoadingMore(false);
+    setLoading(!!q);
+    if (!q) return;
+
     try {
-      setResult(await searchLibrary(q, 24));
+      const matches = await searchLibrary(q, PAGE_SIZE, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      offsets = { tracks: matches.tracks.length, albums: matches.albums.length, artists: matches.artists.length };
+      setResult(matches);
       recordSearch(q);
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError({ message: err.message, reqId: err.requestId });
-      } else {
-        setError({ message: 'Search failed.' });
-      }
+      if (controller.signal.aborted) return;
+      setError(err instanceof ApiError
+        ? { message: err.message, reqId: err.requestId }
+        : { message: 'Search failed.' });
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  };
+
+  const loadMore = async () => {
+    const group = filter();
+    const current = result();
+    const controller = request;
+    if (group === 'all' || !current?.has_more?.[group] || !controller || loadingMore()) return;
+
+    setLoadingMore(true);
+    setMoreError('');
+    try {
+      const page = await searchLibrary(lastSearched, PAGE_SIZE, {
+        kind: group, offset: offsets[group], signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      offsets = { ...offsets, [group]: offsets[group] + page[group].length };
+      setResult((previous) => previous && ({
+        tracks: group === 'tracks' ? appendUnique(previous.tracks, page.tracks) : previous.tracks,
+        albums: group === 'albums' ? appendUnique(previous.albums, page.albums) : previous.albums,
+        artists: group === 'artists' ? appendUnique(previous.artists, page.artists) : previous.artists,
+        has_more: { ...previous.has_more, [group]: page[group].length > 0 && !!page.has_more?.[group] },
+      }));
+    } catch (err) {
+      if (!controller.signal.aborted) setMoreError(err instanceof Error ? err.message : 'Could not load more results.');
+    } finally {
+      if (!controller.signal.aborted) setLoadingMore(false);
     }
   };
 
   createEffect(() => {
-    const paramQ = (searchParams.q ?? '').trim();
-    if (paramQ && paramQ !== lastSearched) {
-      setQuery(paramQ);
-      void runSearch(paramQ);
-    }
+    const q = urlQuery();
+    untrack(() => {
+      setQuery(q);
+      if (previousSearch?.key === snapshotKey() && q !== lastSearched) {
+        const snapshot = previousSearch;
+        previousSearch = undefined;
+        request?.abort();
+        request = new AbortController();
+        lastSearched = q;
+        offsets = snapshot.offsets;
+        setResult(snapshot.result);
+        setLoading(false);
+        scrollFrame = requestAnimationFrame(() => {
+          scrollFrame = requestAnimationFrame(() => scrollTo(snapshot.scroll));
+        });
+      } else if (q !== lastSearched) {
+        void runSearch(q);
+      }
+    });
   });
 
-  const handleInput = (val: string) => {
-    setQuery(val);
-    if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => void runSearch(val), 280);
+  const applyQuery = (value: string) => {
+    clearTimeout(debounceTimer);
+    const q = value.trim();
+    if (q !== urlQuery()) {
+      setSearchParams({ q: q || undefined }, { replace: true, scroll: false });
+      scrollTo(0);
+    } else if (error()) {
+      void runSearch(q);
+    }
   };
 
-  const handleSubmit = (e: SubmitEvent) => {
-    e.preventDefault();
-    if (debounceTimer) clearTimeout(debounceTimer);
-    const trimmed = query().trim();
-    setSearchParams({ q: trimmed || undefined }, { replace: true });
-    void runSearch(trimmed);
+  const handleInput = (val: string, composing: boolean) => {
+    setQuery(val);
+    clearTimeout(debounceTimer);
+    if (!composing) debounceTimer = setTimeout(() => applyQuery(val), 280);
+  };
+
+  const handleSubmit = (event: SubmitEvent) => {
+    event.preventDefault();
+    applyQuery(query());
+  };
+
+  const selectFilter = (next: Filter) => {
+    setMoreError('');
+    setSearchParams({ type: next === 'all' ? undefined : next }, { replace: true, scroll: false });
+    scrollTo(0);
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
@@ -146,7 +262,7 @@ export function SearchPage() {
     }
   };
 
-  const playableTracks = (): PlayableTrack[] =>
+  const playableTracks = createMemo<PlayableTrack[]>(() =>
     (result()?.tracks ?? []).map((t) => ({
       id: t.id,
       title: t.title,
@@ -155,7 +271,8 @@ export function SearchPage() {
       album_id: t.album_id,
       cover_art_id: t.cover_art_id,
       duration_sec: t.duration_sec,
-    }));
+    })),
+  );
 
   const hasMatches = () => {
     const r = result();
@@ -211,7 +328,7 @@ export function SearchPage() {
       return {
         type: 'Artist',
         title: ar.name,
-        subtitle: `${ar.album_count} albums`,
+        subtitle: t('albumCount', [ar.album_count]),
         coverArtId: ar.cover_art_id,
         href: `/artists/${encodeURIComponent(ar.id)}`,
         isArtist: true,
@@ -222,47 +339,60 @@ export function SearchPage() {
   };
 
   return (
-    <div class="motion-stage-in flex flex-col gap-6">
+    <div ref={pageRef} class="motion-stage-in flex flex-col gap-6">
       <div class="flex flex-col gap-4">
         <h1
           id="main-heading"
           tabindex="-1"
           class="text-2xl font-bold tracking-tight text-[var(--color-text)] sm:text-3xl"
         >
-          Search
+          {t('uiSearch')}
         </h1>
 
         <search>
-          <form ref={formRef} onSubmit={handleSubmit} class="flex flex-wrap gap-2.5 sm:flex-nowrap">
+          <form ref={formRef} onSubmit={handleSubmit} class="flex min-w-0 flex-nowrap items-stretch gap-2.5">
             <label for="library-search-input" class="visually-hidden">
-              Search songs, albums, or artists
+              {translate('uiSearchSongsAlbumsOrArtists')}
             </label>
             <input
               id="library-search-input"
               type="search"
               value={query()}
-              onInput={(e) => handleInput(e.currentTarget.value)}
+              onInput={(e) => handleInput(e.currentTarget.value, e.isComposing)}
+              onCompositionEnd={(e) => handleInput(e.currentTarget.value, false)}
               onKeyDown={handleKeyDown}
-              placeholder="Search tracks, albums, or artists"
-              class="form-input flex-1 rounded-full !px-5"
+              placeholder={t('uiSearchTracksAlbumsOrArtists')}
+              class="form-input min-w-0 flex-1 rounded-full !px-4 sm:!px-5"
             />
-            <Button type="submit" variant="primary" disabled={loading()} class="px-5">
+            <Button type="submit" variant="primary" class="min-w-11 shrink-0 !px-3 sm:!px-5">
               <SearchIcon class="h-4 w-4" />
-              <span>Search</span>
+              <span class="sr-only sm:not-sr-only">{t('uiSearch')}</span>
             </Button>
           </form>
         </search>
+        <Show when={urlQuery()}>
+          <div class="mobile-control-row flex min-w-0 gap-2 overflow-x-auto overscroll-x-contain pb-1" role="group" aria-label={t('uiFilterSearchResults')}>
+            <For each={filters}>
+              {({ key, label }) => (
+                <Button size="sm" class="shrink-0 whitespace-nowrap max-md:w-[4.75rem] max-md:px-2" variant={filter() === key ? 'primary' : 'secondary'}
+                  aria-pressed={filter() === key} onClick={() => selectFilter(key)}>
+                  {translateText(label)}
+                </Button>
+              )}
+            </For>
+          </div>
+        </Show>
       </div>
 
       <Show when={loading()}>
-        <StateView kind="loading" title="Searching" description="Querying your music library." />
+        <StateView kind="loading" title={t('uiSearching')} description={t('uiQueryingYourMusicLibrary')} />
       </Show>
 
       <Show when={!loading() && error()}>
         {(e) => (
           <StateView
             kind="error"
-            title="Search failed"
+            title={t('uiSearchFailed')}
             description={e().message}
             requestId={e().reqId}
             onRetry={() => void runSearch(query())}
@@ -277,8 +407,8 @@ export function SearchPage() {
           fallback={
             <StateView
               kind="empty"
-              title="Search your collection"
-              description="Type a song title, artist name, or album to find music."
+              title={t('uiSearchYourCollection')}
+              description={t('uiTypeASongTitleArtistNameOrAlbumToFindMusic')}
             />
           }
         >
@@ -286,35 +416,34 @@ export function SearchPage() {
             <Show when={recentQueries().length > 0}>
               <section class="flex flex-col gap-2.5">
                 <div class="flex items-center justify-between gap-2">
-                  <h2 class="text-sm font-semibold text-[var(--color-text-muted)]">Recent Searches</h2>
+                  <h2 class="text-sm font-semibold text-[var(--color-text-muted)]">{t('uiRecentSearches')}</h2>
                   <button
                     type="button"
                     onClick={() => persistRecent([])}
                     class="cursor-pointer text-xs font-medium text-[var(--color-accent)] hover:underline"
                   >
-                    Clear
+                    {translate('uiClear')}
                   </button>
                 </div>
-                <div class="flex flex-wrap gap-2">
+                <div class="mobile-control-row flex min-w-0 gap-2 overflow-x-auto overscroll-x-contain pb-1">
                   <For each={recentQueries()}>
                     {(term) => (
-                      <div class="glass-pill inline-flex items-center gap-1 rounded-full py-1 pr-1.5 pl-3">
+                      <div class="glass-pill inline-flex min-h-10 max-w-[82%] shrink-0 items-center gap-1 rounded-full py-1 pr-1.5 pl-3">
                         <button
                           type="button"
                           onClick={() => {
                             setQuery(term);
-                            setSearchParams({ q: term }, { replace: true });
-                            void runSearch(term);
+                            applyQuery(term);
                           }}
-                          class="cursor-pointer text-xs font-medium text-[var(--color-text)]"
+                          class="min-w-0 cursor-pointer truncate whitespace-nowrap text-xs font-medium text-[var(--color-text)]"
                         >
                           {term}
                         </button>
                         <button
                           type="button"
-                          aria-label={`Remove recent search ${term}`}
+                          aria-label={translate('uiRemoveRecentSearch', [term])}
                           onClick={() => persistRecent(recentQueries().filter((q) => q !== term))}
-                          class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)]"
+                          class="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)]"
                         >
                           <XIcon class="h-3 w-3" />
                         </button>
@@ -328,19 +457,18 @@ export function SearchPage() {
             <Show when={browseArtists().length > 0}>
               <section class="flex flex-col gap-3">
                 <h2 class="text-lg font-semibold tracking-tight text-[var(--color-text)]">
-                  Browse Artists
+                  {t('browseArtists')}
                 </h2>
-                <div class="flex flex-wrap gap-2">
+                <div class="mobile-control-row flex min-w-0 gap-2 overflow-x-auto overscroll-x-contain pb-1">
                   <For each={browseArtists()}>
                     {(ar) => (
                       <button
                         type="button"
                         onClick={() => {
                           setQuery(ar.name);
-                          setSearchParams({ q: ar.name }, { replace: true });
-                          void runSearch(ar.name);
+                          applyQuery(ar.name);
                         }}
-                        class="glass-pill pressable cursor-pointer rounded-full px-4 py-2 text-xs font-semibold text-[var(--color-text)] hover:bg-[var(--color-glass-floating)]"
+                        class="glass-pill pressable min-h-10 shrink-0 cursor-pointer rounded-full px-4 py-2 text-xs font-semibold whitespace-nowrap text-[var(--color-text)] hover:bg-[var(--color-glass-floating)]"
                       >
                         {ar.name}
                       </button>
@@ -353,7 +481,7 @@ export function SearchPage() {
             <Show when={browseAlbums().length > 0}>
               <section class="flex flex-col gap-3">
                 <h2 class="text-lg font-semibold tracking-tight text-[var(--color-text)]">
-                  Explore Albums
+                  {translate('uiExploreAlbums')}
                 </h2>
                 <div class="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
                   <For each={browseAlbums()}>
@@ -379,8 +507,8 @@ export function SearchPage() {
       <Show when={!loading() && !error() && result() !== null && !hasMatches()}>
         <StateView
           kind="empty"
-          title="No matches found"
-          description={`Nothing in your library matched "${query().trim()}".`}
+          title={t('uiNoMatchesFound')}
+          description={translate('uiNothingInYourLibraryMatched', [query().trim()])}
         />
       </Show>
 
@@ -388,113 +516,150 @@ export function SearchPage() {
       <Show when={!loading() && !error() && hasMatches() && result()}>
         {(r) => (
           <div class="flex flex-col gap-7">
-            <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.55fr)]">
-              <Show when={topResult()}>
-                {(top) => (
+            <Show when={filter() === 'all'}>
+              <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.55fr)]">
+                <Show when={topResult()}>
+                  {(top) => (
+                    <section class="flex flex-col gap-3">
+                      <h2 class="text-lg font-semibold tracking-tight text-[var(--color-text)]">
+                        {t('uiTopResult')}
+                      </h2>
+                      <div class="glass-card pressable-card group relative flex flex-1 flex-col justify-between gap-4 rounded-2xl p-5">
+                        <A href={top().href} class="flex flex-col gap-4">
+                          <CoverArt
+                            src={coverArtUrl(top().coverArtId, 300)}
+                            alt={top().title}
+                            size={128}
+                            zoomOnHover
+                            class={`h-24 w-24 shadow-[var(--color-shadow-sm)] ${
+                              top().isArtist ? 'rounded-full' : 'rounded-xl'
+                            }`}
+                          />
+                          <div class="min-w-0">
+                            <p class="truncate text-2xl font-bold tracking-tight text-[var(--color-text)]">
+                              {top().title}
+                            </p>
+                            <p class="mt-1 flex items-center gap-2 text-sm text-[var(--color-text-muted)]">
+                              <span class="glass-pill rounded-full px-2.5 py-0.5 text-xs font-medium text-[var(--color-text)]">
+                                {top().type}
+                              </span>
+                              <span class="truncate">{top().subtitle}</span>
+                            </p>
+                          </div>
+                        </A>
+
+                        <Show when={top().onPlay}>
+                          {(playFn) => (
+                            <button
+                              type="button"
+                              aria-label={translate('uiPlay', [top().title])}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                playFn()();
+                              }}
+                              class="fab-reveal pressable absolute right-5 bottom-5 inline-flex h-12 w-12 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-lg"
+                            >
+                              <PlayIcon class="h-5 w-5 translate-x-[1px]" />
+                            </button>
+                          )}
+                        </Show>
+                      </div>
+                    </section>
+                  )}
+                </Show>
+
+                <Show when={r().tracks.length > 0}>
                   <section class="flex flex-col gap-3">
                     <h2 class="text-lg font-semibold tracking-tight text-[var(--color-text)]">
-                      Top result
+                      {t('uiTracks')}
                     </h2>
-                    <div class="glass-card pressable-card group relative flex flex-1 flex-col justify-between gap-4 rounded-2xl p-5">
-                      <A href={top().href} class="flex flex-col gap-4">
-                        <CoverArt
-                          src={coverArtUrl(top().coverArtId, 300)}
-                          alt={top().title}
-                          size={128}
-                          zoomOnHover
-                          class={`h-24 w-24 shadow-[var(--color-shadow-sm)] ${
-                            top().isArtist ? 'rounded-full' : 'rounded-xl'
-                          }`}
-                        />
-                        <div class="min-w-0">
-                          <p class="truncate text-2xl font-bold tracking-tight text-[var(--color-text)]">
-                            {top().title}
-                          </p>
-                          <p class="mt-1 flex items-center gap-2 text-sm text-[var(--color-text-muted)]">
-                            <span class="glass-pill rounded-full px-2.5 py-0.5 text-xs font-medium text-[var(--color-text)]">
-                              {top().type}
-                            </span>
-                            <span class="truncate">{top().subtitle}</span>
-                          </p>
-                        </div>
-                      </A>
-
-                      <Show when={top().onPlay}>
-                        {(playFn) => (
-                          <button
-                            type="button"
-                            aria-label={`Play ${top().title}`}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              playFn()();
-                            }}
-                            class="fab-reveal pressable absolute right-5 bottom-5 inline-flex h-12 w-12 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-lg"
-                          >
-                            <PlayIcon class="h-5 w-5 translate-x-[1px]" />
-                          </button>
+                    <Show when={r().tracks.length > 6 || r().has_more?.tracks}>
+                      <div><Button size="sm" onClick={() => selectFilter('tracks')}>{t('uiViewAllTracks')}</Button></div>
+                    </Show>
+                    <ul class="rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
+                      <For each={playableTracks().slice(0, 6)}>
+                        {(tr) => (
+                          <TrackRow
+                            track={tr}
+                            showCover
+                            queueContext={playableTracks()}
+                            onAddToPlaylist={(t) => setPlaylistTarget(t)}
+                          />
                         )}
-                      </Show>
-                    </div>
+                      </For>
+                    </ul>
                   </section>
-                )}
+                </Show>
+              </div>
+
+              <Show when={r().albums.length > 0}>
+                <HorizontalShelf title={t('uiAlbums')}>
+                  <For each={r().albums}>
+                    {(al) => (
+                      <MediaCard
+                        href={`/albums/${encodeURIComponent(al.id)}`}
+                        title={al.name}
+                        subtitle={al.artist}
+                        coverArtId={al.cover_art_id}
+                        variant="album"
+                        isPlaying={player.currentTrack()?.album_id === al.id && player.isPlaying()}
+                        onPlay={() => void playAlbumDirect(al.id)}
+                        class="w-[172px] shrink-0 sm:w-[192px]"
+                      />
+                    )}
+                  </For>
+                </HorizontalShelf>
               </Show>
 
-              <Show when={r().tracks.length > 0}>
-                <section class="flex flex-col gap-3">
-                  <h2 class="text-lg font-semibold tracking-tight text-[var(--color-text)]">
-                    Tracks
-                  </h2>
-                  <ul class="rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
-                    <For each={playableTracks().slice(0, 6)}>
-                      {(tr) => (
-                        <TrackRow
-                          track={tr}
-                          showCover
-                          queueContext={playableTracks()}
-                          onAddToPlaylist={(t) => setPlaylistTarget(t)}
-                        />
-                      )}
-                    </For>
-                  </ul>
-                </section>
+              <Show when={r().artists.length > 0}>
+                <HorizontalShelf title={t('uiArtists')}>
+                  <For each={r().artists}>
+                    {(ar) => (
+                      <MediaCard
+                        href={`/artists/${encodeURIComponent(ar.id)}`}
+                        title={ar.name}
+                        subtitle={`${ar.album_count} ${ar.album_count === 1 ? 'album' : 'albums'}`}
+                        coverArtId={ar.cover_art_id}
+                        variant="artist"
+                        class="w-[164px] shrink-0 sm:w-[180px]"
+                      />
+                    )}
+                  </For>
+                </HorizontalShelf>
               </Show>
-            </div>
-
-            <Show when={r().albums.length > 0}>
-              <HorizontalShelf title="Albums">
-                <For each={r().albums}>
-                  {(al) => (
-                    <MediaCard
-                      href={`/albums/${encodeURIComponent(al.id)}`}
-                      title={al.name}
-                      subtitle={al.artist}
-                      coverArtId={al.cover_art_id}
-                      variant="album"
-                      isPlaying={player.currentTrack()?.album_id === al.id && player.isPlaying()}
-                      onPlay={() => void playAlbumDirect(al.id)}
-                      class="w-[172px] shrink-0 sm:w-[192px]"
-                    />
-                  )}
-                </For>
-              </HorizontalShelf>
             </Show>
 
-            <Show when={r().artists.length > 0}>
-              <HorizontalShelf title="Artists">
-                <For each={r().artists}>
-                  {(ar) => (
-                    <MediaCard
-                      href={`/artists/${encodeURIComponent(ar.id)}`}
-                      title={ar.name}
-                      subtitle={`${ar.album_count} ${ar.album_count === 1 ? 'album' : 'albums'}`}
-                      coverArtId={ar.cover_art_id}
-                      variant="artist"
-                      class="w-[164px] shrink-0 sm:w-[180px]"
-                    />
-                  )}
-                </For>
-              </HorizontalShelf>
+            <Show when={filter() !== 'all'}>
+              <Show when={filter() === 'tracks' && playableTracks().length > 0}>
+                <VirtualCollection items={playableTracks()} as="ul" class="flex flex-col gap-0.5 rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
+                  {(track, index) => <TrackRow track={track} index={index()} showCover showAlbumCol
+                    queueContext={playableTracks()} onAddToPlaylist={setPlaylistTarget} />}
+                </VirtualCollection>
+              </Show>
+              <Show when={filter() === 'albums' && r().albums.length > 0}>
+                <VirtualCollection items={r().albums} grid class="grid gap-4">
+                  {(album) => <MediaCard href={`/albums/${encodeURIComponent(album.id)}`} title={album.name}
+                    subtitle={album.artist} coverArtId={album.cover_art_id} variant="album"
+                    isPlaying={player.currentTrack()?.album_id === album.id && player.isPlaying()}
+                    onPlay={() => void playAlbumDirect(album.id)} />}
+                </VirtualCollection>
+              </Show>
+              <Show when={filter() === 'artists' && r().artists.length > 0}>
+                <VirtualCollection items={r().artists} grid class="grid gap-4">
+                  {(artist) => <MediaCard href={`/artists/${encodeURIComponent(artist.id)}`} title={artist.name}
+                    subtitle={`${artist.album_count} albums`} coverArtId={artist.cover_art_id} variant="artist" />}
+                </VirtualCollection>
+              </Show>
+              <Show when={filter() !== 'all' && !r()[filter() as SearchKind].length}>
+                <StateView kind="empty" title={t('uiNoResultsInThisGroup')} description={t('uiChooseAnotherFilterOrSearchForSomethingElse')} />
+              </Show>
+              <Show when={moreError()}><p role="alert" class="text-sm text-[var(--color-status-error-fg)]">{moreError()}</p></Show>
+              <Show when={filter() !== 'all' && r().has_more?.[filter() as SearchKind]}>
+                <div><Button disabled={loadingMore()} onClick={() => void loadMore()}>
+                  {loadingMore() ? translate('uiLoading') : moreError() ? translate('uiRetryLoadingResults') : translate('uiLoadMoreResults')}
+                </Button></div>
+              </Show>
             </Show>
           </div>
         )}

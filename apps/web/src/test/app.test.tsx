@@ -15,7 +15,7 @@ describe('App Vibe Music shell & auth redirect', () => {
     window.history.pushState({}, '', '/');
   });
 
-  it('redirects unauthenticated root visits to /login and toggles theme cleanly', async () => {
+  it('redirects unauthenticated root visits to /login without rendering the application header', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       jsonResp(
         { error: { code: 'UNAUTHORIZED', message: 'authentication required', details: [] } },
@@ -27,14 +27,7 @@ describe('App Vibe Music shell & auth redirect', () => {
     expect(
       await screen.findByRole('heading', { name: /Sign in to Vibe Music/i }),
     ).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'System Health' })).toBeInTheDocument();
-
-    const toggle = screen.getByRole('button', { name: /Switch to/i });
-    fireEvent.click(toggle);
-    await waitFor(() => {
-      const meta = document.querySelector('meta[name="color-scheme"]');
-      expect(meta?.getAttribute('content')).toMatch(/^(light|dark)$/);
-    });
+    expect(screen.queryByRole('banner')).not.toBeInTheDocument();
   });
 
   it('renders authenticated home shell with sidebar navigation', async () => {
@@ -90,6 +83,13 @@ describe('App Vibe Music shell & auth redirect', () => {
     expect(await screen.findByText('database')).toBeInTheDocument();
     expect(screen.getByText('migrations')).toBeInTheDocument();
     expect(screen.getByText('Not configured')).toBeInTheDocument();
+
+    const toggle = screen.getByRole('button', { name: /Switch to/i });
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      expect(meta?.getAttribute('content')).toMatch(/^(light|dark)$/);
+    });
   });
 
   it('renders honest error/offline state with retry on probe failure', async () => {

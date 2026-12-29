@@ -86,7 +86,7 @@ func TestCatalogEndpointsAndErrorSanitization(t *testing.T) {
 	if err != nil || track.Title != "Pulse" {
 		t.Fatalf("GetTrack: %+v err=%v", track, err)
 	}
-	search, err := client.Search(ctx, "Pulse", 10)
+	search, err := client.Search(ctx, ports.SearchQuery{Text: "Pulse", Limit: 10})
 	if err != nil || len(search.Tracks) != 1 || len(search.Albums) != 1 || len(search.Artists) != 1 {
 		t.Fatalf("Search: %+v err=%v", search, err)
 	}
@@ -117,6 +117,50 @@ func TestCatalogEndpointsAndErrorSanitization(t *testing.T) {
 	for _, secret := range []string{"secret-user", "secret-password", "u=", "t=", "s="} {
 		if strings.Contains(msg, secret) {
 			t.Fatalf("error leaked secret %q: %s", secret, msg)
+		}
+	}
+}
+
+func TestEnglishSearchAcrossGroups(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("query") != "night drive" || q.Get("songCount") != "25" ||
+			q.Get("albumCount") != "25" || q.Get("artistCount") != "25" {
+			t.Error("English text and all result groups must reach Gonic")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","searchResult3":{
+			"song":[{"id":"t1","title":"Night Drive"}],
+			"album":[{"id":"a1","name":"Night Drive Sessions"}],
+			"artist":[{"id":"ar1","name":"Night Drive Ensemble"}]}}}`))
+	}))
+	defer server.Close()
+	client := NewClient(config.Config{GonicBaseURL: server.URL, GonicUser: "fixture", GonicPassword: "fixture"})
+	result, err := client.Search(t.Context(), ports.SearchQuery{Text: "  NIGHT DRIVE  ", Limit: 24})
+	if err != nil || len(result.Tracks) != 1 || len(result.Albums) != 1 || len(result.Artists) != 1 {
+		t.Fatalf("English search groups: %+v, %v", result, err)
+	}
+}
+
+func TestVietnameseSearchPages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/rest/search3" || q.Get("query") != "duong ve sai gon" ||
+			q.Get("songOffset") != "24" || q.Get("songCount") != "2" ||
+			q.Get("artistCount") != "0" || q.Get("albumCount") != "0" {
+			t.Error("unexpected upstream search parameters")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"25","title":"Đường về Sài Gòn"},{"id":"26","title":"Đường Về Sài Gòn (live)"}]}}}`))
+	}))
+	defer server.Close()
+	client := NewClient(config.Config{GonicBaseURL: server.URL, GonicUser: "fixture", GonicPassword: "fixture"})
+	for _, query := range []string{"ĐƯỜNG VỀ SÀI GÒN", "Duong ve Sai Gon", "Đu\u031bo\u031b\u0300ng ve\u0302\u0300 Sa\u0300i Go\u0300n"} {
+		matches, err := client.Search(t.Context(), ports.SearchQuery{Text: query, Kind: "tracks", Limit: 1, Offset: 24})
+		if err != nil || len(matches.Tracks) != 1 || matches.Tracks[0].Title != "Đường về Sài Gòn" || !matches.HasMore["tracks"] {
+			t.Fatalf("Search(%q) = %+v, %v", query, matches, err)
 		}
 	}
 }

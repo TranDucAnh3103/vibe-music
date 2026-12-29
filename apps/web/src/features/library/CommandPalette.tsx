@@ -1,3 +1,4 @@
+import { t } from '../../lib/i18n';
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import { useNavigate } from '@solidjs/router';
 import { toggleTheme } from '../../lib/theme';
@@ -25,7 +26,7 @@ interface PaletteItem {
   id: string;
   label: string;
   subtitle: string;
-  group: 'Tracks' | 'Albums' | 'Artists' | 'Playlists' | 'Actions';
+  group: string;
   coverArtId?: string | undefined;
   isFav?: boolean;
   icon:
@@ -113,8 +114,8 @@ export function CommandPalette() {
         out.push({
           id: `tr-${tr.id}`,
           label: tr.title,
-          subtitle: `${tr.artist || 'Unknown artist'} · Play`,
-          group: 'Tracks',
+          subtitle: t('playHint', [tr.artist || t('uiUnknownArtist')]),
+          group: t('uiTracks'),
           coverArtId: tr.cover_art_id,
           icon: 'play',
           run: () => {
@@ -127,8 +128,8 @@ export function CommandPalette() {
         out.push({
           id: `al-${al.id}`,
           label: al.name,
-          subtitle: `${al.artist} · Album`,
-          group: 'Albums',
+          subtitle: t('albumHint', [al.artist]),
+          group: t('uiAlbums'),
           coverArtId: al.cover_art_id,
           icon: 'album',
           run: () => {
@@ -141,8 +142,8 @@ export function CommandPalette() {
         out.push({
           id: `ar-${ar.id}`,
           label: ar.name,
-          subtitle: 'Artist',
-          group: 'Artists',
+          subtitle: t('uiArtist'),
+          group: t('uiArtists'),
           coverArtId: ar.cover_art_id,
           icon: 'artist',
           run: () => {
@@ -161,8 +162,8 @@ export function CommandPalette() {
       out.push({
         id: `pl-${pl.id}`,
         label: pl.name,
-        subtitle: `${pl.track_count} tracks · Playlist`,
-        group: 'Playlists',
+        subtitle: t('playlistTrackCount', [pl.track_count]),
+        group: t('uiPlaylists'),
         coverArtId: pl.cover_art_id,
         icon: 'playlist',
         run: () => {
@@ -175,9 +176,9 @@ export function CommandPalette() {
     const actions: PaletteItem[] = [
       {
         id: 'act-favs',
-        label: 'Play Favorites',
-        subtitle: `${musicData.favorites().length} saved tracks`,
-        group: 'Actions',
+        label: t('uiPlayFavorites'),
+        subtitle: t('savedCount', [musicData.favorites().length]),
+        group: t('uiActions'),
         icon: 'heart',
         run: () => {
           const list: PlayableTrack[] = musicData.favorites().map((f) => ({
@@ -196,9 +197,9 @@ export function CommandPalette() {
       },
       {
         id: 'act-queue',
-        label: 'Open Queue',
-        subtitle: `${player.queue().length} tracks queued`,
-        group: 'Actions',
+        label: t('uiOpenQueue2'),
+        subtitle: t('uiQueued2', [player.queue().length]),
+        group: t('uiActions'),
         icon: 'queue',
         run: () => {
           navigate('/queue');
@@ -207,9 +208,9 @@ export function CommandPalette() {
       },
       {
         id: 'act-theme',
-        label: 'Toggle Light / Dark Theme',
-        subtitle: 'Switch glass appearance',
-        group: 'Actions',
+        label: t('uiToggleLightDarkTheme'),
+        subtitle: t('uiSwitchGlassAppearance'),
+        group: t('uiActions'),
         icon: 'theme',
         run: () => {
           toggleTheme();
@@ -218,9 +219,9 @@ export function CommandPalette() {
       },
       {
         id: 'act-sleep',
-        label: 'Set 15 min Sleep Timer',
-        subtitle: 'Fade out and pause playback',
-        group: 'Actions',
+        label: t('uiSet15MinSleepTimer'),
+        subtitle: t('uiFadeOutAndPausePlayback'),
+        group: t('uiActions'),
         icon: 'timer',
         run: () => {
           player.setSleepTimer(15);
@@ -229,9 +230,9 @@ export function CommandPalette() {
       },
       {
         id: 'act-import',
-        label: 'Import Music (Files / YouTube)',
-        subtitle: 'Upload audio folders or queue YouTube MP3s',
-        group: 'Actions',
+        label: t('uiImportMusicFilesYoutube'),
+        subtitle: t('uiUploadAudioFoldersOrQueueYoutube'),
+        group: t('uiActions'),
         icon: 'import',
         run: () => {
           navigate('/import');
@@ -240,9 +241,9 @@ export function CommandPalette() {
       },
       {
         id: 'act-keys',
-        label: 'Keyboard Shortcuts',
-        subtitle: 'View all hotkeys (?)',
-        group: 'Actions',
+        label: t('uiKeyboardShortcuts2'),
+        subtitle: t('uiViewAllHotkeys'),
+        group: t('uiActions'),
         icon: 'keys',
         run: () => {
           close();
@@ -303,7 +304,7 @@ export function CommandPalette() {
   return (
     <ModalDialog
       open={player.commandPaletteOpen()}
-      title="Quick Command"
+      title={t('uiQuickCommand2')}
       onClose={close}
       class="dialog-wide"
     >
@@ -313,28 +314,28 @@ export function CommandPalette() {
           <input
             ref={inputRef}
             type="search"
-            aria-label="Search tracks, playlists, or commands"
+            aria-label={t('uiSearchTracksPlaylistsOrCommands')}
             value={query()}
             onInput={(e) => handleInput(e.currentTarget.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Jump to a track, album, playlist, or command…"
+            placeholder={t('uiJumpToATrackAlbumPlaylistOr')}
             class="form-input rounded-full !pl-10 !pr-4"
           />
         </div>
 
         <Show when={searching()}>
-          <p class="px-2 text-xs text-[var(--color-text-muted)]">Searching library…</p>
+          <p class="px-2 text-xs text-[var(--color-text-muted)]">{t('uiSearchingLibrary')}</p>
         </Show>
 
         <Show
           when={items().length > 0}
           fallback={
             <p class="rounded-xl bg-[var(--color-glass-subtle)]/60 px-4 py-6 text-center text-sm text-[var(--color-text-muted)]">
-              No matching tracks or commands found.
+              {t('uiNoMatchingTracksOrCommandsFound')}
             </p>
           }
         >
-          <ul role="listbox" aria-label="Command results" class="flex max-h-80 flex-col gap-0.5 overflow-y-auto">
+          <ul role="listbox" aria-label={t('uiCommandResults')} class="flex max-h-80 flex-col gap-0.5 overflow-y-auto">
             <For each={items()}>
               {(item, idx) => (
                 <li role="option" aria-selected={idx() === activeIndex()}>
@@ -385,15 +386,15 @@ export function CommandPalette() {
           <span class="flex items-center gap-1.5">
             <kbd class="kbd-pill">&uarr;</kbd>
             <kbd class="kbd-pill">&darr;</kbd>
-            <span>navigate</span>
+            <span>{t('uiNavigate')}</span>
           </span>
           <span class="flex items-center gap-1.5">
             <kbd class="kbd-pill">Enter</kbd>
-            <span>select</span>
+            <span>{t('uiSelect')}</span>
           </span>
           <span class="flex items-center gap-1.5">
             <kbd class="kbd-pill">Esc</kbd>
-            <span>close</span>
+            <span>{t('uiClose2')}</span>
           </span>
         </div>
       </div>

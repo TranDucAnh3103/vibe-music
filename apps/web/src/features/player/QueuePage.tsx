@@ -1,4 +1,5 @@
-import { For, Show, createSignal, onMount } from 'solid-js';
+import { t } from '../../lib/i18n';
+import { createEffect, For, Show, createSignal } from 'solid-js';
 import { formatDuration } from '../../lib/format';
 import { Button } from '../../components/Button';
 import { CoverArt } from '../../components/CoverArt';
@@ -23,9 +24,7 @@ export function QueuePage() {
   const [dragOverIdx, setDragOverIdx] = createSignal<number | null>(null);
   const [reorderMode, setReorderMode] = createSignal(false);
 
-  onMount(() => {
-    document.title = 'Queue | Vibe Music';
-  });
+  createEffect(() => { document.title = `${t('uiQueue')} | Vibe Music`; });
 
   const upNext = () =>
     player
@@ -42,15 +41,18 @@ export function QueuePage() {
             tabindex="-1"
             class="text-2xl font-bold tracking-tight text-[var(--color-text)] sm:text-3xl"
           >
-            Queue
+            {t('uiQueue')}
           </h1>
           <p class="tabular-nums mt-0.5 text-sm text-[var(--color-text-muted)]">
-            {player.queue().length} {player.queue().length === 1 ? 'track' : 'tracks'} queued
+            {player.queue().length} {player.queue().length === 1 ? t('uiTrack') : t('uiTracks2')} {t('uiQueued')}
           </p>
         </div>
 
         <Show when={player.queue().length > 0}>
-          <div class="flex items-center gap-2">
+          <div class="mobile-control-row flex items-center gap-2">
+            <Button size="sm" aria-pressed={player.autoplay()} onClick={() => player.setAutoplay(!player.autoplay())}>
+              {t('autoplay')}
+            </Button>
             <button
               type="button"
               aria-pressed={reorderMode()}
@@ -62,11 +64,11 @@ export function QueuePage() {
               }`}
             >
               <ArrowUpDownIcon class="h-3.5 w-3.5" />
-              <span>{reorderMode() ? 'Done' : 'Edit order'}</span>
+              <span>{reorderMode() ? t('uiDone') : t('uiEditOrder')}</span>
             </button>
             <Button variant="secondary" size="sm" onClick={player.clearQueue}>
               <TrashIcon class="h-4 w-4" />
-              <span>Clear queue</span>
+              <span>{t('uiClearQueue')}</span>
             </Button>
           </div>
         </Show>
@@ -77,19 +79,19 @@ export function QueuePage() {
         fallback={
           <StateView
             kind="empty"
-            title="Your queue is empty"
-            description="Play an album, playlist, or track from Library to start listening."
+            title={t('uiYourQueueIsEmpty')}
+            description={t('uiPlayAnAlbumPlaylistOrTrackFrom')}
           />
         }
       >
         <Show when={player.currentTrack()}>
           {(cur) => (
             <section class="flex flex-col gap-2.5">
-              <h2 class="text-sm font-semibold text-[var(--color-text-muted)]">Now playing</h2>
+              <h2 class="text-sm font-semibold text-[var(--color-text-muted)]">{t('uiNowPlaying2')}</h2>
               <div class="glass-card flex items-center gap-3.5 rounded-2xl p-3">
                 <button
                   type="button"
-                  aria-label={player.isPlaying() ? `Pause ${cur().title}` : `Play ${cur().title}`}
+                  aria-label={player.isPlaying() ? t('uiPause', [cur().title]) : t('uiPlay', [cur().title])}
                   onClick={player.togglePlayPause}
                   class="touch-target pressable inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)]"
                 >
@@ -102,7 +104,7 @@ export function QueuePage() {
                 </button>
                 <CoverArt
                   src={coverArtUrl(cur().cover_art_id, 128)}
-                  alt={`${cur().album || cur().title} cover`}
+                  alt={t('uiCover', [cur().album || cur().title])}
                   size={48}
                   class="h-12 w-12 rounded-xl"
                 />
@@ -111,7 +113,7 @@ export function QueuePage() {
                     {cur().title}
                   </p>
                   <p class="truncate text-xs text-[var(--color-text-muted)]">
-                    {cur().artist || 'Unknown artist'}
+                    {cur().artist || t('uiUnknownArtist')}
                   </p>
                 </div>
                 <EqualizerBars playing={player.isPlaying()} class="text-[var(--color-accent)]" />
@@ -124,12 +126,12 @@ export function QueuePage() {
         </Show>
 
         <section class="flex flex-col gap-2.5">
-          <h2 class="text-sm font-semibold text-[var(--color-text-muted)]">Next up</h2>
+          <h2 class="text-sm font-semibold text-[var(--color-text-muted)]">{t('uiNextUp')}</h2>
           <Show
             when={upNext().length > 0}
             fallback={
               <p class="rounded-2xl bg-[var(--color-glass-subtle)]/40 px-4 py-3 text-sm text-[var(--color-text-muted)]">
-                End of queue reached. Add more tracks or enable repeat.
+                {t('uiEndOfQueueReachedAddMoreTracks')}
               </p>
             }
           >
@@ -138,6 +140,10 @@ export function QueuePage() {
                 {(item) => (
                   <li
                     draggable={true}
+                    onDragEnd={() => {
+                      setDragFromIdx(null);
+                      setDragOverIdx(null);
+                    }}
                     onDragStart={(e) => {
                       setDragFromIdx(item.index);
                       if (e.dataTransfer) {
@@ -170,7 +176,7 @@ export function QueuePage() {
                   >
                     <span
                       aria-hidden="true"
-                      title="Drag to reorder"
+                      title={t('uiDragToReorder')}
                       class="hidden cursor-grab text-[var(--color-text-muted)]/60 hover:text-[var(--color-text)] sm:inline-flex"
                     >
                       <GripVerticalIcon class="h-3.5 w-3.5" />
@@ -178,7 +184,7 @@ export function QueuePage() {
 
                     <button
                       type="button"
-                      aria-label={`Play ${item.track.title}`}
+                      aria-label={t('uiPlay', [item.track.title])}
                       onClick={() => player.playQueueAt(item.index)}
                       class="touch-target pressable inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)]"
                     >
@@ -187,7 +193,7 @@ export function QueuePage() {
 
                     <CoverArt
                       src={coverArtUrl(item.track.cover_art_id, 128)}
-                      alt={`${item.track.album || item.track.title} cover`}
+                      alt={t('uiCover', [item.track.album || item.track.title])}
                       size={40}
                       class="h-10 w-10 rounded-lg"
                     />
@@ -197,7 +203,7 @@ export function QueuePage() {
                         {item.track.title}
                       </p>
                       <p class="truncate text-xs text-[var(--color-text-muted)]">
-                        {item.track.artist || 'Unknown artist'}
+                        {item.track.artist || t('uiUnknownArtist')}
                       </p>
                     </div>
 
@@ -209,7 +215,7 @@ export function QueuePage() {
                       <button
                         type="button"
                         disabled={item.index <= player.currentIndex() + 1}
-                        aria-label={`Move ${item.track.title} up`}
+                        aria-label={t('uiMoveUp', [item.track.title])}
                         onClick={() => player.moveQueueItem(item.index, item.index - 1)}
                         class="touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] disabled:opacity-30"
                       >
@@ -218,7 +224,7 @@ export function QueuePage() {
                       <button
                         type="button"
                         disabled={item.index >= player.queue().length - 1}
-                        aria-label={`Move ${item.track.title} down`}
+                        aria-label={t('uiMoveDown', [item.track.title])}
                         onClick={() => player.moveQueueItem(item.index, item.index + 1)}
                         class="touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] disabled:opacity-30"
                       >
@@ -226,7 +232,7 @@ export function QueuePage() {
                       </button>
                       <button
                         type="button"
-                        aria-label={`Remove ${item.track.title} from queue`}
+                        aria-label={t('uiRemoveFromQueue2', [item.track.title])}
                         onClick={() => player.removeFromQueue(item.index)}
                         class="touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-status-error-bg)] hover:text-[var(--color-status-error-fg)]"
                       >

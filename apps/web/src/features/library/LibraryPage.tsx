@@ -1,4 +1,7 @@
-import { For, Show, createEffect, createSignal, onMount } from 'solid-js';
+import { t, translateText, t as translate } from '../../lib/i18n';
+import { ScrollSentinel } from '../../components/ScrollSentinel';
+import { VirtualCollection } from '../../components/VirtualCollection';
+import { For, Show, createEffect, createResource, createSignal, onCleanup, untrack } from 'solid-js';
 import { A, useSearchParams } from '@solidjs/router';
 import { ApiError } from '../../lib/http';
 import { CoverArt } from '../../components/CoverArt';
@@ -11,11 +14,14 @@ import {
   fetchAlbumDetail,
   fetchAlbums,
   fetchArtists,
+  fetchMusicFolders,
   type Album,
   type AlbumSortType,
   type Artist,
 } from './libraryApi';
 import { MediaCard } from './MediaCard';
+
+const ALBUM_BATCH_SIZE = 24;
 
 const sortOptions: readonly { value: AlbumSortType; label: string }[] = [
   { value: 'newest', label: 'Newest' },
@@ -28,10 +34,11 @@ const sortOptions: readonly { value: AlbumSortType; label: string }[] = [
 
 export function LibraryPage() {
   const player = usePlayer();
-  const [searchParams, setSearchParams] = useSearchParams<{ tab?: string }>();
+  const [searchParams, setSearchParams] = useSearchParams<{ tab?: string; folder?: string }>();
   const [tab, setTab] = createSignal<'albums' | 'artists'>(
     searchParams.tab === 'artists' ? 'artists' : 'albums',
   );
+  const [folders] = createResource(fetchMusicFolders);
   const [view, setView] = createSignal<'grid' | 'list'>('grid');
   const [sort, setSort] = createSignal<AlbumSortType>('newest');
   const [albums, setAlbums] = createSignal<Album[]>([]);
@@ -43,25 +50,63 @@ export function LibraryPage() {
     unavailable?: boolean;
   } | null>(null);
 
-  onMount(() => {
-    document.title = 'Library | Vibe Music';
-  });
+  const [loadingMore, setLoadingMore] = createSignal(false);
+  const [hasMore, setHasMore] = createSignal(false);
+  const [moreError, setMoreError] = createSignal(false);
+  let controller: AbortController | undefined;
+  let nextOffset = 0;
+  const seen = new Set<string>();
+
+  createEffect(() => { document.title = `${t('library')} | Vibe Music`; });
 
   const switchTab = (next: 'albums' | 'artists') => {
     setTab(next);
     setSearchParams({ tab: next === 'artists' ? 'artists' : undefined }, { replace: true });
   };
 
-  const load = async () => {
+  const appendAlbums = async (selectedSort: AlbumSortType, signal: AbortSignal) => {
+    // The server's random sort can repeat entries across pages. Shuffle each
+    // stable alphabetical batch so every album can still be reached.
+    const type = selectedSort === 'random' ? 'alphabeticalByName' : selectedSort;
+    const batch = await fetchAlbums(type, ALBUM_BATCH_SIZE, nextOffset, signal, searchParams.folder);
+    if (signal.aborted) return;
+    nextOffset += batch.length;
+    if (selectedSort === 'random') {
+      for (let i = batch.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [batch[i], batch[j]] = [batch[j]!, batch[i]!];
+      }
+    }
+    const unique = batch.filter(({ id }) => {
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    setAlbums((previous) => [...previous, ...unique]);
+    setHasMore(batch.length === ALBUM_BATCH_SIZE && unique.length > 0);
+  };
+
+  const load = async (selectedTab: 'albums' | 'artists', selectedSort: AlbumSortType) => {
+    controller?.abort();
+    const signal = (controller = new AbortController()).signal;
+    nextOffset = 0;
+    seen.clear();
     setLoading(true);
+    setLoadingMore(false);
+    setHasMore(false);
+    setMoreError(false);
+    setAlbums([]);
+    setArtists([]);
     setError(null);
     try {
-      if (tab() === 'albums') {
-        setAlbums(await fetchAlbums(sort(), 48, 0));
+      if (selectedTab === 'albums') {
+        await appendAlbums(selectedSort, signal);
       } else {
-        setArtists(await fetchArtists());
+        const result = await fetchArtists(signal);
+        if (!signal.aborted) setArtists(result);
       }
     } catch (err) {
+      if (signal.aborted) return;
       if (err instanceof ApiError) {
         setError({
           message: err.message,
@@ -72,15 +117,31 @@ export function LibraryPage() {
         setError({ message: 'Failed to load music library.' });
       }
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
+    }
+  };
+
+  const loadMore = async () => {
+    const signal = controller?.signal;
+    if (!signal || signal.aborted || loadingMore() || !hasMore()) return;
+    setLoadingMore(true);
+    setMoreError(false);
+    try {
+      await appendAlbums(sort(), signal);
+    } catch {
+      if (!signal.aborted) setMoreError(true);
+    } finally {
+      if (!signal.aborted) setLoadingMore(false);
     }
   };
 
   createEffect(() => {
-    void tab();
-    void sort();
-    void load();
+    const selectedTab = tab();
+    if (selectedTab === 'albums') void searchParams.folder;
+    const selectedSort = selectedTab === 'albums' ? sort() : 'newest';
+    untrack(() => void load(selectedTab, selectedSort));
   });
+  onCleanup(() => controller?.abort());
 
   const playAlbumDirect = async (albumId: string) => {
     if (player.currentTrack()?.album_id === albumId) {
@@ -109,10 +170,10 @@ export function LibraryPage() {
             tabindex="-1"
             class="text-2xl font-bold tracking-tight text-[var(--color-text)] sm:text-3xl"
           >
-            Library
+            {t('library')}
           </h1>
           <p class="mt-0.5 text-sm text-[var(--color-text-muted)]">
-            Browse your indexed albums and artists.
+            {translate('uiBrowseYourIndexedAlbumsAndArtists')}
           </p>
         </div>
 
@@ -129,7 +190,7 @@ export function LibraryPage() {
               }`}
             >
               <DiscIcon class="h-3.5 w-3.5" />
-              <span>Albums</span>
+              <span>{t('uiAlbums')}</span>
             </button>
             <button
               type="button"
@@ -142,14 +203,14 @@ export function LibraryPage() {
               }`}
             >
               <UserIcon class="h-3.5 w-3.5" />
-              <span>Artists</span>
+              <span>{t('uiArtists')}</span>
             </button>
           </div>
 
           <div class="glass-pill hidden items-center gap-0.5 rounded-full p-1 sm:flex">
             <button
               type="button"
-              aria-label="Grid view"
+              aria-label={t('uiGridView')}
               aria-pressed={view() === 'grid'}
               onClick={() => setView('grid')}
               class={`pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full ${
@@ -162,7 +223,7 @@ export function LibraryPage() {
             </button>
             <button
               type="button"
-              aria-label="List view"
+              aria-label={t('uiListView')}
               aria-pressed={view() === 'list'}
               onClick={() => setView('list')}
               class={`pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full ${
@@ -177,8 +238,18 @@ export function LibraryPage() {
         </div>
       </div>
 
+      <Show when={tab() === 'albums' && !folders.error && (folders()?.length ?? 0) > 1}>
+        <label class="flex w-fit items-center gap-2 text-sm">
+          <span>{t('libraryFolder')}</span>
+          <select aria-label={t('librarySelectLabel')} class="form-input" value={searchParams.folder ?? ''} onChange={(event) =>
+            setSearchParams({ folder: event.currentTarget.value || undefined }, { replace: true })}>
+            <option value="">{t('allLibraries')}</option>
+            <For each={folders()}>{(folder) => <option value={folder.id}>{folder.name}</option>}</For>
+          </select>
+        </label>
+      </Show>
       <Show when={tab() === 'albums'}>
-        <div class="no-scrollbar scroll-fade-x flex items-center gap-2 overflow-x-auto pr-4 pb-0.5 sm:pr-0">
+        <div class="mobile-control-row flex items-center gap-2 overflow-x-auto pb-1">
           <For each={sortOptions}>
             {(opt) => (
               <button
@@ -191,7 +262,7 @@ export function LibraryPage() {
                     : 'glass-pill text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)]'
                 }`}
               >
-                {opt.label}
+                {translateText(opt.label)}
               </button>
             )}
           </For>
@@ -201,8 +272,8 @@ export function LibraryPage() {
       <Show when={loading()}>
         <StateView
           kind="loading"
-          title="Loading library"
-          description="Fetching media catalog from your server."
+          title={translate('uiLoadingLibrary')}
+          description={translate('uiFetchingMediaCatalogFromYourServer')}
         />
       </Show>
 
@@ -210,14 +281,14 @@ export function LibraryPage() {
         {(e) => (
           <StateView
             kind={e().unavailable ? 'empty' : 'error'}
-            title={e().unavailable ? 'Media server not connected' : 'Could not load library'}
+            title={e().unavailable ? translate('uiMediaServerNotConnected') : translate('uiCouldNotLoadLibrary')}
             description={
               e().unavailable
-                ? 'Configure Gonic connection details on the backend and run a library scan from Settings.'
+                ? translate('uiConfigureGonicConnectionDetailsOnTheBackend')
                 : e().message
             }
             requestId={e().reqId}
-            onRetry={() => void load()}
+            onRetry={() => void load(tab(), sort())}
           />
         )}
       </Show>
@@ -228,68 +299,83 @@ export function LibraryPage() {
           fallback={
             <StateView
               kind="empty"
-              title="No albums found"
-              description="Add music files to your library folder and trigger a library scan in Settings."
+              title={translate('uiNoAlbumsFound')}
+              description={translate('uiAddMusicFilesToYourLibraryFolder')}
             />
           }
         >
           <Show
             when={view() === 'grid'}
             fallback={
-              <ul class="divide-y divide-[var(--color-glass-border)]/50 rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
-                <For each={albums()}>
-                  {(al) => (
-                    <li>
-                      <A
-                        href={`/albums/${encodeURIComponent(al.id)}`}
-                        class="pressable flex items-center gap-3.5 rounded-xl px-3 py-2.5 hover:bg-[var(--color-glass-subtle)]"
-                      >
-                        <CoverArt
-                          src={coverArtUrl(al.cover_art_id, 128)}
-                          alt={`${al.name} cover`}
-                          size={48}
-                          class="h-12 w-12 rounded-lg"
-                        />
-                        <div class="min-w-0 flex-1">
-                          <p class="truncate text-sm font-semibold text-[var(--color-text)]">
-                            {al.name}
-                          </p>
-                          <p class="truncate text-xs text-[var(--color-text-muted)]">
-                            {al.artist || 'Unknown artist'}
-                            <Show when={al.year}>
-                              <span> &middot; {al.year}</span>
-                            </Show>
-                          </p>
-                        </div>
-                        <span class="tabular-nums text-xs text-[var(--color-text-muted)]">
-                          {al.song_count} tracks
-                        </span>
-                      </A>
-                    </li>
-                  )}
-                </For>
-              </ul>
+              <VirtualCollection as="ul" items={albums()} class="divide-y divide-[var(--color-glass-border)]/50 rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
+                {(al) => (
+                  <li>
+                    <A
+                      href={`/albums/${encodeURIComponent(al.id)}`}
+                      class="pressable flex items-center gap-3.5 rounded-xl px-3 py-2.5 hover:bg-[var(--color-glass-subtle)]"
+                    >
+                      <CoverArt
+                        src={coverArtUrl(al.cover_art_id, 128)}
+                        alt={translate('uiCover', [al.name])}
+                        size={48}
+                        class="h-12 w-12 rounded-lg"
+                      />
+                      <div class="min-w-0 flex-1">
+                        <p class="truncate text-sm font-semibold text-[var(--color-text)]">
+                          {al.name}
+                        </p>
+                        <p class="truncate text-xs text-[var(--color-text-muted)]">
+                          {al.artist || translate('uiUnknownArtist')}
+                          <Show when={al.year}>
+                            <span> &middot; {al.year}</span>
+                          </Show>
+                        </p>
+                      </div>
+                      <span class="tabular-nums text-xs text-[var(--color-text-muted)]">
+                        {al.song_count} {translate('uiTracks2')}
+                      </span>
+                    </A>
+                  </li>
+                )}
+              </VirtualCollection>
             }
           >
-            <div class="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4">
-              <For each={albums()}>
-                {(al) => (
-                  <MediaCard
-                    href={`/albums/${encodeURIComponent(al.id)}`}
-                    title={al.name}
-                    subtitle={
-                      al.year
-                        ? `${al.artist || 'Unknown artist'} · ${al.year}`
-                        : al.artist || 'Unknown artist'
-                    }
-                    coverArtId={al.cover_art_id}
-                    variant="album"
-                    isPlaying={player.currentTrack()?.album_id === al.id && player.isPlaying()}
-                    onPlay={() => void playAlbumDirect(al.id)}
-                  />
-                )}
-              </For>
-            </div>
+            <VirtualCollection grid items={albums()} class="grid gap-4">
+              {(al) => (
+                <MediaCard
+                  href={`/albums/${encodeURIComponent(al.id)}`}
+                  title={al.name}
+                  subtitle={
+                    al.year
+                      ? `${al.artist || t('uiUnknownArtist')} · ${al.year}`
+                      : al.artist || t('uiUnknownArtist')
+                  }
+                  coverArtId={al.cover_art_id}
+                  variant="album"
+                  isPlaying={player.currentTrack()?.album_id === al.id && player.isPlaying()}
+                  onPlay={() => void playAlbumDirect(al.id)}
+                />
+              )}
+            </VirtualCollection>
+          </Show>
+          <Show when={hasMore()}>
+            <Show when={loadingMore()}>
+              <p role="status" class="py-2 text-center text-sm text-[var(--color-text-muted)]">
+                {t('uiLoadingMoreAlbums')}
+              </p>
+            </Show>
+            <Show when={!loadingMore() && !moreError() && typeof IntersectionObserver !== 'undefined'}>
+              <ScrollSentinel onReach={() => void loadMore()} />
+            </Show>
+            <Show when={moreError() || (!loadingMore() && typeof IntersectionObserver === 'undefined')}>
+              <button
+                type="button"
+                class="glass-pill pressable self-center rounded-full px-4 py-2 text-sm"
+                onClick={() => void loadMore()}
+              >
+                {moreError() ? translate('uiRetryLoadingAlbums') : translate('uiLoadMoreAlbums')}
+              </button>
+            </Show>
           </Show>
         </Show>
       </Show>
@@ -300,56 +386,52 @@ export function LibraryPage() {
           fallback={
             <StateView
               kind="empty"
-              title="No artists found"
-              description="Run a library scan in Settings once audio files are available."
+              title={translate('uiNoArtistsFound')}
+              description={translate('uiRunALibraryScanInSettingsOnce')}
             />
           }
         >
           <Show
             when={view() === 'grid'}
             fallback={
-              <ul class="divide-y divide-[var(--color-glass-border)]/50 rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
-                <For each={artists()}>
-                  {(ar) => (
-                    <li>
-                      <A
-                        href={`/artists/${encodeURIComponent(ar.id)}`}
-                        class="pressable flex items-center gap-3.5 rounded-xl px-3 py-2.5 hover:bg-[var(--color-glass-subtle)]"
-                      >
-                        <CoverArt
-                          src={coverArtUrl(ar.cover_art_id, 128)}
-                          alt={ar.name}
-                          size={48}
-                          class="h-12 w-12 rounded-full"
-                        />
-                        <div class="min-w-0 flex-1">
-                          <p class="truncate text-sm font-semibold text-[var(--color-text)]">
-                            {ar.name}
-                          </p>
-                          <p class="tabular-nums text-xs text-[var(--color-text-muted)]">
-                            {ar.album_count} {ar.album_count === 1 ? 'album' : 'albums'}
-                          </p>
-                        </div>
-                      </A>
-                    </li>
-                  )}
-                </For>
-              </ul>
+              <VirtualCollection as="ul" items={artists()} class="divide-y divide-[var(--color-glass-border)]/50 rounded-2xl bg-[var(--color-glass-subtle)]/35 p-2">
+                {(ar) => (
+                  <li>
+                    <A
+                      href={`/artists/${encodeURIComponent(ar.id)}`}
+                      class="pressable flex items-center gap-3.5 rounded-xl px-3 py-2.5 hover:bg-[var(--color-glass-subtle)]"
+                    >
+                      <CoverArt
+                        src={coverArtUrl(ar.cover_art_id, 128)}
+                        alt={ar.name}
+                        size={48}
+                        class="h-12 w-12 rounded-full"
+                      />
+                      <div class="min-w-0 flex-1">
+                        <p class="truncate text-sm font-semibold text-[var(--color-text)]">
+                          {ar.name}
+                        </p>
+                        <p class="tabular-nums text-xs text-[var(--color-text-muted)]">
+                          {ar.album_count} {ar.album_count === 1 ? translate('uiAlbum2') : translate('uiAlbums2')}
+                        </p>
+                      </div>
+                    </A>
+                  </li>
+                )}
+              </VirtualCollection>
             }
           >
-            <div class="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4">
-              <For each={artists()}>
-                {(ar) => (
-                  <MediaCard
-                    href={`/artists/${encodeURIComponent(ar.id)}`}
-                    title={ar.name}
-                    subtitle={`${ar.album_count} ${ar.album_count === 1 ? 'album' : 'albums'}`}
-                    coverArtId={ar.cover_art_id}
-                    variant="artist"
-                  />
-                )}
-              </For>
-            </div>
+            <VirtualCollection grid items={artists()} class="grid gap-4">
+              {(ar) => (
+                <MediaCard
+                  href={`/artists/${encodeURIComponent(ar.id)}`}
+                  title={ar.name}
+                  subtitle={`${ar.album_count} ${ar.album_count === 1 ? 'album' : 'albums'}`}
+                  coverArtId={ar.cover_art_id}
+                  variant="artist"
+                />
+              )}
+            </VirtualCollection>
           </Show>
         </Show>
       </Show>

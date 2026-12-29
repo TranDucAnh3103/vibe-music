@@ -1,3 +1,5 @@
+import { t } from '../../lib/i18n';
+import { createExitPresence } from '../../lib/motion';
 import {
   Show,
   createContext,
@@ -22,7 +24,7 @@ import {
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
-import { searchLibrary } from './libraryApi';
+import { relatedTracks } from './relatedTracks';
 import { useMusicData } from './musicDataContext';
 
 interface MenuState {
@@ -56,9 +58,14 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
 
   const [menu, setMenu] = createSignal<MenuState | null>(null);
   const [playlistTarget, setPlaylistTarget] = createSignal<PlayableTrack | null>(null);
+  const presence = createExitPresence(menu);
   let menuRef: HTMLDivElement | undefined;
+  let opener: HTMLElement | null = null;
 
-  const close = () => setMenu(null);
+  const close = () => {
+    if (menuRef?.contains(document.activeElement)) opener?.focus({ preventScroll: true });
+    setMenu(null);
+  };
 
   const openTrackMenu = (
     track: PlayableTrack,
@@ -71,13 +78,16 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
     const x = Math.max(8, Math.min(position.x, vw - menuW - 8));
     const y = Math.max(8, Math.min(position.y, vh - menuH - 8));
+    if (!menuRef?.contains(document.activeElement)) {
+      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
     setMenu({ track, queueContext, x, y });
   };
 
   createEffect(() => {
     if (!menu()) return;
     // Focus first item once mounted for keyboard parity.
-    window.setTimeout(() => {
+    const focusTimer = window.setTimeout(() => {
       menuRef?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
     }, 0);
 
@@ -119,6 +129,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     window.addEventListener('keydown', onKey);
     window.addEventListener('scroll', onScroll, true);
     onCleanup(() => {
+      window.clearTimeout(focusTimer);
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('scroll', onScroll, true);
@@ -131,7 +142,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     }`;
     try {
       await navigator.clipboard.writeText(text);
-      toast.showToast('Copied track info');
+      toast.showToast(t('uiCopiedTrackInfo'));
     } catch {
       toast.showToast({ message: 'Clipboard unavailable', tone: 'warn' });
     }
@@ -140,27 +151,10 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
 
   const handleTrackRadio = async (track: PlayableTrack) => {
     close();
-    const seedQuery = track.artist || track.title;
     try {
-      const res = await searchLibrary(seedQuery, 15);
-      const radio: PlayableTrack[] = [track];
-      const seen = new Set([track.id]);
-      for (const tr of res.tracks) {
-        if (seen.has(tr.id)) continue;
-        seen.add(tr.id);
-        radio.push({
-          id: tr.id,
-          title: tr.title,
-          artist: tr.artist,
-          album: tr.album,
-          album_id: tr.album_id,
-          cover_art_id: tr.cover_art_id,
-          duration_sec: tr.duration_sec,
-        });
-        if (radio.length >= 12) break;
-      }
+      const radio = [track, ...await relatedTracks(track)];
       player.playTrack(track, radio);
-      toast.showToast(`Started radio from "${track.title}" (${radio.length} tracks)`);
+      toast.showToast(t('uiStartedRadioFromTracks', [track.title, radio.length]));
     } catch {
       player.playTrack(track);
       toast.showToast({ message: 'Could not expand radio queue right now.', tone: 'warn' });
@@ -176,14 +170,17 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     >
       {props.children}
 
-      <Show when={menu()}>
+      <Show when={presence.value()}>
         {(m) => {
           const liked = () => musicData.isFavorite(m().track.id);
           return (
             <div
               ref={menuRef}
               role="menu"
-              aria-label={`Actions for ${m().track.title}`}
+              inert={presence.leaving()}
+              aria-hidden={presence.leaving() ? 'true' : undefined}
+              data-leaving={presence.leaving() ? 'true' : undefined}
+              aria-label={t('uiActionsFor', [m().track.title])}
               class="context-menu glass-floating fixed flex flex-col gap-0.5 text-sm text-[var(--color-text)]"
               style={{ left: `${m().x}px`, top: `${m().y}px` }}
             >
@@ -197,7 +194,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
                 class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
               >
                 <PlayIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />
-                <span>Play now</span>
+                <span>{t('uiPlayNow')}</span>
               </button>
 
               <button
@@ -205,13 +202,13 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
                 role="menuitem"
                 onClick={() => {
                   player.playNext(m().track);
-                  toast.showToast(`Playing "${m().track.title}" next`);
+                  toast.showToast(t('uiPlayingNext', [m().track.title]));
                   close();
                 }}
                 class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
               >
                 <QueueIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />
-                <span>Play next</span>
+                <span>{t('uiPlayNext')}</span>
               </button>
 
               <button
@@ -219,13 +216,13 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
                 role="menuitem"
                 onClick={() => {
                   player.addToQueue(m().track);
-                  toast.showToast(`Added "${m().track.title}" to queue`);
+                  toast.showToast(t('uiAddedToQueue', [m().track.title]));
                   close();
                 }}
                 class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
               >
                 <PlusIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />
-                <span>Add to queue</span>
+                <span>{t('uiAddToQueue')}</span>
               </button>
 
               <button
@@ -235,7 +232,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
                 class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
               >
                 <RadioIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />
-                <span>Start track radio</span>
+                <span>{t('uiStartTrackRadio')}</span>
               </button>
 
               <hr aria-hidden="true" class="my-1 border-[var(--color-glass-border)]/70" />
@@ -263,7 +260,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
                 >
                   <HeartFilledIcon class="h-4 w-4 shrink-0 text-[var(--color-accent-warm)]" />
                 </Show>
-                <span>{liked() ? 'Remove from Favorites' : 'Save to Favorites'}</span>
+                <span>{liked() ? t('uiRemoveFromFavorites') : t('uiSaveToFavorites')}</span>
               </button>
 
               <button
@@ -277,7 +274,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
                 class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
               >
                 <PlusIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />
-                <span>Add to playlist…</span>
+                <span>{t('uiAddToPlaylist')}</span>
               </button>
 
               <hr aria-hidden="true" class="my-1 border-[var(--color-glass-border)]/70" />
@@ -294,7 +291,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
                     class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
                   >
                     <DiscIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />
-                    <span>Go to album</span>
+                    <span>{t('uiGoToAlbum')}</span>
                   </button>
                 )}
               </Show>
@@ -306,7 +303,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
                 class="flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left hover:bg-[var(--color-glass-subtle)] focus-visible:bg-[var(--color-glass-subtle)]"
               >
                 <CopyIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />
-                <span>Copy track info</span>
+                <span>{t('uiCopyTrackInfo')}</span>
               </button>
             </div>
           );

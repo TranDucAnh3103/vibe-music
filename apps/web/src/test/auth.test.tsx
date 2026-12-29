@@ -45,6 +45,7 @@ describe('Auth UI & CSRF API contract', () => {
     });
 
     render(() => <App />);
+    expect(screen.queryByRole('banner')).not.toBeInTheDocument();
     const passInput = (await screen.findByLabelText('Password')) as HTMLInputElement;
     const toggleBtn = screen.getByRole('button', { name: 'Show password' });
     expect(passInput.type).toBe('password');
@@ -54,7 +55,7 @@ describe('Auth UI & CSRF API contract', () => {
     expect(passInput.type).toBe('text');
     expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
 
-    fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'owner' } });
+    fireEvent.input(screen.getByLabelText('Username or recovery email'), { target: { value: 'owner' } });
     fireEvent.input(passInput, { target: { value: 'wrong-password-123' } });
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
 
@@ -113,7 +114,7 @@ describe('Auth UI & CSRF API contract', () => {
     });
 
     render(() => <App />);
-    fireEvent.input(await screen.findByLabelText('Username'), { target: { value: 'owner' } });
+    fireEvent.input(await screen.findByLabelText('Username or recovery email'), { target: { value: 'owner' } });
     fireEvent.input(screen.getByLabelText('Password'), { target: { value: 'strong-pass-123' } });
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
 

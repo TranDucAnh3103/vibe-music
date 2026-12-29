@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -36,6 +37,11 @@ func NewImportHandlers(svc ports.ImportService, maxUploadBytes int64, log *slog.
 func (h *ImportHandlers) mapErr(w http.ResponseWriter, r *http.Request, op string, err error) {
 	if errors.Is(err, ports.ErrNotFound) {
 		WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "import job not found")
+		return
+	}
+	if errors.Is(err, ports.ErrImportQueueFull) {
+		message := fmt.Sprintf("The batch does not fit in the %d-item import queue. Wait for jobs to finish or submit fewer files or links.", ports.MaxPendingImports)
+		WriteError(w, r, http.StatusConflict, "IMPORT_QUEUE_FULL", message)
 		return
 	}
 	if errors.Is(err, ports.ErrStorageQuotaExceeded) {

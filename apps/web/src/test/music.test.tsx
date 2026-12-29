@@ -149,7 +149,7 @@ describe('Vibe Music full-product flows', () => {
     fireEvent.input(input, { target: { value: 'Pulse' } });
     fireEvent.submit(input.closest('form')!);
 
-    expect(await screen.findByText('Tracks')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Tracks' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Top result' })).toBeInTheDocument();
     expect(screen.getAllByText('Pulse').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Night Drive').length).toBeGreaterThanOrEqual(2);

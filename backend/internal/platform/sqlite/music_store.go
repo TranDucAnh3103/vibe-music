@@ -97,7 +97,7 @@ func (s *MusicStore) RemoveFavorite(ctx context.Context, userID, trackID string)
 func (s *MusicStore) ListPlaylists(ctx context.Context, userID string) ([]ports.Playlist, error) {
 	rows, err := s.db.Reader.QueryContext(ctx, `
 		SELECT
-			p.id, p.name, p.description, p.created_at, p.updated_at,
+			p.id, p.name, p.description, p.created_at, p.updated_at, p.kind,
 			(SELECT COUNT(1) FROM playlist_tracks pt WHERE pt.playlist_id = p.id) AS track_count,
 			COALESCE((SELECT pt.cover_art_id FROM playlist_tracks pt WHERE pt.playlist_id = p.id AND pt.cover_art_id <> '' ORDER BY pt.position ASC LIMIT 1), '') AS cover_art_id
 		FROM playlists p
@@ -116,7 +116,7 @@ func (s *MusicStore) ListPlaylists(ctx context.Context, userID string) ([]ports.
 			created string
 			updated string
 		)
-		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &created, &updated, &p.TrackCount, &p.CoverArtID); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &created, &updated, &p.Kind, &p.TrackCount, &p.CoverArtID); err != nil {
 			return nil, fmt.Errorf("scan playlist: %w", err)
 		}
 		if p.CreatedAt, err = parseTS(created); err != nil {
@@ -146,6 +146,7 @@ func (s *MusicStore) CreatePlaylist(ctx context.Context, userID, id, name, descr
 	}
 	return &ports.Playlist{
 		ID:          id,
+		Kind:        "music",
 		Name:        name,
 		Description: description,
 		TrackCount:  0,
@@ -162,11 +163,11 @@ func (s *MusicStore) GetPlaylist(ctx context.Context, userID, playlistID string)
 		updated string
 	)
 	err := s.db.Reader.QueryRowContext(ctx, `
-		SELECT id, name, description, created_at, updated_at
+		SELECT id, name, description, created_at, updated_at, kind
 		FROM playlists
 		WHERE id = ? AND user_id = ?
 		LIMIT 1
-	`, playlistID, userID).Scan(&p.ID, &p.Name, &p.Description, &created, &updated)
+	`, playlistID, userID).Scan(&p.ID, &p.Name, &p.Description, &created, &updated, &p.Kind)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ports.ErrNotFound
@@ -401,7 +402,7 @@ func (s *MusicStore) ReorderPlaylistTracks(ctx context.Context, userID, playlist
 }
 
 // ListHistory returns the caller's most recent played tracks.
-func (s *MusicStore) ListHistory(ctx context.Context, userID string, limit int) ([]ports.HistoryEntry, error) {
+func (s *MusicStore) ListHistory(ctx context.Context, userID string, limit, offset int) ([]ports.HistoryEntry, error) {
 	if limit < 1 || limit > 100 {
 		limit = 30
 	}
@@ -410,8 +411,8 @@ func (s *MusicStore) ListHistory(ctx context.Context, userID string, limit int) 
 		FROM play_history
 		WHERE user_id = ?
 		ORDER BY played_at DESC, id DESC
-		LIMIT ?
-	`, userID, limit)
+		LIMIT ? OFFSET ?
+	`, userID, limit, max(0, offset))
 	if err != nil {
 		return nil, fmt.Errorf("list play history: %w", err)
 	}

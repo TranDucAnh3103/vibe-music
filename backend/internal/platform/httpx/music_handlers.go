@@ -348,7 +348,8 @@ func (h *MusicHandlers) HandleListHistory(w http.ResponseWriter, r *http.Request
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	items, err := h.store.ListHistory(r.Context(), principal.UserID, limit)
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	items, err := h.store.ListHistory(r.Context(), principal.UserID, limit, offset)
 	if err != nil {
 		h.internalErr(w, r, "list_history", err)
 		return

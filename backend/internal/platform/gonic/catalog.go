@@ -60,6 +60,12 @@ type subsonicEnvelope struct {
 			Code    int    `json:"code"`
 			Message string `json:"message"`
 		} `json:"error"`
+		MusicFolders *struct {
+			Items []struct {
+				ID   flexString `json:"id"`
+				Name string     `json:"name"`
+			} `json:"musicFolder"`
+		} `json:"musicFolders"`
 		Artists      *subsonicArtists `json:"artists"`
 		Artist       *subsonicArtist  `json:"artist"`
 		AlbumList2   *subsonicAlbums  `json:"albumList2"`
@@ -232,6 +238,9 @@ func (c *Client) GetAlbumList(ctx context.Context, query ports.AlbumListQuery) (
 	q.Set("type", listType)
 	q.Set("size", strconv.Itoa(size))
 	q.Set("offset", strconv.Itoa(offset))
+	if query.FolderID != "" {
+		q.Set("musicFolderId", query.FolderID)
+	}
 	env, err := c.doSubsonicJSON(ctx, "/rest/getAlbumList2", q)
 	if err != nil {
 		return nil, err
@@ -290,47 +299,69 @@ func (c *Client) GetTrack(ctx context.Context, trackID string) (*ports.Track, er
 	return &tr, nil
 }
 
+// foldVietnamese supports both precomposed and decomposed Vietnamese queries
+// against the transliterated titles already indexed by Gonic.
+func foldVietnamese(query string) string {
+	groups := [...]string{"àáạảãâầấậẩẫăằắặẳẵ", "èéẹẻẽêềếệểễ", "ìíịỉĩ", "òóọỏõôồốộổỗơờớợởỡ", "ùúụủũưừứựửữ", "ỳýỵỷỹ", "đ"}
+	return strings.Map(func(r rune) rune {
+		switch r {
+		case '\u0300', '\u0301', '\u0302', '\u0303', '\u0306', '\u0309', '\u031b', '\u0323':
+			return -1
+		}
+		for index, group := range groups {
+			if strings.ContainsRune(group, r) {
+				return rune("aeiouyd"[index])
+			}
+		}
+		return r
+	}, strings.ToLower(query))
+}
+
 // Search implements ports.MediaCatalogPort via /rest/search3.
-func (c *Client) Search(ctx context.Context, query string, limit int) (*ports.SearchResult, error) {
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return &ports.SearchResult{
-			Artists: []ports.Artist{},
-			Albums:  []ports.Album{},
-			Tracks:  []ports.Track{},
-		}, nil
+func (c *Client) Search(ctx context.Context, query ports.SearchQuery) (*ports.SearchResult, error) {
+	res := &ports.SearchResult{
+		Artists: []ports.Artist{}, Albums: []ports.Album{}, Tracks: []ports.Track{}, HasMore: map[string]bool{},
 	}
+	text := strings.TrimSpace(foldVietnamese(query.Text))
+	if text == "" {
+		return res, nil
+	}
+	limit := query.Limit
 	if limit < 1 {
 		limit = 20
-	} else if limit > 50 {
-		limit = 50
 	}
-
-	q := url.Values{}
-	q.Set("query", query)
-	q.Set("artistCount", strconv.Itoa(limit))
-	q.Set("albumCount", strconv.Itoa(limit))
-	q.Set("songCount", strconv.Itoa(limit))
+	limit = min(50, limit)
+	q := url.Values{"query": {text}}
+	for _, group := range [][2]string{{"artists", "artist"}, {"albums", "album"}, {"tracks", "song"}} {
+		count := 0
+		if query.Kind == "" || query.Kind == group[0] {
+			count = limit + 1
+			q.Set(group[1]+"Offset", strconv.Itoa(max(0, query.Offset)))
+		}
+		q.Set(group[1]+"Count", strconv.Itoa(count))
+	}
 	env, err := c.doSubsonicJSON(ctx, "/rest/search3", q)
 	if err != nil {
 		return nil, err
 	}
-
-	res := &ports.SearchResult{
-		Artists: []ports.Artist{},
-		Albums:  []ports.Album{},
-		Tracks:  []ports.Track{},
-	}
-	if env.SubsonicResponse.SearchResult != nil {
-		sr := env.SubsonicResponse.SearchResult
-		for _, a := range sr.Artist {
-			res.Artists = append(res.Artists, mapArtist(a))
+	if sr := env.SubsonicResponse.SearchResult; sr != nil {
+		if query.Kind == "" || query.Kind == "artists" {
+			res.HasMore["artists"] = len(sr.Artist) > limit
+			for _, a := range sr.Artist[:min(len(sr.Artist), limit)] {
+				res.Artists = append(res.Artists, mapArtist(a))
+			}
 		}
-		for _, al := range sr.Album {
-			res.Albums = append(res.Albums, mapAlbum(al))
+		if query.Kind == "" || query.Kind == "albums" {
+			res.HasMore["albums"] = len(sr.Album) > limit
+			for _, album := range sr.Album[:min(len(sr.Album), limit)] {
+				res.Albums = append(res.Albums, mapAlbum(album))
+			}
 		}
-		for _, s := range sr.Song {
-			res.Tracks = append(res.Tracks, mapTrack(s))
+		if query.Kind == "" || query.Kind == "tracks" {
+			res.HasMore["tracks"] = len(sr.Song) > limit
+			for _, track := range sr.Song[:min(len(sr.Song), limit)] {
+				res.Tracks = append(res.Tracks, mapTrack(track))
+			}
 		}
 	}
 	return res, nil
@@ -461,4 +492,18 @@ func mapTrack(s subsonicSong) ports.Track {
 		Year:        s.Year,
 		Genre:       s.Genre,
 	}
+}
+
+func (c *Client) GetMusicFolders(ctx context.Context) ([]ports.MusicFolder, error) {
+	env, err := c.doSubsonicJSON(ctx, "/rest/getMusicFolders", url.Values{})
+	if err != nil {
+		return nil, err
+	}
+	folders := make([]ports.MusicFolder, 0)
+	if data := env.SubsonicResponse.MusicFolders; data != nil {
+		for _, folder := range data.Items {
+			folders = append(folders, ports.MusicFolder{ID: string(folder.ID), Name: folder.Name})
+		}
+	}
+	return folders, nil
 }

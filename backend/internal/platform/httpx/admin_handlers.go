@@ -25,14 +25,15 @@ func decodeStrictJSON(r *http.Request, dst any) error {
 
 // AccountHandlers exposes authenticated self-service account & admin user endpoints.
 type AccountHandlers struct {
-	service *identity.Service
-	log     *slog.Logger
+	emailAuth *identity.EmailAuth
+	service   *identity.Service
+	log       *slog.Logger
 }
 
 // NewAccountHandlers constructs handlers for password change, session listing/revoking,
 // and admin family account management.
-func NewAccountHandlers(svc *identity.Service, log *slog.Logger) *AccountHandlers {
-	return &AccountHandlers{service: svc, log: log}
+func NewAccountHandlers(svc *identity.Service, log *slog.Logger, emailAuth *identity.EmailAuth) *AccountHandlers {
+	return &AccountHandlers{service: svc, log: log, emailAuth: emailAuth}
 }
 
 type changePasswordRequest struct {
@@ -132,6 +133,7 @@ func (h *AccountHandlers) HandleListUsers(w http.ResponseWriter, r *http.Request
 }
 
 type createUserRequest struct {
+	Email    string `json:"email"`
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Role     string `json:"role"`
@@ -149,7 +151,7 @@ func (h *AccountHandlers) HandleCreateUser(w http.ResponseWriter, r *http.Reques
 		role = identity.RoleMember
 	}
 
-	user, err := h.service.CreateUser(r.Context(), req.Username, req.Password, role)
+	user, err := h.emailAuth.CreateUser(r.Context(), req.Username, req.Password, role, req.Email)
 	if err != nil {
 		switch {
 		case errors.Is(err, identity.ErrHasherBusy):
@@ -157,6 +159,10 @@ func (h *AccountHandlers) HandleCreateUser(w http.ResponseWriter, r *http.Reques
 			WriteError(w, r, http.StatusServiceUnavailable, "AUTH_BUSY", "authentication service busy; retry shortly")
 		case errors.Is(err, identity.ErrInvalidUsername), errors.Is(err, identity.ErrWeakPassword), errors.Is(err, identity.ErrInvalidRole):
 			WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		case errors.Is(err, identity.ErrMailUnavailable):
+			WriteError(w, r, http.StatusServiceUnavailable, "MAIL_UNAVAILABLE", err.Error())
+		case errors.Is(err, identity.ErrInvalidEmail):
+			WriteError(w, r, http.StatusBadRequest, "INVALID_EMAIL", err.Error())
 		case errors.Is(err, identity.ErrUserExists):
 			WriteError(w, r, http.StatusConflict, "USER_EXISTS", err.Error())
 		default:

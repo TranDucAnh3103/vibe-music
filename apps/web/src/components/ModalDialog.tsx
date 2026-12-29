@@ -1,3 +1,4 @@
+import { t } from '../lib/i18n';
 import { createEffect, createUniqueId, onCleanup, type JSX } from 'solid-js';
 import { XIcon } from './Icons';
 
@@ -82,9 +83,9 @@ export function ModalDialog(props: ModalDialogProps) {
           </h1>
           <button
             type="button"
-            aria-label="Close dialog"
+            aria-label={t('uiCloseDialog')}
             onClick={() => dialogRef?.close()}
-            class="touch-target inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
+            class="touch-target pressable inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
           >
             <XIcon class="h-4 w-4" />
           </button>

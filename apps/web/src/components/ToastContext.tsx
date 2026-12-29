@@ -1,3 +1,4 @@
+import { localizeError, translateText, t } from '../lib/i18n';
 import {
   For,
   Show,
@@ -8,6 +9,7 @@ import {
   type Accessor,
   type JSX,
 } from 'solid-js';
+import { exitMotionMs } from '../lib/motion';
 import { XIcon } from './Icons';
 
 export interface ToastOptions {
@@ -40,6 +42,7 @@ const ToastContext = createContext<ToastContextValue>();
 export function ToastProvider(props: { children: JSX.Element }) {
   const [toasts, setToasts] = createSignal<ToastItem[]>([]);
   const [liveMsg, setLiveMsg] = createSignal('');
+  const [leaving, setLeaving] = createSignal<ReadonlySet<number>>(new Set());
   const timers = new Map<number, number>();
   let nextId = 1;
   let focusWithinRegion = false;
@@ -53,8 +56,19 @@ export function ToastProvider(props: { children: JSX.Element }) {
   };
 
   const dismissToast = (id: number) => {
+    if (leaving().has(id)) return;
     clearTimer(id);
-    setToasts((prev) => prev.filter((item) => item.id !== id));
+    if (!toasts().some((item) => item.id === id)) return;
+    setLeaving((previous) => new Set(previous).add(id));
+    timers.set(id, window.setTimeout(() => {
+      clearTimer(id);
+      setToasts((previous) => previous.filter((item) => item.id !== id));
+      setLeaving((previous) => {
+        const remaining = new Set(previous);
+        remaining.delete(id);
+        return remaining;
+      });
+    }, exitMotionMs));
   };
 
   const scheduleDismiss = (id: number, durationMs: number) => {
@@ -71,7 +85,7 @@ export function ToastProvider(props: { children: JSX.Element }) {
   };
 
   const announce = (text: string, hasAction: boolean) => {
-    const full = hasAction ? `${text}. Actions available.` : text;
+    const full = hasAction ? t('uiActionsAvailable', [text]) : text;
     if (
       typeof document !== 'undefined' &&
       'ariaNotify' in document &&
@@ -96,7 +110,7 @@ export function ToastProvider(props: { children: JSX.Element }) {
     const item: ToastItem = { ...options, id };
 
     setToasts((prev) => [...prev.slice(-2), item]);
-    announce(item.message, Boolean(item.actionLabel && item.onAction));
+    announce(item.tone === 'error' ? localizeError(item.message) : translateText(item.message), Boolean(item.actionLabel && item.onAction));
     scheduleDismiss(id, duration);
     return id;
   };
@@ -112,13 +126,14 @@ export function ToastProvider(props: { children: JSX.Element }) {
     <ToastContext.Provider value={{ toasts, showToast, dismissToast }}>
       {props.children}
 
-      <p class="visually-hidden">Screen reader notifications</p>
+      <p class="visually-hidden">{t('uiScreenReaderNotifications')}</p>
       <div aria-live="polite" class="visually-hidden">
         {liveMsg()}
       </div>
 
       <ToastViewport
         toasts={toasts()}
+        leaving={leaving()}
         onDismiss={dismissToast}
         onFocusChange={(within) => {
           focusWithinRegion = within;
@@ -130,6 +145,7 @@ export function ToastProvider(props: { children: JSX.Element }) {
 
 function ToastViewport(props: {
   toasts: ToastItem[];
+  leaving: ReadonlySet<number>;
   onDismiss: (id: number) => void;
   onFocusChange: (within: boolean) => void;
 }) {
@@ -137,7 +153,7 @@ function ToastViewport(props: {
     <Show when={props.toasts.length > 0}>
       <div
         role="region"
-        aria-label="Notifications"
+        aria-label={t('uiNotifications')}
         onFocusIn={() => props.onFocusChange(true)}
         onFocusOut={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
@@ -160,13 +176,16 @@ function ToastViewport(props: {
                   }
                 }
               }}
+              inert={props.leaving.has(toast.id)}
+              aria-hidden={props.leaving.has(toast.id) ? 'true' : undefined}
+              data-leaving={props.leaving.has(toast.id) ? 'true' : undefined}
               class={`toast-item glass-floating pointer-events-auto flex items-center gap-3 rounded-2xl px-4 py-2.5 text-sm shadow-[var(--color-shadow-lg)] ${
                 toast.tone === 'error'
                   ? 'border-[var(--color-status-error-fg)]/35 text-[var(--color-status-error-fg)]'
                   : 'text-[var(--color-text)]'
               }`}
             >
-              <span class="min-w-0 flex-1 font-medium">{toast.message}</span>
+              <span class="min-w-0 flex-1 font-medium">{toast.tone === 'error' ? localizeError(toast.message) : translateText(toast.message)}</span>
 
               <Show when={toast.actionLabel && toast.onAction}>
                 <button
@@ -177,13 +196,13 @@ function ToastViewport(props: {
                   }}
                   class="touch-target pressable shrink-0 cursor-pointer rounded-full bg-[var(--color-accent-soft)] px-3 py-1 text-xs font-semibold text-[var(--color-accent)] hover:opacity-90"
                 >
-                  {toast.actionLabel}
+                  {translateText(toast.actionLabel ?? '')}
                 </button>
               </Show>
 
               <button
                 type="button"
-                aria-label="Close notification"
+                aria-label={t('uiCloseNotification')}
                 onClick={() => props.onDismiss(toast.id)}
                 class="touch-target pressable inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
               >

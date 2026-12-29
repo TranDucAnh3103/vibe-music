@@ -328,7 +328,7 @@ func (f *fakeCatalogAndStreamPort) GetTrack(_ context.Context, id string) (*port
 	}
 	return &ports.Track{ID: "tr-1", Title: "Pulse", DurationSec: 120}, nil
 }
-func (f *fakeCatalogAndStreamPort) Search(_ context.Context, _ string, _ int) (*ports.SearchResult, error) {
+func (f *fakeCatalogAndStreamPort) Search(_ context.Context, _ ports.SearchQuery) (*ports.SearchResult, error) {
 	return &ports.SearchResult{Tracks: []ports.Track{{ID: "tr-1", Title: "Pulse"}}}, nil
 }
 func (f *fakeCatalogAndStreamPort) GetCoverArt(_ context.Context, id string, _ int) (*ports.CoverArtResponse, error) {
@@ -470,6 +470,46 @@ func TestFullProductRoutesRBACIDORAndCatalog(t *testing.T) {
 		t.Fatalf("record history status=%d", histResp.StatusCode)
 	}
 	_ = histResp.Body.Close()
+
+	owned := "/api/v1/playlists/" + plOut.Playlist.ID
+	shared := "/api/v1/shared-playlists/" + plOut.Playlist.ID
+	type routeCase struct {
+		method, path, body string
+		owner              bool
+		want               int
+	}
+	for _, tc := range []routeCase{
+		{http.MethodGet, shared, "", false, http.StatusNotFound},
+		{http.MethodPost, owned + "/shares", `{"username":"member1"}`, false, http.StatusNotFound},
+		{http.MethodPost, owned + "/shares", `{"username":"member1"}`, true, http.StatusOK},
+		{http.MethodGet, shared, "", false, http.StatusOK},
+		{http.MethodPut, owned + "/spoken", `{"kind":"audiobook"}`, false, http.StatusNotFound},
+		{http.MethodPut, owned + "/spoken", `{"kind":"audiobook"}`, true, http.StatusOK},
+		{http.MethodPut, "/api/v1/collections/album/al-1", `{"name":"Test album"}`, false, http.StatusOK},
+		{http.MethodPut, "/api/v1/resume", `{"track":{"track_id":"tr-1","title":"Pulse","duration_sec":120},"position_sec":37,"version":0}`, false, http.StatusOK},
+		{http.MethodPut, "/api/v1/resume", `{"track":{"track_id":"tr-1","title":"Pulse","duration_sec":120},"position_sec":5,"version":0}`, false, http.StatusConflict},
+		{http.MethodPut, "/api/v1/remote/00000000-0000-4000-8000-000000000000", `{"name":"fixture","track":"Pulse","playing":true}`, false, http.StatusOK},
+		{http.MethodPost, "/api/v1/remote/00000000-0000-4000-8000-000000000000", `{"command":"pause"}`, true, http.StatusNotFound},
+	} {
+		cookie, csrf := memberCookie, memberSess.CSRFToken
+		if tc.owner {
+			cookie, csrf = adminCookie, adminSess.CSRFToken
+		}
+		response := doJSON(tc.method, tc.path, tc.body, cookie, csrf)
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || response.StatusCode != tc.want {
+			t.Fatalf("%s %s returned %d, want %d (%s, %v)", tc.method, tc.path, response.StatusCode, tc.want, body, err)
+		}
+	}
+	ownerResume := doJSON(http.MethodGet, "/api/v1/resume", "", adminCookie, "")
+	var adminPosition struct {
+		Resume *ports.PlaybackResume `json:"resume"`
+	}
+	if err := json.NewDecoder(ownerResume.Body).Decode(&adminPosition); err != nil || adminPosition.Resume != nil {
+		t.Fatalf("member position leaked into admin account: %v", err)
+	}
+	_ = ownerResume.Body.Close()
 
 	// Admin scan works (200).
 	scanResp := doJSON(http.MethodPost, "/api/v1/admin/library/scan", `{}`, adminCookie, adminSess.CSRFToken)

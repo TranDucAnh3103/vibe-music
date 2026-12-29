@@ -1,3 +1,4 @@
+import { t } from '../lib/i18n';
 import { Show, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
 import { A } from '@solidjs/router';
 import { ChevronLeftIcon, ChevronRightIcon } from './Icons';
@@ -65,7 +66,7 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
                 ref={prevRef}
                 type="button"
                 disabled={!canPrev()}
-                aria-label={`Scroll ${props.title} left`}
+                aria-label={t('uiScrollLeft', [props.title])}
                 onClick={() => scrollStep(-1)}
                 class="glass-pill pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-35"
               >
@@ -75,7 +76,7 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
                 ref={nextRef}
                 type="button"
                 disabled={!canNext()}
-                aria-label={`Scroll ${props.title} right`}
+                aria-label={t('uiScrollRight', [props.title])}
                 onClick={() => scrollStep(1)}
                 class="glass-pill pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-35"
               >
@@ -90,7 +91,7 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
                 href={href()}
                 class="shrink-0 rounded-full px-3 py-1 text-xs font-semibold text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)] sm:text-sm"
               >
-                {props.seeAllLabel ?? 'See all'}
+                {props.seeAllLabel ?? t('uiSeeAll')}
               </A>
             )}
           </Show>
@@ -100,7 +101,7 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
       <div
         ref={trackRef}
         role="region"
-        aria-label={`${props.title} carousel`}
+        aria-label={t('uiCarousel', [props.title])}
         onScroll={syncButtons}
         class="shelf-track pb-1"
       >

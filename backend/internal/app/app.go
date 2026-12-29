@@ -25,6 +25,7 @@ import (
 	"github.com/mypop-music/mypop-music/backend/internal/platform/importer"
 	"github.com/mypop-music/mypop-music/backend/internal/platform/logger"
 	"github.com/mypop-music/mypop-music/backend/internal/platform/migrations"
+	"github.com/mypop-music/mypop-music/backend/internal/platform/oxmail"
 	"github.com/mypop-music/mypop-music/backend/internal/platform/sqlite"
 	"github.com/mypop-music/mypop-music/backend/internal/platform/storage"
 	"github.com/mypop-music/mypop-music/backend/internal/ports"
@@ -119,6 +120,18 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 		log = logger.New(io.Discard, slog.LevelInfo)
 	}
 
+	var codeMailer identity.CodeMailer
+	if cfg.OxmailAddress != "" || cfg.OxmailUsername != "" || cfg.OxmailPassword != "" || cfg.OxmailFrom != "" || cfg.EmailCodeKey != "" {
+		if len(cfg.EmailCodeKey) < 32 {
+			return nil, errors.New("EMAIL_CODE_KEY must have at least 32 bytes when Oxmail is configured")
+		}
+		sender, err := oxmail.New(cfg.OxmailAddress, cfg.OxmailUsername, cfg.OxmailPassword, cfg.OxmailFrom)
+		if err != nil {
+			return nil, err
+		}
+		codeMailer = sender
+	}
+
 	db, err := sqlite.Open(ctx, cfg.SQLitePath, cfg.SQLiteMaxReadConns)
 	if err != nil {
 		return nil, err
@@ -136,6 +149,21 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 		gonicClient := gonic.NewClient(cfg)
 		streamPort = gonicClient
 		catalogPort = gonicClient
+		if len(cfg.MusicSources) > 0 {
+			multi := gonic.NewMultiLibrary(gonicClient, cfg, func(ctx context.Context, usernames []string) bool {
+				principal, ok := identity.PrincipalFromContext(ctx)
+				if !ok {
+					return false
+				}
+				for _, name := range usernames {
+					if strings.EqualFold(name, principal.Username) {
+						return true
+					}
+				}
+				return false
+			})
+			catalogPort, streamPort = multi, multi
+		}
 		gonicCheck = gonicClient.Ping
 	} else if cp, ok := streamPort.(ports.MediaCatalogPort); ok {
 		catalogPort = cp
@@ -179,8 +207,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 		MaxUploadBytes: cfg.ImportMaxUploadBytes,
 		Logger:         log,
 	})
-	authHandlers := httpx.NewAuthHandlers(authSvc, cfg.CookieSecure, cfg.SessionIdleTTL, log)
-	accountHandlers := httpx.NewAccountHandlers(authSvc, log)
+	emailAuth := identity.NewEmailAuth(authSvc, authStore, codeMailer, cfg.EmailCodeKey)
+	authHandlers := httpx.NewAuthHandlers(authSvc, cfg.CookieSecure, cfg.SessionIdleTTL, log, emailAuth)
+	emailAuth.SetLogger(log)
+	accountHandlers := httpx.NewAccountHandlers(authSvc, log, emailAuth)
 	libraryHandlers := httpx.NewLibraryHandlers(catalogPort, log)
 	musicHandlers := httpx.NewMusicHandlers(musicStore, log)
 	importHandlers := httpx.NewImportHandlers(importMgr, cfg.ImportMaxUploadBytes, log)
@@ -235,6 +265,12 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 
 	// Authentication & account self-service endpoints.
 	mux.Handle("POST /api/v1/auth/login", loginLimiter.Middleware()(http.HandlerFunc(authHandlers.HandleLogin)))
+	codeLimiter := httpx.NewRateLimiter(0.2, 6, httpx.DefaultRateLimitMaxEntries)
+	mux.Handle("POST /api/v1/auth/verify-code", codeLimiter.Middleware()(http.HandlerFunc(authHandlers.HandleVerifyCode)))
+	mux.Handle("POST /api/v1/auth/register/request", loginLimiter.Middleware()(authHandlers.RegisterRequest(authStore)))
+	mux.Handle("POST /api/v1/auth/register/confirm", codeLimiter.Middleware()(authHandlers.RegisterConfirm(authStore)))
+	mux.Handle("POST /api/v1/auth/reset/request", loginLimiter.Middleware()(http.HandlerFunc(authHandlers.HandleRequestReset)))
+	mux.Handle("POST /api/v1/auth/reset/confirm", codeLimiter.Middleware()(http.HandlerFunc(authHandlers.HandleConfirmReset)))
 	mux.Handle("GET /api/v1/auth/me", authRead(authHandlers.HandleMe))
 	mux.Handle("POST /api/v1/auth/logout", authMut(authHandlers.HandleLogout))
 	mux.Handle("POST /api/v1/auth/password", httpx.Chain(http.HandlerFunc(accountHandlers.HandleChangePassword), loginLimiter.Middleware(), requireAuth, csrfCheck))
@@ -242,6 +278,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("DELETE /api/v1/auth/sessions/{id}", authMut(accountHandlers.HandleRevokeSession))
 
 	// Media catalog & cover art facade endpoints (never expose Gonic URLs or credentials).
+	mux.Handle("GET /api/v1/library/folders", authRead(libraryHandlers.HandleMusicFolders))
 	mux.Handle("GET /api/v1/library/albums", authRead(libraryHandlers.HandleListAlbums))
 	mux.Handle("GET /api/v1/library/albums/{id}", authRead(libraryHandlers.HandleGetAlbum))
 	mux.Handle("GET /api/v1/library/artists", authRead(libraryHandlers.HandleListArtists))
@@ -251,10 +288,25 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("GET /api/v1/library/cover/{coverID}", httpx.Chain(http.HandlerFunc(libraryHandlers.HandleCoverArt), seekLimiter.Middleware(), requireAuth))
 
 	// App-owned user data endpoints (strictly scoped to caller user_id).
+	collections := httpx.CollectionHandlers{Store: musicStore}
+	mux.Handle("GET /api/v1/collections", authRead(collections.List))
+	mux.Handle("PUT /api/v1/collections/{kind}/{id}", authMut(collections.Mutate))
+	mux.Handle("DELETE /api/v1/collections/{kind}/{id}", authMut(collections.Mutate))
 	mux.Handle("GET /api/v1/favorites", authRead(musicHandlers.HandleListFavorites))
 	mux.Handle("PUT /api/v1/favorites/{trackID}", authMut(musicHandlers.HandleAddFavorite))
 	mux.Handle("DELETE /api/v1/favorites/{trackID}", authMut(musicHandlers.HandleRemoveFavorite))
 
+	shares := httpx.ShareHandlers{Store: musicStore}
+	if multi, ok := catalogPort.(*gonic.MultiLibrary); ok {
+		shares.CanReadTrack = multi.CanRead
+	}
+	mux.Handle("GET /api/v1/playlists/{id}/shares", authRead(shares.Manage))
+	mux.Handle("POST /api/v1/playlists/{id}/shares", authMut(shares.Manage))
+	mux.Handle("DELETE /api/v1/playlists/{id}/shares/{recipient}", authMut(shares.Manage))
+	mux.Handle("GET /api/v1/shared-playlists", authRead(shares.Read))
+	mux.Handle("GET /api/v1/shared-playlists/{id}", authRead(shares.Read))
+	mux.Handle("POST /api/v1/shared-playlists/{id}/batch", authMut(shares.Batch()))
+	mux.Handle("POST /api/v1/playlists/{id}/batch", authMut(httpx.PlaylistBatchHandler(musicStore)))
 	mux.Handle("GET /api/v1/playlists", authRead(musicHandlers.HandleListPlaylists))
 	mux.Handle("POST /api/v1/playlists", authMut(musicHandlers.HandleCreatePlaylist))
 	mux.Handle("GET /api/v1/playlists/{id}", authRead(musicHandlers.HandleGetPlaylist))
@@ -264,6 +316,15 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("DELETE /api/v1/playlists/{id}/tracks/{entryID}", authMut(musicHandlers.HandleRemovePlaylistTrack))
 	mux.Handle("PUT /api/v1/playlists/{id}/tracks/order", authMut(musicHandlers.HandleReorderPlaylistTracks))
 
+	remote := &httpx.RemotePlayback{}
+	mux.Handle("GET /api/v1/remote", authRead(remote.ServeHTTP))
+	mux.Handle("PUT /api/v1/remote/{device}", authMut(remote.ServeHTTP))
+	mux.Handle("POST /api/v1/remote/{device}", authMut(remote.ServeHTTP))
+	mux.Handle("DELETE /api/v1/remote/{device}", authMut(remote.ServeHTTP))
+	mux.Handle("GET /api/v1/playlists/{id}/spoken", authRead(httpx.SpokenHandler(musicStore)))
+	mux.Handle("PUT /api/v1/playlists/{id}/spoken", authMut(httpx.SpokenHandler(musicStore)))
+	mux.Handle("GET /api/v1/resume", authRead(httpx.ResumeHandler(musicStore)))
+	mux.Handle("PUT /api/v1/resume", authMut(httpx.ResumeHandler(musicStore)))
 	mux.Handle("GET /api/v1/history", authRead(musicHandlers.HandleListHistory))
 	mux.Handle("POST /api/v1/history", authMut(musicHandlers.HandleRecordHistory))
 
@@ -279,6 +340,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("GET /api/v1/admin/users", adminRead(accountHandlers.HandleListUsers))
 	mux.Handle("POST /api/v1/admin/users", adminMut(accountHandlers.HandleCreateUser))
 	mux.Handle("PATCH /api/v1/admin/users/{id}", adminMut(accountHandlers.HandleUpdateUser))
+	mux.Handle("PUT /api/v1/admin/users/{id}/email", adminMut(authHandlers.HandleSetAuthEmail))
 	mux.Handle("POST /api/v1/admin/users/{id}/password", adminMut(accountHandlers.HandleResetUserPassword))
 	mux.Handle("POST /api/v1/admin/library/scan", adminMut(libraryHandlers.HandleStartScan))
 	mux.Handle("GET /api/v1/admin/library/scan/status", adminRead(libraryHandlers.HandleScanStatus))
@@ -458,9 +520,9 @@ func runBootstrapAdminCLI(args []string, log *slog.Logger) int {
 	if log == nil {
 		log = logger.New(io.Discard, slog.LevelInfo)
 	}
-	// G-004: Initial admin creation is CLI-only (never store plain admin passwords in .env).
+	// The CLI also supports initial provisioning without an SMTP connection.
 	fs := flag.NewFlagSet("bootstrap-admin", flag.ContinueOnError)
-	username := fs.String("username", "", "initial admin username (3-32 chars [a-zA-Z0-9._-])")
+	username := fs.String("username", "", "initial admin username (3-32 chars [a-zA-Z0-9._-] or valid email address)")
 	passwordFile := fs.String("password-file", "", "path to file containing initial admin password")
 	if err := fs.Parse(args); err != nil {
 		log.Error("invalid bootstrap-admin flags", slog.String("error", err.Error()))

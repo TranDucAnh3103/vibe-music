@@ -56,8 +56,8 @@ func parseNullTS(ns sql.NullString) (*time.Time, error) {
 // CreateUser inserts a new user row using the single Writer pool.
 func (s *AuthStore) CreateUser(ctx context.Context, u identity.User) error {
 	_, err := s.db.Writer.ExecContext(ctx, `
-		INSERT INTO users (id, username, password_hash, role, disabled_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO users (id, username, password_hash, role, disabled_at, created_at, updated_at, auth_email)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		u.ID,
 		u.Username,
@@ -66,6 +66,7 @@ func (s *AuthStore) CreateUser(ctx context.Context, u identity.User) error {
 		formatNullTS(u.DisabledAt),
 		formatTS(u.CreatedAt),
 		formatTS(u.UpdatedAt),
+		u.AuthEmail,
 	)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique constraint failed") {
@@ -79,7 +80,7 @@ func (s *AuthStore) CreateUser(ctx context.Context, u identity.User) error {
 // FindUserByID looks up a user by ID on the Reader pool.
 func (s *AuthStore) FindUserByID(ctx context.Context, userID string) (*identity.User, error) {
 	row := s.db.Reader.QueryRowContext(ctx, `
-		SELECT id, username, password_hash, role, disabled_at, created_at, updated_at
+		SELECT id, username, password_hash, role, disabled_at, created_at, updated_at, auth_email
 		FROM users
 		WHERE id = ?
 		LIMIT 1
@@ -87,14 +88,26 @@ func (s *AuthStore) FindUserByID(ctx context.Context, userID string) (*identity.
 	return scanUser(row)
 }
 
-// FindUserByUsername looks up a user case-insensitively on the Reader pool.
-func (s *AuthStore) FindUserByUsername(ctx context.Context, username string) (*identity.User, error) {
+func accountIdentifierPredicate(identifier string) string {
+	if strings.Contains(identifier, "@") {
+		return "u.auth_email = ? COLLATE NOCASE AND (SELECT COUNT(*) FROM users WHERE auth_email = u.auth_email COLLATE NOCASE) = 1"
+	}
+	return "u.username = ? COLLATE NOCASE"
+}
+
+// FindUserByUsername matches username case-insensitively first (supporting email-format
+// usernames without OTP), then falls back to an unambiguous enrolled recovery address.
+func (s *AuthStore) FindUserByUsername(ctx context.Context, identifier string) (*identity.User, error) {
 	row := s.db.Reader.QueryRowContext(ctx, `
-		SELECT id, username, password_hash, role, disabled_at, created_at, updated_at
-		FROM users
-		WHERE username = ? COLLATE NOCASE
-		LIMIT 1
-	`, username)
+		SELECT id, username, password_hash, role, disabled_at, created_at, updated_at, auth_email
+		FROM users u WHERE u.username = ? COLLATE NOCASE LIMIT 1`, identifier)
+	user, err := scanUser(row)
+	if !errors.Is(err, identity.ErrUserNotFound) || !strings.Contains(identifier, "@") {
+		return user, err
+	}
+	row = s.db.Reader.QueryRowContext(ctx, `
+		SELECT id, username, password_hash, role, disabled_at, created_at, updated_at, auth_email
+		FROM users u WHERE `+accountIdentifierPredicate(identifier), identifier)
 	return scanUser(row)
 }
 
@@ -110,7 +123,7 @@ func scanUser(row rowScanner) (*identity.User, error) {
 		created  string
 		updated  string
 	)
-	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &role, &disabled, &created, &updated); err != nil {
+	if err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &role, &disabled, &created, &updated, &u.AuthEmail); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, identity.ErrUserNotFound
 		}
@@ -134,7 +147,7 @@ func scanUser(row rowScanner) (*identity.User, error) {
 // ListUsers returns all users ordered by creation time.
 func (s *AuthStore) ListUsers(ctx context.Context) ([]identity.User, error) {
 	rows, err := s.db.Reader.QueryContext(ctx, `
-		SELECT id, username, password_hash, role, disabled_at, created_at, updated_at
+		SELECT id, username, password_hash, role, disabled_at, created_at, updated_at, auth_email
 		FROM users
 		ORDER BY created_at ASC, username ASC
 	`)

@@ -67,16 +67,26 @@ type Track struct {
 
 // AlbumListQuery configures paginated album browsing.
 type AlbumListQuery struct {
-	Type   string // newest, recent, alphabeticalByName, alphabeticalByArtist, frequent, random
-	Size   int
+	FolderID string
+	Type     string // newest, recent, alphabeticalByName, alphabeticalByArtist, frequent, random
+	Size     int
+	Offset   int
+}
+
+// SearchQuery selects a page in one group, or previews all groups.
+type SearchQuery struct {
+	Text   string
+	Kind   string
+	Limit  int
 	Offset int
 }
 
 // SearchResult groups search matches across artists, albums, and tracks.
 type SearchResult struct {
-	Artists []Artist `json:"artists"`
-	Albums  []Album  `json:"albums"`
-	Tracks  []Track  `json:"tracks"`
+	Artists []Artist        `json:"artists"`
+	Albums  []Album         `json:"albums"`
+	Tracks  []Track         `json:"tracks"`
+	HasMore map[string]bool `json:"has_more"`
 }
 
 // ScanStatus reports Gonic library scan progress.
@@ -100,7 +110,7 @@ type MediaCatalogPort interface {
 	GetAlbumList(ctx context.Context, query AlbumListQuery) ([]Album, error)
 	GetAlbum(ctx context.Context, albumID string) (*AlbumDetail, error)
 	GetTrack(ctx context.Context, trackID string) (*Track, error)
-	Search(ctx context.Context, query string, limit int) (*SearchResult, error)
+	Search(ctx context.Context, query SearchQuery) (*SearchResult, error)
 	GetCoverArt(ctx context.Context, coverArtID string, size int) (*CoverArtResponse, error)
 	StartScan(ctx context.Context) (*ScanStatus, error)
 	GetScanStatus(ctx context.Context) (*ScanStatus, error)
@@ -128,4 +138,13 @@ type StreamResponse struct {
 // MediaStreamPort defines the backend-controlled streaming boundary (ADR-0010).
 type MediaStreamPort interface {
 	OpenStream(ctx context.Context, req StreamRequest) (*StreamResponse, error)
+}
+
+type MusicFolder struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type MusicFolderCatalog interface {
+	GetMusicFolders(context.Context) ([]MusicFolder, error)
 }

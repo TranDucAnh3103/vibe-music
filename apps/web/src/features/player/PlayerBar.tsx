@@ -1,3 +1,8 @@
+import { repeatModeLabel } from './playerTypes';
+import { localizeError, t } from '../../lib/i18n';
+import { createExitPresence } from '../../lib/motion';
+import { ModalDialog } from '../../components/ModalDialog';
+import { SleepTimerControls } from './SleepTimerControls';
 import { Show, createSignal } from 'solid-js';
 import { A } from '@solidjs/router';
 import { formatDuration } from '../../lib/format';
@@ -35,7 +40,9 @@ export function PlayerBar(props: PlayerBarProps) {
   const player = usePlayer();
   const musicData = useMusicData();
   const [expanded, setExpanded] = createSignal(false);
+  const [timerOpen, setTimerOpen] = createSignal(false);
   const [scrubPreview, setScrubPreview] = createSignal<number | null>(null);
+  const presence = createExitPresence(player.currentTrack);
 
   // Mobile mini-player swipe gesture state
   const [dragX, setDragX] = createSignal(0);
@@ -54,7 +61,7 @@ export function PlayerBar(props: PlayerBarProps) {
   };
 
   return (
-    <Show when={player.currentTrack()}>
+    <Show when={presence.value()}>
       {(track) => {
         const liked = () => musicData.isFavorite(track().id);
         const toggleLike = () => {
@@ -94,8 +101,11 @@ export function PlayerBar(props: PlayerBarProps) {
         return (
           <>
             <aside
-              aria-label="Audio player"
+              aria-label={t('uiAudioPlayer')}
               data-nav-hidden={props.navHidden ? 'true' : 'false'}
+              inert={presence.leaving()}
+              aria-hidden={presence.leaving() ? 'true' : undefined}
+              data-leaving={presence.leaving() ? 'true' : undefined}
               style={
                 dragging()
                   ? {
@@ -103,16 +113,13 @@ export function PlayerBar(props: PlayerBarProps) {
                       opacity: dragY() > 16 ? Math.max(0.55, 1 - dragY() / 160) : 1,
                       transition: 'none',
                     }
-                  : {
-                      transition:
-                        'bottom 240ms cubic-bezier(0.16, 1, 0.3, 1), transform 200ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease',
-                    }
+                  : undefined
               }
               class="glass-floating chrome-player swipe-pan-y fixed right-3 bottom-[5.125rem] left-3 z-30 overflow-hidden rounded-2xl md:static md:right-auto md:bottom-auto md:left-auto md:shrink-0 md:rounded-2xl"
               onPointerDown={(e) => {
                 // Only engage swipe gestures on narrow mobile viewports and non-slider controls.
                 if (typeof window !== 'undefined' && window.innerWidth >= 768) return;
-                if ((e.target as HTMLElement).closest('input, button[aria-label*="favorite"], button[aria-label="Play"], button[aria-label="Pause"], button[aria-label="Next track"], button[aria-label="Dismiss player"]')) {
+                if ((e.target as HTMLElement).closest('input, button')) {
                   return;
                 }
                 pointerId = e.pointerId;
@@ -161,6 +168,12 @@ export function PlayerBar(props: PlayerBarProps) {
                 )}
               </Show>
 
+              <Show when={player.playbackStatus()}>
+                <p role="status" class="border-b border-[var(--color-glass-border)] px-3 py-1.5 text-center text-xs font-medium text-[var(--color-text-muted)]">
+                  {player.playbackStatus()}
+                </p>
+              </Show>
+
               {/* Honest playback error banner with Retry action */}
               <Show when={player.playbackError()}>
                 {(msg) => (
@@ -168,18 +181,18 @@ export function PlayerBar(props: PlayerBarProps) {
                     role="alert"
                     class="flex items-center justify-center gap-3 border-b border-[var(--color-glass-border)] bg-[var(--color-status-error-bg)] px-4 py-1.5 text-xs font-medium text-[var(--color-status-error-fg)]"
                   >
-                    <span>{msg()}</span>
+                    <span>{localizeError(msg(), 'browserPlaybackError')}</span>
                     <button
                       type="button"
                       onClick={player.retryPlayback}
                       class="pressable inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--color-glass-floating)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--color-text)]"
                     >
                       <RefreshIcon class="h-3 w-3" />
-                      <span>Retry</span>
+                      <span>{t('uiRetry')}</span>
                     </button>
                     <button
                       type="button"
-                      aria-label="Dismiss playback error"
+                      aria-label={t('uiDismissPlaybackError')}
                       onClick={player.clearPlaybackError}
                       class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full hover:bg-black/10"
                     >
@@ -202,7 +215,7 @@ export function PlayerBar(props: PlayerBarProps) {
                 <div class="flex min-w-0 items-center gap-2">
                   <button
                     type="button"
-                    aria-label="Expand now playing controls"
+                    aria-label={t('uiExpandNowPlayingControls')}
                     onClick={() => {
                       if (!movedEnough) setExpanded(true);
                     }}
@@ -210,7 +223,7 @@ export function PlayerBar(props: PlayerBarProps) {
                   >
                     <CoverArt
                       src={coverArtUrl(track().cover_art_id, 128)}
-                      alt={`${track().album || track().title} cover`}
+                      alt={t('uiCover', [track().album || track().title])}
                       size={40}
                       class="h-10 w-10 shrink-0 rounded-lg"
                     />
@@ -219,7 +232,7 @@ export function PlayerBar(props: PlayerBarProps) {
                         {track().title}
                       </p>
                       <p class="truncate text-xs leading-tight text-[var(--color-text-muted)]">
-                        {track().artist || 'Unknown artist'}
+                        {track().artist || t('uiUnknownArtist')}
                       </p>
                     </div>
                   </button>
@@ -227,7 +240,7 @@ export function PlayerBar(props: PlayerBarProps) {
                   <div class="hidden min-w-0 items-center gap-3 md:flex">
                     <CoverArt
                       src={coverArtUrl(track().cover_art_id, 128)}
-                      alt={`${track().album || track().title} cover`}
+                      alt={t('uiCover', [track().album || track().title])}
                       size={56}
                       class="h-13 w-13 shrink-0 rounded-xl shadow-sm"
                     />
@@ -250,14 +263,14 @@ export function PlayerBar(props: PlayerBarProps) {
                         )}
                       </Show>
                       <p class="truncate text-xs text-[var(--color-text-muted)]">
-                        {track().artist || 'Unknown artist'}
+                        {track().artist || t('uiUnknownArtist')}
                       </p>
                     </div>
                   </div>
 
                   <button
                     type="button"
-                    aria-label={liked() ? 'Remove from favorites' : 'Add to favorites'}
+                    aria-label={liked() ? t('uiRemoveFromFavorites2') : t('uiAddToFavorites')}
                     aria-pressed={liked()}
                     data-liked={liked() ? 'true' : 'false'}
                     onClick={toggleLike}
@@ -278,7 +291,7 @@ export function PlayerBar(props: PlayerBarProps) {
                   <div class="flex items-center gap-1 sm:gap-2">
                     <button
                       type="button"
-                      aria-label="Toggle shuffle"
+                      aria-label={t('uiToggleShuffle')}
                       aria-pressed={player.shuffle()}
                       onClick={player.toggleShuffle}
                       class={`pressable hidden h-8 w-8 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-glass-subtle)] md:inline-flex ${
@@ -292,7 +305,7 @@ export function PlayerBar(props: PlayerBarProps) {
 
                     <button
                       type="button"
-                      aria-label="Previous track"
+                      aria-label={t('uiPreviousTrack')}
                       onClick={player.previous}
                       class="touch-target pressable hidden h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-glass-subtle)] sm:inline-flex"
                     >
@@ -301,12 +314,12 @@ export function PlayerBar(props: PlayerBarProps) {
 
                     <button
                       type="button"
-                      aria-label={player.isPlaying() ? 'Pause' : 'Play'}
+                      aria-label={player.playRequested() ? t('pauseTrack') : t('playTrack')}
                       onClick={player.togglePlayPause}
                       class="touch-target pressable inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[inset_0_1px_0_oklch(100%_0_0/0.32),0_4px_14px_oklch(20%_0.06_200/0.25)] hover:opacity-92"
                     >
                       <Show
-                        when={player.isPlaying()}
+                        when={player.playRequested()}
                         fallback={<PlayIcon class="h-4.5 w-4.5 translate-x-[1px]" />}
                       >
                         <PauseIcon class="h-4.5 w-4.5" />
@@ -315,7 +328,7 @@ export function PlayerBar(props: PlayerBarProps) {
 
                     <button
                       type="button"
-                      aria-label="Next track"
+                      aria-label={t('uiNextTrack')}
                       onClick={player.next}
                       class="touch-target pressable inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-glass-subtle)]"
                     >
@@ -324,7 +337,7 @@ export function PlayerBar(props: PlayerBarProps) {
 
                     <button
                       type="button"
-                      aria-label={`Repeat mode: ${player.repeat()}`}
+                      aria-label={t('uiRepeatMode', [repeatModeLabel(player.repeat())])}
                       onClick={player.cycleRepeat}
                       class={`pressable hidden h-8 w-8 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-glass-subtle)] md:inline-flex ${
                         player.repeat() !== 'off'
@@ -367,24 +380,25 @@ export function PlayerBar(props: PlayerBarProps) {
 
                 {/* Right: Timer/Speed pills + Now Playing + Queue + Volume + Expand + Dismiss */}
                 <div class="hidden items-center justify-end gap-1 md:flex">
-                  <Show when={timerBadge()}>
-                    {(lbl) => (
-                      <button
-                        type="button"
-                        aria-label="Turn off sleep timer"
-                        onClick={() => player.setSleepTimer('off')}
-                        class="tabular-nums pressable inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[var(--color-accent-soft)] px-2 text-[11px] font-semibold text-[var(--color-accent)]"
-                      >
-                        <TimerIcon class="h-3 w-3" />
-                        <span>{lbl()}</span>
-                      </button>
-                    )}
-                  </Show>
+                  <button
+                    type="button"
+                    aria-label={t('uiSetSleepTimer')}
+                    aria-haspopup="dialog"
+                    onClick={() => setTimerOpen(true)}
+                    class={`tabular-nums pressable inline-flex h-8.5 cursor-pointer items-center gap-1 rounded-full px-2 text-[11px] font-semibold ${
+                      timerBadge()
+                        ? 'bg-[var(--color-accent-soft)] text-[var(--color-accent)]'
+                        : 'text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)]'
+                    }`}
+                  >
+                    <TimerIcon class="h-4 w-4" />
+                    <Show when={timerBadge()}>{(label) => <span>{label()}</span>}</Show>
+                  </button>
 
                   <Show when={player.playbackRate() !== 1}>
                     <button
                       type="button"
-                      aria-label="Reset playback speed"
+                      aria-label={t('uiResetPlaybackSpeed')}
                       onClick={() => player.setPlaybackRate(1)}
                       class="tabular-nums pressable inline-flex h-7 cursor-pointer items-center rounded-full bg-[var(--color-accent-soft)] px-2 text-[11px] font-semibold text-[var(--color-accent)]"
                     >
@@ -394,9 +408,9 @@ export function PlayerBar(props: PlayerBarProps) {
 
                   <button
                     type="button"
-                    aria-label="Toggle now playing panel"
+                    aria-label={t('uiToggleNowPlayingPanel')}
                     aria-pressed={player.nowPlayingOpen()}
-                    title="Now playing panel (Q)"
+                    title={t('uiNowPlayingPanelQ')}
                     onClick={player.toggleNowPlaying}
                     class={`pressable hidden h-8.5 w-8.5 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-glass-subtle)] xl:inline-flex ${
                       player.nowPlayingOpen()
@@ -409,8 +423,8 @@ export function PlayerBar(props: PlayerBarProps) {
 
                   <A
                     href="/queue"
-                    aria-label="Open queue"
-                    title="Queue"
+                    aria-label={t('uiOpenQueue')}
+                    title={t('uiQueue')}
                     class="touch-target pressable inline-flex h-8.5 w-8.5 items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
                   >
                     <QueueIcon class="h-4 w-4" />
@@ -418,7 +432,7 @@ export function PlayerBar(props: PlayerBarProps) {
 
                   <button
                     type="button"
-                    aria-label={player.muted() ? 'Unmute' : 'Mute'}
+                    aria-label={player.muted() ? t('uiUnmute') : t('uiMute')}
                     onClick={player.toggleMute}
                     class="touch-target pressable inline-flex h-8.5 w-8.5 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
                   >
@@ -444,8 +458,8 @@ export function PlayerBar(props: PlayerBarProps) {
 
                   <button
                     type="button"
-                    aria-label="Open now playing view"
-                    title="Full screen player"
+                    aria-label={t('uiOpenNowPlayingView')}
+                    title={t('uiFullScreenPlayer')}
                     onClick={() => setExpanded(true)}
                     class="touch-target pressable inline-flex h-8.5 w-8.5 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
                   >
@@ -454,8 +468,8 @@ export function PlayerBar(props: PlayerBarProps) {
 
                   <button
                     type="button"
-                    aria-label="Dismiss player"
-                    title="Close player"
+                    aria-label={t('uiDismissPlayer')}
+                    title={t('uiClosePlayer')}
                     onClick={player.dismissPlayer}
                     class="touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
                   >
@@ -465,7 +479,10 @@ export function PlayerBar(props: PlayerBarProps) {
               </div>
             </aside>
 
-            <NowPlayingSheet open={expanded()} onClose={() => setExpanded(false)} />
+            <ModalDialog open={timerOpen() && !presence.leaving()} title={t('uiSleepTimer')} onClose={() => setTimerOpen(false)}>
+              <SleepTimerControls onSet={() => setTimerOpen(false)} />
+            </ModalDialog>
+            <NowPlayingSheet open={expanded() && !presence.leaving()} onClose={() => setExpanded(false)} />
           </>
         );
       }}

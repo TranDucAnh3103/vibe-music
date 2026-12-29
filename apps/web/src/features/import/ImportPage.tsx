@@ -1,4 +1,6 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { localizeError, t } from '../../lib/i18n';
+import { createEffect, For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { ApiError } from '../../lib/http';
 import { Button } from '../../components/Button';
 import { StateView } from '../../components/StateView';
 import { StatusBadge } from '../../components/StatusBadge';
@@ -28,6 +30,7 @@ import {
   type ImportQueueSummary,
 } from './importApi';
 
+const MAX_IMPORT_QUEUE = 50;
 const ALLOWED_EXTS = new Set(['.mp3', '.flac', '.m4a', '.ogg', '.opus', '.wav', '.aac']);
 
 interface StagedFile {
@@ -60,36 +63,32 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-async function readAllEntries(entry: FsEntry): Promise<{ file: File; relativePath: string }[]> {
-  if (entry.isFile && entry.file) {
-    return new Promise((resolve) => {
-      entry.file!(
-        (file) => resolve([{ file, relativePath: entry.fullPath.replace(/^\/+/, '') }]),
-        () => resolve([]),
-      );
-    });
-  }
-  if (entry.isDirectory && entry.createReader) {
+async function* readAudioEntries(entry: FsEntry): AsyncGenerator<{ file: File; relativePath: string }> {
+  if (entry.isFile && entry.file && isSupportedAudio(entry.name)) {
+    const readFile = entry.file.bind(entry);
+    const file = await new Promise<File | null>((resolve) => readFile(resolve, () => resolve(null)));
+    if (file) yield { file, relativePath: entry.fullPath.replace(/^\/+/, '') };
+  } else if (entry.isDirectory && entry.createReader) {
     const reader = entry.createReader();
-    const collected: FsEntry[] = [];
-    const readBatch = (): Promise<FsEntry[]> =>
-      new Promise((resolve) => {
-        reader.readEntries(
-          (entries) => resolve(entries),
-          () => resolve([]),
-        );
-      });
-    // readEntries returns chunks of <=100 items in Chromium
     while (true) {
-      const batch = await readBatch();
+      const batch = await new Promise<FsEntry[]>((resolve) =>
+        reader.readEntries(resolve, () => resolve([])),
+      );
       if (batch.length === 0) break;
-      collected.push(...batch);
+      for (const child of batch) yield* readAudioEntries(child);
     }
-    const nested = await Promise.all(collected.map((e) => readAllEntries(e)));
-    return nested.flat();
   }
-  return [];
 }
+
+const importStatusLabel = {
+  queued: 'importQueued',
+  downloading: 'importDownloading',
+  converting: 'importConverting',
+  scanning: 'importScanning',
+  completed: 'importCompleted',
+  failed: 'importFailed',
+  cancelled: 'importCancelled',
+} as const;
 
 function jobTone(status: ImportJob['status']): 'ok' | 'warn' | 'error' {
   switch (status) {
@@ -117,6 +116,9 @@ export function ImportPage() {
     failed: 0,
   });
   const [jobs, setJobs] = createSignal<ImportJob[]>([]);
+  const queueLimit = () => summary().queue_limit ?? MAX_IMPORT_QUEUE;
+  const queueUsed = () => summary().queue_used ?? summary().queued + summary().active;
+  const queueRemaining = () => Math.max(0, queueLimit() - queueUsed());
   const [loading, setLoading] = createSignal(true);
   const [loadErr, setLoadErr] = createSignal<string | null>(null);
 
@@ -136,6 +138,7 @@ export function ImportPage() {
   let fileInputRef: HTMLInputElement | undefined;
   let folderInputRef: HTMLInputElement | undefined;
   let pollTimer: number | undefined;
+  let disposed = false;
 
   const isAdmin = () => auth.user()?.role === 'admin';
 
@@ -163,19 +166,20 @@ export function ImportPage() {
 
   const schedulePoll = () => {
     if (pollTimer !== undefined) window.clearTimeout(pollTimer);
-    const hasPending = summary().queued > 0 || summary().active > 0;
-    if (!hasPending) return;
+    if (disposed || queueUsed() === 0) return;
     pollTimer = window.setTimeout(() => {
       void loadQueue(true).then(() => schedulePoll());
     }, 2000);
   };
 
+  createEffect(() => { document.title = `${t('uiImportMusic')} | Vibe Music`; });
+
   onMount(() => {
-    document.title = 'Import Music | Vibe Music';
     void loadQueue().then(() => schedulePoll());
   });
 
   onCleanup(() => {
+    disposed = true;
     if (pollTimer !== undefined) window.clearTimeout(pollTimer);
   });
 
@@ -191,18 +195,29 @@ export function ImportPage() {
       }
       return;
     }
-    setStaged((prev) => [
-      ...prev,
-      ...valid.map((it, i) => ({
-        id: `${Date.now()}-${i}-${Math.random().toString(16).slice(2, 6)}`,
-        file: it.file,
-        relativePath: it.relativePath,
-        progress: 0,
-        state: 'ready' as const,
-      })),
-    ]);
-    if (skipped > 0) {
-      toast.showToast({ message: `Added ${valid.length} audio files (${skipped} skipped).` });
+    const pending = staged().filter((item) => item.state !== 'done').length;
+    const accepted = valid.slice(0, Math.max(0, queueLimit() - pending));
+    if (accepted.length > 0) {
+      setStaged((prev) => {
+        const remainingDone = queueLimit() - pending - accepted.length;
+        const finished = prev.filter((item) => item.state === 'done');
+        return [
+          ...finished.slice(Math.max(0, finished.length - remainingDone)),
+          ...prev.filter((item) => item.state !== 'done'),
+          ...accepted.map((item) => ({
+            id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+            file: item.file,
+            relativePath: item.relativePath,
+            progress: 0,
+            state: 'ready' as const,
+          })),
+        ];
+      });
+    }
+    if (accepted.length < valid.length) {
+      toast.showToast({ tone: 'warn', message: t('uiFileSelectionIsLimitedToItemsAdded', [queueLimit(), accepted.length]) });
+    } else if (skipped > 0) {
+      toast.showToast({ message: t('uiAddedAudioFilesUnsupported', [accepted.length, skipped]) });
     }
   };
 
@@ -225,19 +240,20 @@ export function ImportPage() {
     const dt = e.dataTransfer;
     if (!dt) return;
 
-    const entryItems: Promise<{ file: File; relativePath: string }[]>[] = [];
-    for (const item of Array.from(dt.items ?? [])) {
-      const webkitGet = (item as DataTransferItem & { webkitGetAsEntry?: () => FsEntry | null })
-        .webkitGetAsEntry;
-      const entry = typeof webkitGet === 'function' ? webkitGet.call(item) : null;
-      if (entry) {
-        entryItems.push(readAllEntries(entry));
+    const entries = Array.from(dt.items ?? [], (item) => item.webkitGetAsEntry?.() as FsEntry | null);
+    if (entries.some(Boolean)) {
+      const items: { file: File; relativePath: string }[] = [];
+      const pending = staged().filter((item) => item.state !== 'done').length;
+      const scanLimit = Math.max(0, queueLimit() - pending) + 1;
+      for (const entry of entries) {
+        if (!entry) continue;
+        for await (const item of readAudioEntries(entry)) {
+          items.push(item);
+          if (items.length >= scanLimit) break;
+        }
+        if (items.length >= scanLimit) break;
       }
-    }
-
-    if (entryItems.length > 0) {
-      const nested = await Promise.all(entryItems);
-      addFiles(nested.flat());
+      if (!disposed) addFiles(items);
       return;
     }
 
@@ -249,16 +265,18 @@ export function ImportPage() {
     const csrf = auth.csrfToken();
     if (!csrf) return;
     const queue = staged().filter((s) => s.state === 'ready' || s.state === 'error');
-    if (queue.length === 0) return;
+    if (queue.length === 0 || uploading() || queueRemaining() === 0) return;
 
     setUploading(true);
     const batchId = `upload-${Date.now()}`;
     let cursor = 0;
     let okCount = 0;
     let failCount = 0;
+    let queueFull = false;
+    const workerCount = Math.min(2, queueRemaining());
 
     const worker = async () => {
-      while (cursor < queue.length) {
+      while (cursor < queue.length && !queueFull && !disposed) {
         const item = queue[cursor++];
         if (!item) break;
         setStaged((prev) =>
@@ -283,6 +301,13 @@ export function ImportPage() {
             prev.map((s) => (s.id === item.id ? { ...s, state: 'done', progress: 100 } : s)),
           );
         } catch (err) {
+          if (err instanceof ApiError && err.code === 'IMPORT_QUEUE_FULL') {
+            queueFull = true;
+            setStaged((previous) => previous.map((s) =>
+              s.id === item.id ? { ...s, state: 'ready', progress: 0 } : s,
+            ));
+            break;
+          }
           failCount += 1;
           const msg = err instanceof Error ? err.message : 'Upload failed.';
           setStaged((prev) =>
@@ -293,13 +318,16 @@ export function ImportPage() {
     };
 
     try {
-      await Promise.all([worker(), worker()]);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if (disposed) return;
       toast.showToast({
         message:
-          failCount === 0
-            ? `Uploaded ${okCount} ${okCount === 1 ? 'track' : 'tracks'} to server.`
-            : `Uploaded ${okCount}, failed ${failCount}.`,
-        tone: failCount === 0 ? 'ok' : 'warn',
+          queueFull
+            ? t('uiQueueIsFullUploadedRemainingFilesAre', [okCount])
+            : failCount === 0
+            ? t('uiUploadedToServer', [okCount, okCount === 1 ? 'track' : 'tracks'])
+            : t('uiUploadedFailed', [okCount, failCount]),
+        tone: failCount === 0 && !queueFull ? 'ok' : 'warn',
       });
       await loadQueue(true);
       schedulePoll();
@@ -312,7 +340,7 @@ export function ImportPage() {
     e.preventDefault();
     const csrf = auth.csrfToken();
     const urls = parsedUrls();
-    if (!csrf || urls.length === 0) return;
+    if (!csrf || !urls.length || ytBusy() || urls.length > queueRemaining()) return;
 
     setYtBusy(true);
     setYtErr(null);
@@ -321,13 +349,17 @@ export function ImportPage() {
       setYtText('');
       toast.showToast(
         res.expanded_count > 0
-          ? `Queued ${res.jobs.length} tracks from playlist!`
-          : `Queued ${res.jobs.length} YouTube ${res.jobs.length === 1 ? 'track' : 'tracks'}.`,
+          ? t('uiQueuedTracksFromPlaylist', [res.jobs.length])
+          : t('uiQueuedYoutube', [res.jobs.length, res.jobs.length === 1 ? 'track' : 'tracks']),
       );
       await loadQueue(true);
       schedulePoll();
     } catch (err) {
       setYtErr(err instanceof Error ? err.message : 'Failed to queue YouTube URLs.');
+      if (err instanceof ApiError && err.code === 'IMPORT_QUEUE_FULL') {
+        await loadQueue(true);
+        schedulePoll();
+      }
     } finally {
       setYtBusy(false);
     }
@@ -344,7 +376,11 @@ export function ImportPage() {
   const handleRetry = async (id: string) => {
     const csrf = auth.csrfToken();
     if (!csrf) return;
-    await retryImportJob(id, csrf);
+    try {
+      await retryImportJob(id, csrf);
+    } catch (err) {
+      toast.showToast({ tone: 'warn', message: err instanceof Error ? err.message : 'Could not retry import.' });
+    }
     await loadQueue(true);
     schedulePoll();
   };
@@ -353,7 +389,7 @@ export function ImportPage() {
     const csrf = auth.csrfToken();
     if (!csrf) return;
     const removed = await clearCompletedImports(csrf);
-    toast.showToast(`Cleared ${removed} finished ${removed === 1 ? 'job' : 'jobs'}`);
+    toast.showToast(t('uiClearedFinished', [removed, removed === 1 ? 'job' : 'jobs']));
     await loadQueue(true);
   };
 
@@ -362,7 +398,7 @@ export function ImportPage() {
     if (!csrf) return;
     try {
       await startLibraryScan(csrf);
-      toast.showToast('Library scan started');
+      toast.showToast(t('uiLibraryScanStarted'));
     } catch (err) {
       toast.showToast({
         message: err instanceof Error ? err.message : 'Scan failed.',
@@ -382,10 +418,10 @@ export function ImportPage() {
             tabindex="-1"
             class="text-2xl font-bold tracking-tight text-[var(--color-text)] sm:text-3xl"
           >
-            Import Music
+            {t('uiImportMusic2')}
           </h1>
           <p class="mt-0.5 text-sm text-[var(--color-text-muted)]">
-            Upload audio files or whole folders, or queue YouTube songs and playlists as MP3.
+            {t('uiUploadAudioFilesOrWholeFoldersOr')}
           </p>
         </div>
 
@@ -401,7 +437,7 @@ export function ImportPage() {
             }`}
           >
             <UploadIcon class="h-3.5 w-3.5" />
-            <span>Files &amp; Folder</span>
+            <span>{t('uiFilesFolder')}</span>
           </button>
           <button
             type="button"
@@ -414,7 +450,7 @@ export function ImportPage() {
             }`}
           >
             <LinkIcon class="h-3.5 w-3.5" />
-            <span>YouTube &amp; Playlist</span>
+            <span>{t('uiYoutubePlaylist')}</span>
           </button>
         </div>
       </div>
@@ -435,19 +471,19 @@ export function ImportPage() {
             >
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="font-semibold text-[var(--color-text)]">
-                  Shared Storage: {fmtGB(used())} / {fmtGB(quotaBytes())}
+                  {t('uiSharedStorage')} {fmtGB(used())} / {fmtGB(quotaBytes())}
                 </span>
                 <span class="tabular-nums text-[var(--color-text-muted)]">
                   {isFull()
-                    ? 'Storage full — ask an admin to expand quota in Settings'
-                    : `${fmtGB(remaining())} free (${pct()}%)`}
+                    ? t('uiStorageFullAskAnAdminToExpand')
+                    : t('uiFree', [fmtGB(remaining()), pct()])}
                 </span>
               </div>
               <progress
                 class="import-progress w-full"
                 value={pct()}
                 max={100}
-                aria-label="Shared storage usage"
+                aria-label={t('uiSharedStorageUsage')}
               />
             </div>
           );
@@ -464,13 +500,12 @@ export function ImportPage() {
           <p>
             <Show when={!capabilities()!.import_dir_configured}>
               <span>
-                Server import directory (<code>MUSIC_IMPORT_DIR</code>) is not configured yet.
+                {t('importDirectoryMissing', ['MUSIC_IMPORT_DIR'])}
               </span>
             </Show>
             <Show when={capabilities()!.import_dir_configured && !capabilities()!.yt_dlp_available}>
               <span>
-                <code>yt-dlp</code> is not available in this environment — rebuild the Docker image
-                to enable YouTube-to-MP3 downloads.
+                <code>yt-dlp</code> {t('uiIsNotAvailableInThisEnvironmentRebuild')}
               </span>
             </Show>
           </p>
@@ -478,6 +513,12 @@ export function ImportPage() {
       </Show>
 
       {/* FILES & FOLDER UPLOADER */}
+      <Show when={queueRemaining() === 0}>
+        <p class="text-sm text-[var(--color-status-warn-fg)]">
+          {t('uiTheImportQueueIsFullWaitFor')}
+        </p>
+      </Show>
+
       <Show when={tab() === 'files'}>
         <section class="glass-card flex flex-col gap-5 rounded-3xl p-5 sm:p-6">
           <div
@@ -498,14 +539,14 @@ export function ImportPage() {
             </span>
             <div>
               <p class="text-sm font-semibold text-[var(--color-text)]">
-                Drop audio files or album folders here
+                {t('uiDropAudioFilesOrAlbumFoldersHere')}
               </p>
               <p class="mt-0.5 text-xs text-[var(--color-text-muted)]">
-                MP3, FLAC, M4A, OGG, OPUS, WAV, AAC &middot; up to{' '}
-                {capabilities() ? formatBytes(capabilities()!.max_upload_bytes) : '64 MB'} per file
+                MP3, FLAC, M4A, OGG, OPUS, WAV, AAC · {t('upTo')}{' '}
+                {capabilities() ? formatBytes(capabilities()!.max_upload_bytes) : '64 MB'} {t('perFile')}
               </p>
             </div>
-            <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <div class="mobile-control-row flex flex-wrap items-center justify-center gap-2 pt-1">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -524,11 +565,11 @@ export function ImportPage() {
               />
               <Button variant="primary" size="sm" onClick={() => fileInputRef?.click()}>
                 <UploadIcon class="h-4 w-4" />
-                <span>Choose Files</span>
+                <span>{t('uiChooseFiles')}</span>
               </Button>
               <Button variant="secondary" size="sm" onClick={() => folderInputRef?.click()}>
                 <FolderIcon class="h-4 w-4" />
-                <span>Choose Folder</span>
+                <span>{t('uiChooseFolder')}</span>
               </Button>
             </div>
           </div>
@@ -536,14 +577,14 @@ export function ImportPage() {
           <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
             <div class="flex flex-col gap-1.5">
               <label for="upload-folder-input" class="text-xs font-medium text-[var(--color-text)]">
-                Destination album/folder (optional)
+                {t('uiDestinationAlbumFolderOptional')}
               </label>
               <input
                 id="upload-folder-input"
                 type="text"
                 value={uploadFolder()}
                 onInput={(e) => setUploadFolder(e.currentTarget.value)}
-                placeholder="e.g. Weekend Favorites"
+                placeholder={t('uiEGWeekendFavorites')}
                 class="form-input min-h-10 rounded-xl py-2 text-sm"
               />
             </div>
@@ -555,7 +596,7 @@ export function ImportPage() {
                 onChange={(e) => setConvertMp3(e.currentTarget.checked)}
                 class="h-4 w-4 accent-[var(--color-accent)]"
               />
-              <span>Auto-convert non-MP3 to MP3</span>
+              <span>{t('uiAutoConvertNonMp3ToMp3')}</span>
             </label>
           </div>
 
@@ -563,29 +604,29 @@ export function ImportPage() {
             <div class="flex flex-col gap-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <p class="tabular-nums text-xs font-semibold text-[var(--color-text)]">
-                  {staged().length} {staged().length === 1 ? 'file' : 'files'} selected
+                  {staged().length} {staged().length === 1 ? 'file' : 'files'} {t('uiSelected')}
                 </p>
-                <div class="flex items-center gap-2">
+                <div class="mobile-control-row flex items-center gap-2">
                   <Button
                     variant="ghost"
                     size="sm"
                     disabled={uploading()}
                     onClick={() => setStaged([])}
                   >
-                    Clear list
+                    {t('uiClearList')}
                   </Button>
                   <Show when={readyCount() > 0 || uploading()}>
                     <Button
                       variant="primary"
                       size="sm"
-                      disabled={uploading() || readyCount() === 0}
+                      disabled={uploading() || readyCount() === 0 || queueRemaining() === 0}
                       onClick={() => void startUploads()}
                     >
                       <UploadIcon class="h-4 w-4" />
                       <span>
                         {uploading()
-                          ? 'Uploading…'
-                          : `Upload ${readyCount()} ${readyCount() === 1 ? 'file' : 'files'}`}
+                          ? t('uiUploading')
+                          : t('uiUpload', [readyCount(), readyCount() === 1 ? 'file' : 'files'])}
                       </span>
                     </Button>
                   </Show>
@@ -605,7 +646,7 @@ export function ImportPage() {
                             {formatBytes(item.file.size)}
                             <Show when={item.error}>
                               <span class="ml-2 text-[var(--color-status-error-fg)]">
-                                {item.error}
+                                {localizeError(item.error ?? '', 'importJobError')}
                               </span>
                             </Show>
                           </p>
@@ -616,7 +657,7 @@ export function ImportPage() {
                         <Show when={item.state !== 'uploading' && item.state !== 'done'}>
                           <button
                             type="button"
-                            aria-label={`Remove ${item.file.name}`}
+                            aria-label={t('uiRemove', [item.file.name])}
                             onClick={() => setStaged((prev) => prev.filter((s) => s.id !== item.id))}
                             class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)]"
                           >
@@ -626,7 +667,7 @@ export function ImportPage() {
                       </div>
                       <Show when={item.state === 'uploading' || item.state === 'done'}>
                         <progress
-                          aria-label={`Upload progress for ${item.file.name}`}
+                          aria-label={t('uiUploadProgressFor', [item.file.name])}
                           max={100}
                           value={item.progress}
                           class="import-progress mt-2"
@@ -661,10 +702,10 @@ export function ImportPage() {
           <div class="flex flex-col gap-1.5">
             <div class="flex items-center justify-between gap-2">
               <label for="yt-urls-input" class="text-sm font-semibold text-[var(--color-text)]">
-                YouTube video or playlist links
+                {t('uiYoutubeVideoOrPlaylistLinks')}
               </label>
               <span class="glass-pill tabular-nums rounded-full px-2.5 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
-                {parsedUrls().length} {parsedUrls().length === 1 ? 'link' : 'links'}
+                {t(parsedUrls().length === 1 ? 'oneLink' : 'manyLinks', [parsedUrls().length])}
               </span>
             </div>
             <textarea
@@ -672,26 +713,25 @@ export function ImportPage() {
               rows={4}
               value={ytText()}
               onInput={(e) => setYtText(e.currentTarget.value)}
-              placeholder={`Paste 1 link, a YouTube playlist link, or multiple links (one per line):\nhttps://www.youtube.com/watch?v=...\nhttps://www.youtube.com/playlist?list=...`}
+              placeholder={`${t('importLinksHint')}\nhttps://www.youtube.com/watch?v=...\nhttps://www.youtube.com/playlist?list=...`}
               class="form-input min-h-28 rounded-2xl text-sm"
             />
             <p class="text-xs text-[var(--color-text-muted)]">
-              Playlist links are automatically expanded into individual tracks inside the download
-              queue and converted to high-quality MP3 with embedded cover art.
+              {t('uiPlaylistLinksAreAutomaticallyExpandedIntoIndividual')}
             </p>
           </div>
 
           <div class="flex flex-wrap items-end justify-between gap-3">
             <div class="min-w-[200px] flex-1">
               <label for="yt-folder-input" class="text-xs font-medium text-[var(--color-text)]">
-                Folder / Album name (optional)
+                {t('uiFolderAlbumNameOptional')}
               </label>
               <input
                 id="yt-folder-input"
                 type="text"
                 value={ytFolder()}
                 onInput={(e) => setYtFolder(e.currentTarget.value)}
-                placeholder="Defaults to playlist title"
+                placeholder={t('uiDefaultsToPlaylistTitle')}
                 class="form-input mt-1 min-h-10 rounded-xl py-2 text-sm"
               />
             </div>
@@ -699,10 +739,10 @@ export function ImportPage() {
             <Button
               type="submit"
               variant="primary"
-              disabled={ytBusy() || parsedUrls().length === 0}
+              disabled={ytBusy() || !parsedUrls().length || parsedUrls().length > queueRemaining()}
             >
               <LinkIcon class="h-4 w-4" />
-              <span>{ytBusy() ? 'Expanding & queueing…' : 'Queue MP3 Download'}</span>
+              <span>{ytBusy() ? t('uiExpandingQueueing') : t('uiQueueMp3Download')}</span>
             </Button>
           </div>
         </form>
@@ -713,51 +753,54 @@ export function ImportPage() {
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-wrap items-center gap-2">
             <h2 class="text-lg font-semibold tracking-tight text-[var(--color-text)]">
-              Server Import Queue
+              {t('uiServerImportQueue')}
             </h2>
+            <span class="text-sm font-semibold tabular-nums text-[var(--color-text-muted)]">
+              {queueUsed()} / {queueLimit()} {t('uiSlotsUsed')}
+            </span>
             <Show when={summary().queued > 0}>
-              <StatusBadge tone="warn" label={`${summary().queued} queued`} />
+              <StatusBadge tone="warn" label={t('uiQueued2', [summary().queued])} />
             </Show>
             <Show when={summary().active > 0}>
-              <StatusBadge tone="warn" label={`${summary().active} active`} />
+              <StatusBadge tone="warn" label={t('uiActive', [summary().active])} />
             </Show>
             <Show when={summary().completed > 0}>
-              <StatusBadge tone="ok" label={`${summary().completed} done`} />
+              <StatusBadge tone="ok" label={t('uiDone2', [summary().completed])} />
             </Show>
             <Show when={summary().failed > 0}>
-              <StatusBadge tone="error" label={`${summary().failed} failed`} />
+              <StatusBadge tone="error" label={t('uiFailed', [summary().failed])} />
             </Show>
           </div>
 
-          <div class="flex items-center gap-2">
+          <div class="mobile-control-row flex items-center gap-2">
             <Show when={isAdmin()}>
               <Button variant="secondary" size="sm" onClick={() => void handleScanLibrary()}>
                 <RefreshIcon class="h-3.5 w-3.5" />
-                <span>Scan library</span>
+                <span>{t('uiScanLibrary')}</span>
               </Button>
             </Show>
             <Show when={summary().completed > 0 || summary().failed > 0}>
               <Button variant="ghost" size="sm" onClick={() => void handleClearCompleted()}>
                 <TrashIcon class="h-3.5 w-3.5" />
-                <span>Clear finished</span>
+                <span>{t('uiClearFinished')}</span>
               </Button>
             </Show>
           </div>
         </div>
 
         <div role="status" aria-live="polite" class="visually-hidden">
-          Queue has {summary().active} active and {summary().queued} waiting jobs.
+          {t('importQueueSummary', [summary().active, summary().queued])}
         </div>
 
         <Show when={loading()}>
-          <StateView kind="loading" title="Loading import queue" description="Checking server jobs." />
+          <StateView kind="loading" title={t('uiLoadingImportQueue')} description={t('uiCheckingServerJobs')} />
         </Show>
 
         <Show when={!loading() && loadErr()}>
           {(msg) => (
             <StateView
               kind="error"
-              title="Queue unavailable"
+              title={t('uiQueueUnavailable')}
               description={msg()}
               onRetry={() => void loadQueue()}
             />
@@ -767,8 +810,8 @@ export function ImportPage() {
         <Show when={!loading() && !loadErr() && jobs().length === 0}>
           <StateView
             kind="empty"
-            title="No import jobs yet"
-            description="Upload files or paste a YouTube link above to start adding songs to your library."
+            title={t('uiNoImportJobsYet')}
+            description={t('uiUploadFilesOrPasteAYoutubeLink')}
           />
         </Show>
 
@@ -789,7 +832,7 @@ export function ImportPage() {
                           {job.title}
                         </p>
                         <p class="truncate text-xs text-[var(--color-text-muted)]">
-                          {job.source_type === 'youtube' ? 'YouTube → MP3' : 'File Upload'}
+                          {job.source_type === 'youtube' ? 'YouTube → MP3' : t('uiFileUpload')}
                           <Show when={job.target_folder}>
                             <span> &middot; {job.target_folder}</span>
                           </Show>
@@ -803,18 +846,18 @@ export function ImportPage() {
                           tone={jobTone(job.status)}
                           label={
                             job.status === 'downloading' && job.progress > 0
-                              ? `${job.progress}%`
-                              : job.status
+                              ? t('jobDownloadProgress', [job.progress])
+                              : t(importStatusLabel[job.status])
                           }
                         />
                         <Show when={isActive()}>
                           <Button
                             variant="ghost"
                             size="sm"
-                            aria-label={`Cancel ${job.title}`}
+                            aria-label={t('uiCancel', [job.title])}
                             onClick={() => void handleCancel(job.id)}
                           >
-                            Cancel
+                            {t('cancel')}
                           </Button>
                         </Show>
                         <Show
@@ -826,10 +869,11 @@ export function ImportPage() {
                           <Button
                             variant="secondary"
                             size="sm"
-                            aria-label={`Retry ${job.title}`}
+                            aria-label={t('uiRetry2', [job.title])}
+                            disabled={queueRemaining() === 0}
                             onClick={() => void handleRetry(job.id)}
                           >
-                            Retry
+                            {t('uiRetry')}
                           </Button>
                         </Show>
                       </div>
@@ -837,7 +881,7 @@ export function ImportPage() {
 
                     <Show when={isActive() && job.status !== 'queued'}>
                       <progress
-                        aria-label={`Import progress for ${job.title}`}
+                        aria-label={t('uiImportProgressFor', [job.title])}
                         max={100}
                         value={job.progress > 0 ? job.progress : undefined}
                         class="import-progress"
@@ -845,7 +889,7 @@ export function ImportPage() {
                     </Show>
 
                     <Show when={job.error_message}>
-                      <p class="text-xs text-[var(--color-status-error-fg)]">{job.error_message}</p>
+                      <p class="text-xs text-[var(--color-status-error-fg)]">{localizeError(job.error_message ?? '', 'importJobError')}</p>
                     </Show>
                     <Show when={job.status === 'completed' && job.output_path}>
                       <p class="truncate font-mono text-[11px] text-[var(--color-text-muted)]">

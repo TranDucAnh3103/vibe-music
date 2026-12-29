@@ -10,6 +10,7 @@ export interface ActiveSession {
 }
 
 export interface ManagedUser {
+  auth_email?: string | undefined;
   id: string;
   username: string;
   role: 'admin' | 'member';
@@ -56,10 +57,11 @@ export async function createAdminUser(
   password: string,
   role: 'admin' | 'member',
   csrfToken: string,
+  email = '',
 ): Promise<ManagedUser> {
   const res = await apiJson<{ user: ManagedUser }>('/api/v1/admin/users', {
     method: 'POST',
-    body: { username, password, role },
+    body: { username, password, role, ...(email ? { email } : {}) },
     csrfToken,
   });
   return res.user;
@@ -163,6 +165,14 @@ export async function updateAdminStorage(
   return apiJson<StorageStatus>('/api/v1/admin/storage', {
     method: 'PUT',
     body: payload,
+    csrfToken,
+  });
+}
+
+export async function setAdminUserEmail(userId: string, email: string, csrfToken: string): Promise<void> {
+  await apiJson(`/api/v1/admin/users/${encodeURIComponent(userId)}/email`, {
+    method: 'PUT',
+    body: { email },
     csrfToken,
   });
 }

@@ -1,4 +1,7 @@
-import { For, Show, createEffect, createSignal } from 'solid-js';
+import { t, t as translate } from '../../lib/i18n';
+import { SaveCollectionButton } from './SavedCollections';
+import { VirtualCollection } from '../../components/VirtualCollection';
+import { Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import { A, useParams } from '@solidjs/router';
 import { ApiError } from '../../lib/http';
 import { formatDuration } from '../../lib/format';
@@ -6,35 +9,52 @@ import { CoverArt } from '../../components/CoverArt';
 import { Button } from '../../components/Button';
 import { StateView } from '../../components/StateView';
 import { ClockIcon, PlayIcon, QueueIcon, ShuffleIcon } from '../../components/Icons';
+import { warmTrackCount } from '../player/audioWarmup';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
+import { saveOffline } from '../playlists/offlineDownloads';
+import { useAuth } from '../auth/authContext';
 import { coverArtUrl, fetchAlbumDetail, type AlbumDetail } from './libraryApi';
 import { TrackRow } from './TrackRow';
 
 export function AlbumDetailPage() {
   const params = useParams<{ id: string }>();
   const player = usePlayer();
+  const auth = useAuth();
   const [album, setAlbum] = createSignal<AlbumDetail | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<{ message: string; reqId?: string | undefined } | null>(null);
   const [playlistTarget, setPlaylistTarget] = createSignal<PlayableTrack | null>(null);
+  const [downloading, setDownloading] = createSignal(false);
+  const [downloadStatus, setDownloadStatus] = createSignal('');
+
+  let request: AbortController | undefined;
+  let downloadRequest: AbortController | undefined;
+  onCleanup(() => request?.abort());
+  onCleanup(() => downloadRequest?.abort());
 
   const load = async (id: string) => {
+    request?.abort();
+    downloadRequest?.abort();
+    setDownloadStatus('');
+    const signal = (request = new AbortController()).signal;
     setLoading(true);
     setError(null);
     try {
-      const detail = await fetchAlbumDetail(id);
+      const detail = await fetchAlbumDetail(id, signal);
+      if (signal.aborted) return;
       setAlbum(detail);
       document.title = `${detail.name} | Vibe Music`;
     } catch (err) {
+      if (signal.aborted) return;
       if (err instanceof ApiError) {
         setError({ message: err.message, reqId: err.requestId });
       } else {
         setError({ message: 'Failed to load album.' });
       }
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   };
 
@@ -42,7 +62,7 @@ export function AlbumDetailPage() {
     if (params.id) void load(params.id);
   });
 
-  const playableTracks = (): PlayableTrack[] =>
+  const playableTracks = createMemo<PlayableTrack[]>(() =>
     (album()?.tracks ?? []).map((t) => ({
       id: t.id,
       title: t.title,
@@ -51,7 +71,15 @@ export function AlbumDetailPage() {
       album_id: t.album_id || album()?.id,
       cover_art_id: t.cover_art_id || album()?.cover_art_id,
       duration_sec: t.duration_sec,
-    }));
+    })),
+  );
+
+  createEffect(() => {
+    const current = album();
+    if (loading() || error() || current?.id !== params.id || !current.tracks.length) return;
+    const ids = current.tracks.slice(0, warmTrackCount(current.tracks.length)).map((track) => track.id);
+    onCleanup(player.warmCollection(ids));
+  });
 
   const handlePlayAll = () => {
     const list = playableTracks();
@@ -77,17 +105,40 @@ export function AlbumDetailPage() {
     }
   };
 
+  const downloadAlbum = async () => {
+    const current = album();
+    const user = auth.user()?.id;
+    if (!current || !user || downloading()) return;
+    const controller = new AbortController();
+    downloadRequest = controller;
+    setDownloading(true);
+    setDownloadStatus(t('working'));
+    try {
+      await saveOffline(user, {
+        id: `album:${current.id}`,
+        name: current.name,
+        tracks: playableTracks().map(({ id, ...track }) => ({ ...track, track_id: id })),
+      }, controller.signal, (done, total) => setDownloadStatus(`${done}/${total}`));
+      if (!controller.signal.aborted) setDownloadStatus(t('downloadReady'));
+    } catch {
+      if (!controller.signal.aborted) setDownloadStatus(t('offlineUnavailable'));
+    } finally {
+      downloadRequest = undefined;
+      setDownloading(false);
+    }
+  };
+
   return (
     <div class="motion-stage-in flex flex-col gap-6">
       <Show when={loading()}>
-        <StateView kind="loading" title="Loading album" description="Fetching track listing." />
+        <StateView kind="loading" title={t('uiLoadingAlbum')} description={t('uiFetchingTrackListing')} />
       </Show>
 
       <Show when={!loading() && error()}>
         {(e) => (
           <StateView
             kind="error"
-            title="Album unavailable"
+            title={translate('uiAlbumUnavailable')}
             description={e().message}
             requestId={e().reqId}
             onRetry={() => params.id && void load(params.id)}
@@ -102,13 +153,13 @@ export function AlbumDetailPage() {
             <section class="hero-wash glass-card flex flex-col gap-5 rounded-3xl p-6 sm:flex-row sm:items-end sm:p-7">
               <CoverArt
                 src={coverArtUrl(al().cover_art_id, 512)}
-                alt={`${al().name} cover`}
+                alt={translate('uiCover', [al().name])}
                 size={240}
                 priority="high"
                 class="h-44 w-44 rounded-2xl shadow-[var(--color-shadow-lg)] sm:h-52 sm:w-52"
               />
               <div class="flex min-w-0 flex-1 flex-col gap-2">
-                <p class="text-xs font-medium text-[var(--color-text-muted)]">Album</p>
+                <p class="text-xs font-medium text-[var(--color-text-muted)]">{t('uiAlbum')}</p>
                 <h1
                   id="main-heading"
                   tabindex="-1"
@@ -140,7 +191,7 @@ export function AlbumDetailPage() {
                   </Show>
                   <span class="tabular-nums">
                     {' '}
-                    &middot; {al().tracks.length} {al().tracks.length === 1 ? 'track' : 'tracks'}
+                    &middot; {al().tracks.length} {al().tracks.length === 1 ? translate('uiTrack') : translate('uiTracks2')}
                     , {formatDuration(al().duration_sec)}
                   </span>
                 </p>
@@ -148,10 +199,10 @@ export function AlbumDetailPage() {
             </section>
 
             {/* Spotify Action Toolbar */}
-            <div class="flex flex-wrap items-center gap-3">
+            <div class="mobile-control-row flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                aria-label="Play all"
+                aria-label={t('playAll')}
                 disabled={al().tracks.length === 0}
                 onClick={handlePlayAll}
                 class="touch-target pressable inline-flex h-13 w-13 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[inset_0_1px_0_oklch(100%_0_0/0.32),0_8px_20px_oklch(20%_0.06_200/0.28)] hover:opacity-92 disabled:opacity-45"
@@ -164,7 +215,7 @@ export function AlbumDetailPage() {
                 disabled={al().tracks.length === 0}
               >
                 <ShuffleIcon class="h-4 w-4" />
-                <span>Shuffle</span>
+                <span>{t('uiShuffle')}</span>
               </Button>
               <Button
                 variant="ghost"
@@ -172,17 +223,24 @@ export function AlbumDetailPage() {
                 disabled={al().tracks.length === 0}
               >
                 <QueueIcon class="h-4 w-4" />
-                <span>Add to queue</span>
+                <span>{t('uiAddToQueue')}</span>
               </Button>
+              <SaveCollectionButton item={{ kind: 'album', id: al().id, name: al().name,
+                subtitle: al().artist, cover_art_id: al().cover_art_id ?? '' }} />
+              <Button disabled={downloading() || !playableTracks().length} onClick={() => void downloadAlbum()}>
+                {t('downloadAlbum')}
+              </Button>
+              <A href="/downloads" class="inline-flex min-h-9 items-center px-2 text-sm text-[var(--color-accent)]">{t('downloads')}</A>
             </div>
+            <Show when={downloadStatus()}><p role="status" class="text-sm">{downloadStatus()}</p></Show>
 
             <Show
               when={playableTracks().length > 0}
               fallback={
                 <StateView
                   kind="empty"
-                  title="Empty album"
-                  description="No playable tracks were reported for this album."
+                  title={t('uiEmptyAlbum')}
+                  description={t('uiNoPlayableTracksWereReportedForThisAlbum')}
                 />
               }
             >
@@ -192,24 +250,22 @@ export function AlbumDetailPage() {
                   class="hidden grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b border-[var(--color-glass-border)]/60 px-2 pb-2 text-xs font-medium text-[var(--color-text-muted)] sm:grid"
                 >
                   <span class="w-9 text-center">#</span>
-                  <span>Title</span>
+                  <span>{t('uiTitle')}</span>
                   <span class="flex w-36 items-center justify-end pr-8">
                     <ClockIcon class="h-3.5 w-3.5" />
                   </span>
                 </div>
 
-                <ol class="mt-1 flex flex-col gap-0.5">
-                  <For each={playableTracks()}>
-                    {(tr, idx) => (
-                      <TrackRow
-                        track={tr}
-                        index={idx()}
-                        queueContext={playableTracks()}
-                        onAddToPlaylist={(t) => setPlaylistTarget(t)}
-                      />
-                    )}
-                  </For>
-                </ol>
+                <VirtualCollection as="ol" items={playableTracks()} class="mt-1 flex flex-col gap-0.5">
+                  {(tr, idx) => (
+                    <TrackRow
+                      track={tr}
+                      index={idx()}
+                      queueContext={playableTracks()}
+                      onAddToPlaylist={(t) => setPlaylistTarget(t)}
+                    />
+                  )}
+                </VirtualCollection>
               </div>
             </Show>
           </>

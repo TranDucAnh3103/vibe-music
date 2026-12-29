@@ -1,3 +1,4 @@
+import { t } from '../../lib/i18n';
 import { Show, createSignal, type JSX } from 'solid-js';
 import { A } from '@solidjs/router';
 import { formatDuration } from '../../lib/format';
@@ -92,7 +93,7 @@ export function TrackRow(props: TrackRowProps) {
   const handleQueue = (e: MouseEvent) => {
     e.stopPropagation();
     player.addToQueue(props.track);
-    toast.showToast(`Added "${props.track.title}" to queue`);
+    toast.showToast(t('uiAddedToQueue', [props.track.title]));
   };
 
   return (
@@ -131,7 +132,7 @@ export function TrackRow(props: TrackRowProps) {
         setSwipeX(0);
         if (dx >= 58) {
           player.addToQueue(props.track);
-          toast.showToast(`Queued "${props.track.title}"`);
+          toast.showToast(t('queuedTrack', [props.track.title]));
         }
       }}
       onPointerCancel={() => {
@@ -154,7 +155,7 @@ export function TrackRow(props: TrackRowProps) {
           class="pointer-events-none absolute inset-y-0 left-0 flex items-center bg-[var(--color-accent-soft)] px-3 text-xs font-semibold text-[var(--color-accent)]"
         >
           <QueueIcon class="mr-1 h-3.5 w-3.5" />
-          <span>Queue</span>
+          <span>{t('uiQueue')}</span>
         </div>
       </Show>
 
@@ -174,7 +175,7 @@ export function TrackRow(props: TrackRowProps) {
           {props.leadingHandle}
           <button
             type="button"
-            aria-label={isPlayingCurrent() ? `Pause ${props.track.title}` : `Play ${props.track.title}`}
+            aria-label={isPlayingCurrent() ? t('uiPause', [props.track.title]) : t('uiPlay', [props.track.title])}
             onClick={(e) => {
               e.stopPropagation();
               handlePlay();
@@ -207,7 +208,7 @@ export function TrackRow(props: TrackRowProps) {
           <Show when={props.showCover && !props.showAlbumCol}>
             <CoverArt
               src={coverArtUrl(props.track.cover_art_id, 128)}
-              alt={`${props.track.album || props.track.title} artwork`}
+              alt={t('trackArtwork', [props.track.album || props.track.title])}
               size={40}
               class="h-10 w-10 rounded-lg"
             />
@@ -218,7 +219,7 @@ export function TrackRow(props: TrackRowProps) {
           <Show when={props.showCover && props.showAlbumCol}>
             <CoverArt
               src={coverArtUrl(props.track.cover_art_id, 128)}
-              alt={`${props.track.album || props.track.title} artwork`}
+              alt={t('trackArtwork', [props.track.album || props.track.title])}
               size={40}
               class="h-10 w-10 rounded-lg"
             />
@@ -237,7 +238,7 @@ export function TrackRow(props: TrackRowProps) {
               {props.track.title}
             </span>
             <span class="block truncate text-xs text-[var(--color-text-muted)]">
-              {props.track.artist || 'Unknown artist'}
+              {props.track.artist || t('uiUnknownArtist')}
               {!props.showAlbumCol && props.track.album ? ` · ${props.track.album}` : ''}
             </span>
           </button>
@@ -269,7 +270,7 @@ export function TrackRow(props: TrackRowProps) {
         <div class="flex items-center gap-0.5 sm:gap-1">
           <button
             type="button"
-            aria-label={liked() ? `Unlike ${props.track.title}` : `Like ${props.track.title}`}
+            aria-label={liked() ? t('uiUnlike', [props.track.title]) : t('uiLike', [props.track.title])}
             aria-pressed={liked()}
             data-liked={liked() ? 'true' : 'false'}
             onClick={handleLike}
@@ -290,8 +291,8 @@ export function TrackRow(props: TrackRowProps) {
 
           <button
             type="button"
-            aria-label={`Add ${props.track.title} to queue`}
-            title="Add to queue"
+            aria-label={t('uiAddToQueue2', [props.track.title])}
+            title={t('uiAddToQueue')}
             onClick={handleQueue}
             class="touch-target pressable hidden h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)] sm:inline-flex"
           >
@@ -302,8 +303,8 @@ export function TrackRow(props: TrackRowProps) {
             {(cb) => (
               <button
                 type="button"
-                aria-label={`Add ${props.track.title} to playlist`}
-                title="Add to playlist"
+                aria-label={t('uiAddToPlaylist2', [props.track.title])}
+                title={t('uiAddToPlaylist3')}
                 onClick={(e) => {
                   e.stopPropagation();
                   cb()(props.track);
@@ -319,8 +320,8 @@ export function TrackRow(props: TrackRowProps) {
 
           <button
             type="button"
-            aria-label={`More options for ${props.track.title}`}
-            title="More options"
+            aria-label={t('uiMoreOptionsFor', [props.track.title])}
+            title={t('uiMoreOptions')}
             onClick={handleMoreClick}
             class="touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)] hover:text-[var(--color-text)]"
           >

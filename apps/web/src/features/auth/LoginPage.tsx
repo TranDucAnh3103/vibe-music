@@ -1,191 +1,251 @@
-import { Show, createEffect, createSignal, onMount } from 'solid-js';
-import { useNavigate } from '@solidjs/router';
-import { ApiError } from '../../lib/http';
+import { Match, Show, Switch, createEffect, createSignal } from 'solid-js';
+import { A, useLocation, useNavigate } from '@solidjs/router';
+import { ApiError, apiJson } from '../../lib/http';
+import { language, t, type Message } from '../../lib/i18n';
 import { BrandMark } from '../../components/BrandMark';
 import { Button } from '../../components/Button';
-import { AlertTriangleIcon, EyeIcon, EyeOffIcon } from '../../components/Icons';
+import { AlertTriangleIcon } from '../../components/Icons';
+import { LanguageControl } from '../../components/LanguageControl';
+import { PasswordField, validNewPassword } from '../settings/PasswordField';
+import { confirmReset, requestRegistration, requestReset } from './authApi';
 import { useAuth } from './authContext';
+
+type Step = 'signIn' | 'verify' | 'resetRequest' | 'resetConfirm' | 'registerRequest' | 'registerConfirm';
+
+const messages: Partial<Record<string, Message>> = {
+  INVALID_CREDENTIALS: 'badCredentials',
+  OTP_INVALID: 'badCode',
+  OTP_LOCKED: 'lockedCode',
+  OTP_RECENTLY_SENT: 'recentCode',
+  MAIL_UNAVAILABLE: 'mailUnavailable',
+  WEAK_PASSWORD: 'passwordHint',
+  AUTH_BUSY: 'rateLimited',
+  INVALID_EMAIL: 'invalidEmail',
+  INVALID_USERNAME: 'registerUsernameHint',
+  USER_EXISTS: 'usernameTaken',
+  REGISTRATION_UNAVAILABLE: 'registrationUnavailable',
+};
 
 export function LoginPage() {
   const auth = useAuth();
   const navigate = useNavigate();
-
+  const location = useLocation();
+  const recoveryLink = () => new URLSearchParams(location.search).get('recover') === '1';
+  const initialStep = (): Step => location.pathname === '/register' ? 'registerRequest' : recoveryLink() ? 'resetRequest' : 'signIn';
+  const [step, setStep] = createSignal<Step>(initialStep());
+  const [email, setEmail] = createSignal('');
+  const [passwordError, setPasswordError] = createSignal(false);
+  const [passwordSize, setPasswordSize] = createSignal(0);
   const [username, setUsername] = createSignal('');
-  const [password, setPassword] = createSignal('');
-  const [showPassword, setShowPassword] = createSignal(false);
+  const [challenge, setChallenge] = createSignal('');
   const [submitting, setSubmitting] = createSignal(false);
-  const [formError, setFormError] = createSignal<string | null>(null);
-  const [userTouched, setUserTouched] = createSignal(false);
-  const [passTouched, setPassTouched] = createSignal(false);
-
-  onMount(() => {
-    document.title = 'Sign in | Vibe Music';
-  });
+  const [error, setError] = createSignal<Message>();
+  const [status, setStatus] = createSignal<Message>();
+  const title = () => {
+    if (step() === 'signIn') return t('signInTitle');
+    if (step() === 'verify') return t('verifyTitle');
+    if (step() === 'registerRequest' || step() === 'registerConfirm') return t('registerTitle');
+    return t('resetTitle');
+  };
 
   createEffect(() => {
-    if (auth.status() === 'authenticated') {
-      navigate('/', { replace: true });
-    }
+    document.title = step() === 'signIn' ? title() : `${title()} | Vibe Music`;
+  });
+  createEffect(() => {
+    const recovering = recoveryLink() && (step() === 'resetRequest' || step() === 'resetConfirm');
+    if (auth.status() === 'authenticated' && !recovering) navigate('/', { replace: true });
   });
 
-  const userError = () =>
-    userTouched() && username().trim().length === 0 ? 'Enter your username.' : null;
-  const passError = () =>
-    passTouched() && password().length === 0 ? 'Enter your password.' : null;
+  function changeStep(next: Step) {
+    setStep(next);
+    setError(undefined);
+    setStatus(undefined);
+    setPasswordError(false);
+    setPasswordSize(0);
+    if (next !== 'verify' && next !== 'registerConfirm') setChallenge('');
+    queueMicrotask(() => document.getElementById('auth-form')?.querySelector('input')?.focus());
+  }
 
-  const handleSubmit = async (event: SubmitEvent) => {
+  createEffect(() => changeStep(initialStep()));
+
+  const registration = () => step() === 'registerRequest' || step() === 'registerConfirm';
+  const newPassword = () => step() === 'resetConfirm' || step() === 'registerConfirm';
+
+  function trackNewPassword(value: string) {
+    setPasswordSize(new TextEncoder().encode(value).length);
+    if (validNewPassword(value)) setPasswordError(false);
+  }
+
+  async function submit(event: SubmitEvent) {
     event.preventDefault();
-    setUserTouched(true);
-    setPassTouched(true);
-    setFormError(null);
-
-    const trimmedUser = username().trim();
-    const rawPass = password();
-
-    if (!trimmedUser) {
-      document.getElementById('username')?.focus();
+    if (submitting() || !(event.currentTarget instanceof HTMLFormElement)) return;
+    const data = new FormData(event.currentTarget);
+    const identifier = String(data.get('username') ?? username()).trim();
+    setUsername(identifier);
+    const password = String(data.get('password') ?? '');
+    const code = String(data.get('code') ?? '');
+    if (newPassword() && !validNewPassword(password)) {
+      setError(undefined);
+      trackNewPassword(password);
+      setPasswordError(true);
+      document.getElementById('new-password')?.focus();
       return;
     }
-    if (!rawPass) {
-      document.getElementById('current-password')?.focus();
-      return;
-    }
-
+    setError(undefined);
     setSubmitting(true);
     try {
-      await auth.login(trimmedUser, rawPass);
-      navigate('/', { replace: true });
-    } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 401) {
-          setFormError('Invalid username or password. Check your details and try again.');
-        } else if (err.status === 429 || err.status === 503) {
-          setFormError('Too many sign-in attempts right now. Wait a moment and try again.');
-        } else if (err.isNetworkError) {
-          setFormError('Cannot reach Vibe Music backend. Check your connection and try again.');
-        } else {
-          setFormError(err.message);
+      switch (step()) {
+        case 'signIn': {
+          const id = await auth.login(identifier, password, language());
+          if (id) {
+            setChallenge(id);
+            changeStep('verify');
+          }
+          break;
         }
-      } else {
-        setFormError('Sign in failed unexpectedly. Please try again.');
+        case 'verify':
+          await auth.verify(challenge(), code);
+          break;
+        case 'resetRequest':
+          await requestReset(identifier, language());
+          changeStep('resetConfirm');
+          setStatus('resetSent');
+          break;
+        case 'registerRequest': {
+          const address = String(data.get('email') ?? '').trim();
+          const id = await requestRegistration(address, language());
+          setEmail(address);
+          setChallenge(id);
+          changeStep('registerConfirm');
+          break;
+        }
+        case 'registerConfirm':
+          await apiJson('/api/v1/auth/register/confirm', {
+            method: 'POST', body: { challenge_id: challenge(), code, username: identifier, password },
+          });
+          await auth.refresh();
+          break;
+        case 'resetConfirm':
+          await confirmReset(identifier, code, password);
+          if (auth.status() === 'authenticated') await auth.refresh();
+          changeStep('signIn');
+          setStatus('resetFinished');
+          break;
       }
+    } catch (err) {
+      if (newPassword() && err instanceof ApiError && err.code === 'WEAK_PASSWORD') {
+        setPasswordError(true);
+        document.getElementById('new-password')?.focus();
+        return;
+      }
+      setError(err instanceof ApiError
+        ? messages[err.code] ?? (err.isNetworkError ? 'networkError' : err.status === 429 ? 'rateLimited' : 'authError')
+        : 'authError');
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  const description = () => step() === 'signIn' ? t('signInDescription')
+    : step() === 'verify' ? t('verifyDescription') : step() === 'resetRequest' ? t('resetGuide') :
+    step() === 'registerRequest' ? t('registerGuide') : step() === 'registerConfirm' ? t('registerCodeGuide') : undefined;
+  const submitLabel = () => {
+    if (submitting()) return t('working');
+    switch (step()) {
+      case 'signIn': return t('signIn');
+      case 'verify': return t('verify');
+      case 'resetRequest': return t('requestReset');
+      case 'resetConfirm': return t('save');
+      case 'registerRequest': return t('registerSend');
+      case 'registerConfirm': return t('registerTitle');
     }
   };
 
   return (
-    <div class="motion-fade-in mx-auto my-auto flex w-full max-w-md flex-col py-4 sm:py-8">
-      <div class="glass-floating flex flex-col gap-6 rounded-3xl p-7 sm:p-9">
-        <div class="flex flex-col items-start gap-4">
-          <BrandMark class="h-12 w-12" />
-          <div class="flex flex-col gap-1.5">
-            <h1
-              id="main-heading"
-              tabindex="-1"
-              class="text-2xl font-semibold tracking-tight text-[var(--color-text)] sm:text-[1.75rem]"
-            >
-              Sign in to Vibe Music
-            </h1>
-            <p class="text-sm text-[var(--color-text-muted)]">
-              Private family audio library powered by your self-hosted server.
-            </p>
-          </div>
+    <div class="motion-fade-in mx-auto my-auto w-full max-w-[30rem]">
+      <section aria-labelledby="main-heading" class="glass-floating relative grid gap-5 overflow-hidden rounded-[1.75rem] p-5 sm:gap-6 sm:p-8">
+        <div aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 h-px bg-linear-to-r from-transparent via-[var(--color-accent)] to-transparent" />
+        <div class="flex items-center justify-between gap-3">
+          <BrandMark withWordmark class="size-9 shrink-0 sm:size-11" />
+          <LanguageControl compact />
         </div>
-
-        <Show when={formError()}>
-          {(msg) => (
-            <div
-              role="alert"
-              class="flex items-start gap-2.5 rounded-2xl border border-[var(--color-status-error-fg)]/28 bg-[var(--color-status-error-bg)] px-4 py-3 text-sm text-[var(--color-status-error-fg)]"
-            >
-              <AlertTriangleIcon class="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{msg()}</span>
-            </div>
-          )}
-        </Show>
-
-        <form noValidate onSubmit={(e) => void handleSubmit(e)} class="flex flex-col gap-5">
-          <div class="flex flex-col gap-1.5">
-            <label for="username" class="text-sm font-medium text-[var(--color-text)]">
-              Username
+        <div>
+          <h1 id="main-heading" tabindex="-1" class="text-2xl font-semibold tracking-tight text-[var(--color-text)]">{title()}</h1>
+          <Show when={description()}>
+            <p class="mt-1.5 text-sm text-[var(--color-text-muted)]">{description()}</p>
+          </Show>
+        </div>
+        <Show when={error()}>{(message) => (
+          <div role="alert" class="flex items-start gap-2 rounded-2xl bg-[var(--color-status-error-bg)] p-3 text-sm text-[var(--color-status-error-fg)]">
+            <AlertTriangleIcon class="mt-0.5 size-4 shrink-0" />
+            <span>{t(message())}</span>
+          </div>
+        )}</Show>
+        <Show when={status()}>{(message) => (
+          <p role="status" class="text-sm text-[var(--color-text-muted)]">{t(message())}</p>
+        )}</Show>
+        <form id="auth-form" onSubmit={(event) => void submit(event)} class="flex flex-col gap-5">
+          <Show when={step() === 'signIn' || step() === 'resetRequest'}>
+            <label class="flex flex-col gap-1.5 text-sm font-medium">
+              {t('accountIdentifier')}
+              <input name="username" autocomplete="username" autocapitalize="none" spellcheck={false}
+                required maxlength={254} class="form-input" value={username()}
+                onInput={(event) => setUsername(event.currentTarget.value)} />
             </label>
-            <input
-              id="username"
-              name="username"
-              type="text"
-              autocomplete="username"
-              autocapitalize="none"
-              spellcheck={false}
-              enterkeyhint="next"
-              required
-              value={username()}
-              onInput={(e) => setUsername(e.currentTarget.value)}
-              onBlur={() => setUserTouched(true)}
-              aria-invalid={userError() ? 'true' : 'false'}
-              aria-describedby={userError() ? 'username-error' : undefined}
-              class={`form-input ${userError() ? 'field-invalid' : ''}`}
-            />
-            <Show when={userError()}>
-              {(err) => (
-                <p id="username-error" class="text-xs font-medium text-[var(--color-status-error-fg)]">
-                  {err()}
-                </p>
-              )}
-            </Show>
-          </div>
-
-          <div class="flex flex-col gap-1.5">
-            <div class="flex items-center justify-between gap-2">
-              <label for="current-password" class="text-sm font-medium text-[var(--color-text)]">
-                Password
-              </label>
-              <button
-                type="button"
-                aria-pressed={showPassword()}
-                aria-label={showPassword() ? 'Hide password' : 'Show password'}
-                onClick={() => setShowPassword((prev) => !prev)}
-                class="touch-target inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
-              >
-                <Show when={showPassword()} fallback={<EyeIcon class="h-3.5 w-3.5" />}>
-                  <EyeOffIcon class="h-3.5 w-3.5" />
-                </Show>
-                <span>{showPassword() ? 'Hide' : 'Show'}</span>
-              </button>
+          </Show>
+          <Show when={step() === 'registerRequest'}>
+            <label class="flex flex-col gap-1.5 text-sm font-medium">
+              {t('emailAddress')}
+              <input name="email" type="email" autocomplete="email" required maxlength={254}
+                class="form-input" value={email()} />
+            </label>
+          </Show>
+          <Show when={step() === 'registerConfirm'}>
+            <div class="flex flex-col gap-1.5 text-sm font-medium">
+              <label for="register-username">{t('username')}</label>
+              <input id="register-username" name="username" autocomplete="username" autocapitalize="none" spellcheck={false}
+                required minlength={3} maxlength={32} pattern="[a-zA-Z0-9._\-]{3,32}"
+                class="form-input" aria-describedby="register-username-hint" />
+              <span id="register-username-hint" class="text-xs text-[var(--color-text-muted)]">{t('registerUsernameHint')}</span>
             </div>
-            <input
-              id="current-password"
-              name="password"
-              type={showPassword() ? 'text' : 'password'}
-              autocomplete="current-password"
-              enterkeyhint="done"
-              required
-              value={password()}
-              onInput={(e) => setPassword(e.currentTarget.value)}
-              onBlur={() => setPassTouched(true)}
-              aria-invalid={passError() ? 'true' : 'false'}
-              aria-describedby={passError() ? 'password-error' : undefined}
-              class={`form-input ${passError() ? 'field-invalid' : ''}`}
-            />
-            <Show when={passError()}>
-              {(err) => (
-                <p id="password-error" class="text-xs font-medium text-[var(--color-status-error-fg)]">
-                  {err()}
-                </p>
-              )}
-            </Show>
-          </div>
-
-          <Button type="submit" variant="primary" disabled={submitting()} class="mt-1 min-h-12 w-full">
-            {submitting() ? 'Signing in…' : 'Sign in'}
-          </Button>
+          </Show>
+          <Show when={step() === 'verify' || newPassword()}>
+            <label class="flex flex-col gap-1.5 text-sm font-medium">
+              {t('code')}
+              <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}"
+                maxlength={6} required class="form-input text-center text-lg font-semibold tabular-nums tracking-[0.45em]" />
+            </label>
+          </Show>
+          <Switch>
+            <Match when={step() === 'signIn'}>
+              <PasswordField id="current-password" name="password" label={t('password')} autocomplete="current-password" />
+            </Match>
+            <Match when={newPassword()}>
+              <PasswordField id="new-password" name="password" label={t('newPassword')} autocomplete="new-password" hint={passwordSize() > 0 ? `${passwordSize()} / 128 · ${t('passwordHint')}` : t('passwordHint')}
+                error={passwordError() ? t(passwordSize() < 12 ? 'passwordTooShort' : 'passwordTooLong') : undefined} onInput={trackNewPassword} />
+            </Match>
+          </Switch>
+          <Button type="submit" variant="primary" disabled={submitting()} class="mt-1 min-h-12 w-full">{submitLabel()}</Button>
         </form>
-
-        <p class="text-xs leading-relaxed text-[var(--color-text-muted)]">
-          Public registration is disabled. The server owner provisions the initial
-          admin account via <code class="font-mono text-[11px]">bootstrap-admin</code> on the host CLI.
-        </p>
-      </div>
+        <div class="mobile-control-row flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-glass-border)] pt-3">
+          <Show when={registration()} fallback={
+            <Show when={step() === 'signIn'} fallback={
+              <Button size="sm" variant="ghost" disabled={submitting()} onClick={() => recoveryLink() && auth.status() === 'authenticated' ? navigate('/settings#settings-account') : changeStep('signIn')}>{t(recoveryLink() && auth.status() === 'authenticated' ? 'backToSettings' : 'backToSignIn')}</Button>
+            }>
+              <Button size="sm" variant="ghost" disabled={submitting()} onClick={() => changeStep('resetRequest')}>{t('forgotPassword')}</Button>
+              <A href="/register" class="inline-flex min-h-10 items-center rounded-full px-3 text-sm font-semibold text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]">{t('registerTitle')}</A>
+            </Show>
+          }>
+            <A href="/login" class="inline-flex min-h-10 items-center rounded-full px-3 text-sm font-semibold text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]">{t('backToSignIn')}</A>
+            <Show when={step() === 'registerConfirm'}>
+              <Button size="sm" variant="ghost" disabled={submitting()} onClick={() => changeStep('registerRequest')}>{t('resendCode')}</Button>
+            </Show>
+          </Show>
+          <Show when={step() === 'resetConfirm'}>
+            <Button size="sm" variant="ghost" disabled={submitting()} onClick={() => changeStep('resetRequest')}>{t('resendCode')}</Button>
+          </Show>
+        </div>
+      </section>
     </div>
   );
 }

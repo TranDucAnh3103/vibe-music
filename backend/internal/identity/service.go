@@ -72,8 +72,15 @@ func GenerateOpaqueToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// ValidateUsername enforces a conservative ASCII handle matching 3..32 [a-zA-Z0-9._-].
+// ValidateUsername enforces a conservative ASCII handle matching 3..32 [a-zA-Z0-9._-]
+// or a valid single email address (<= 254 chars) for email-style password sign-in.
 func ValidateUsername(username string) error {
+	if strings.Contains(username, "@") {
+		if err := validateAuthEmail(username); err != nil {
+			return ErrInvalidUsername
+		}
+		return nil
+	}
 	if len(username) < 3 || len(username) > 32 {
 		return ErrInvalidUsername
 	}
@@ -142,6 +149,14 @@ func (s *Service) BootstrapAdmin(ctx context.Context, username, password string)
 // Login authenticates credentials and mints a fresh rotated opaque session + CSRF token.
 // Unknown or disabled accounts trigger a constant-time dummy Argon2id check (ADR-0005).
 func (s *Service) Login(ctx context.Context, username, password string) (*LoginResult, error) {
+	user, err := s.verifyCredentials(ctx, username, password)
+	if err != nil {
+		return nil, err
+	}
+	return s.startSession(ctx, user)
+}
+
+func (s *Service) verifyCredentials(ctx context.Context, username, password string) (*User, error) {
 	username = strings.TrimSpace(username)
 	if username == "" || password == "" || len(password) > maxPasswordLen {
 		if err := s.hasher.DummyVerify(ctx, password); err != nil {
@@ -179,13 +194,30 @@ func (s *Service) Login(ctx context.Context, username, password string) (*LoginR
 		return nil, ErrInvalidCredentials
 	}
 
-	sessID, err := GenerateID()
+	return user, nil
+}
+
+func (s *Service) startSession(ctx context.Context, user *User) (*LoginResult, error) {
+	result, record, err := s.prepareSession()
 	if err != nil {
 		return nil, err
 	}
+	record.UserID, record.Username, record.Role = user.ID, user.Username, user.Role
+	if err := s.store.CreateSession(ctx, record); err != nil {
+		return nil, fmt.Errorf("create session: %w", err)
+	}
+	result.User = user.ToSafe()
+	return result, nil
+}
+
+func (s *Service) prepareSession() (*LoginResult, SessionRecord, error) {
+	sessID, err := GenerateID()
+	if err != nil {
+		return nil, SessionRecord{}, err
+	}
 	rawToken, err := GenerateOpaqueToken()
 	if err != nil {
-		return nil, err
+		return nil, SessionRecord{}, err
 	}
 	csrfToken := DeriveCSRFToken(rawToken)
 	now := s.now()
@@ -196,10 +228,8 @@ func (s *Service) Login(ctx context.Context, username, password string) (*LoginR
 	}
 
 	rec := SessionRecord{
-		ID:            sessID,
-		UserID:        user.ID,
-		Username:      user.Username,
-		Role:          user.Role,
+		ID: sessID,
+
 		TokenHash:     HashToken(rawToken),
 		CSRFTokenHash: HashToken(csrfToken),
 		ExpiresAt:     absExp,
@@ -207,17 +237,13 @@ func (s *Service) Login(ctx context.Context, username, password string) (*LoginR
 		LastSeenAt:    now,
 		CreatedAt:     now,
 	}
-	if err := s.store.CreateSession(ctx, rec); err != nil {
-		return nil, fmt.Errorf("create session: %w", err)
-	}
 
 	return &LoginResult{
-		User:         user.ToSafe(),
 		SessionID:    sessID,
 		SessionToken: rawToken,
 		CSRFToken:    csrfToken,
 		ExpiresAt:    absExp,
-	}, nil
+	}, rec, nil
 }
 
 // Logout revokes the active session.
@@ -310,13 +336,19 @@ func (s *Service) ListUsers(ctx context.Context) ([]SafeUser, error) {
 	}
 	out := make([]SafeUser, 0, len(users))
 	for _, u := range users {
-		out = append(out, u.ToSafe())
+		safe := u.ToSafe()
+		safe.AuthEmail = u.AuthEmail
+		out = append(out, safe)
 	}
 	return out, nil
 }
 
 // CreateUser creates a new family account (admin-only).
 func (s *Service) CreateUser(ctx context.Context, username, password string, role Role) (*SafeUser, error) {
+	return s.createUser(ctx, username, password, role, "")
+}
+
+func (s *Service) createUser(ctx context.Context, username, password string, role Role, email string) (*SafeUser, error) {
 	username = strings.TrimSpace(username)
 	if err := ValidateUsername(username); err != nil {
 		return nil, err
@@ -339,6 +371,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password string, rol
 	now := s.now()
 	u := User{
 		ID:           id,
+		AuthEmail:    email,
 		Username:     username,
 		PasswordHash: hash,
 		Role:         role,
@@ -349,6 +382,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password string, rol
 		return nil, err
 	}
 	safe := u.ToSafe()
+	safe.AuthEmail = email
 	return &safe, nil
 }
 

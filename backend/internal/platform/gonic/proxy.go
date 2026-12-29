@@ -143,13 +143,22 @@ func (p *StreamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stopShutdownWatch := context.AfterFunc(p.cfg.StreamShutdown, cancel)
 	defer stopShutdownWatch()
 
+	format, bitrate := "raw", 0
+	if r.URL.Query().Get("quality") == "saver" {
+		format, bitrate = "mp3", 96
+	}
 	upstreamResp, err := p.cfg.Port.OpenStream(streamCtx, ports.StreamRequest{
-		TrackID: trackID,
-		Method:  r.Method,
-		Range:   r.Header.Get("Range"),
-		IfRange: r.Header.Get("If-Range"),
-		Format:  "raw",
+		TrackID:    trackID,
+		Method:     r.Method,
+		Range:      r.Header.Get("Range"),
+		IfRange:    r.Header.Get("If-Range"),
+		Format:     format,
+		MaxBitRate: bitrate,
 	})
+	if errors.Is(err, ports.ErrNotFound) {
+		p.writeJSONErr(w, r, http.StatusNotFound, "NOT_FOUND", "track not found")
+		return
+	}
 	if err != nil {
 		if p.cfg.Logger != nil {
 			p.cfg.Logger.Error("upstream stream failed",

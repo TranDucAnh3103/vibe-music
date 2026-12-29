@@ -1,4 +1,6 @@
-import { For, Show, createSignal, onMount } from 'solid-js';
+import { t, t as translate } from '../../lib/i18n';
+import { VirtualCollection } from '../../components/VirtualCollection';
+import { createEffect, Show, createSignal, onMount } from 'solid-js';
 import { Button } from '../../components/Button';
 import { ModalDialog } from '../../components/ModalDialog';
 import { StateView } from '../../components/StateView';
@@ -18,8 +20,9 @@ export function PlaylistsPage() {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
+  createEffect(() => { document.title = `${t('uiPlaylists')} | Vibe Music`; });
+
   onMount(() => {
-    document.title = 'Playlists | Vibe Music';
     void musicData.refreshPlaylists();
   });
 
@@ -35,7 +38,7 @@ export function PlaylistsPage() {
       setDescription('');
       setCreateOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create playlist.');
+      setError(err instanceof Error ? err.message : translate('uiFailedToCreatePlaylist'));
     } finally {
       setBusy(false);
     }
@@ -64,17 +67,17 @@ export function PlaylistsPage() {
             tabindex="-1"
             class="text-2xl font-bold tracking-tight text-[var(--color-text)] sm:text-3xl"
           >
-            Playlists
+            {t('uiPlaylists')}
           </h1>
           <p class="tabular-nums mt-0.5 text-sm text-[var(--color-text-muted)]">
-            {musicData.playlists().length} personal{' '}
-            {musicData.playlists().length === 1 ? 'playlist' : 'playlists'}
+            {musicData.playlists().length} {translate('uiPersonal2')}{' '}
+            {musicData.playlists().length === 1 ? translate('uiPlaylist') : translate('uiPlaylists2')}
           </p>
         </div>
 
         <Button variant="primary" onClick={() => setCreateOpen(true)}>
           <PlusIcon class="h-4 w-4" />
-          <span>New playlist</span>
+          <span>{translate('uiNewPlaylist')}</span>
         </Button>
       </div>
 
@@ -83,30 +86,28 @@ export function PlaylistsPage() {
         fallback={
           <StateView
             kind="empty"
-            title="No playlists yet"
-            description="Create a playlist to organize your favorite tracks and mixes."
+            title={translate('uiNoPlaylistsYet')}
+            description={translate('uiCreateAPlaylistToOrganizeYourFavorite')}
           />
         }
       >
-        <div class="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4">
-          <For each={musicData.playlists()}>
-            {(pl) => (
-              <MediaCard
-                href={`/playlists/${encodeURIComponent(pl.id)}`}
-                title={pl.name}
-                subtitle={`${pl.track_count} ${pl.track_count === 1 ? 'track' : 'tracks'}`}
-                coverArtId={pl.cover_art_id}
-                variant="playlist"
-                onPlay={pl.track_count > 0 ? () => void playPlaylistDirect(pl.id) : undefined}
-              />
-            )}
-          </For>
-        </div>
+        <VirtualCollection grid items={musicData.playlists()} class="grid gap-4">
+          {(pl) => (
+            <MediaCard
+              href={`/playlists/${encodeURIComponent(pl.id)}`}
+              title={pl.name}
+              subtitle={`${pl.track_count} ${pl.track_count === 1 ? 'track' : 'tracks'}`}
+              coverArtId={pl.cover_art_id}
+              variant="playlist"
+              onPlay={pl.track_count > 0 ? () => void playPlaylistDirect(pl.id) : undefined}
+            />
+          )}
+        </VirtualCollection>
       </Show>
 
       <ModalDialog
         open={createOpen()}
-        title="Create playlist"
+        title={t('uiCreatePlaylist')}
         onClose={() => {
           setError(null);
           setCreateOpen(false);
@@ -126,7 +127,7 @@ export function PlaylistsPage() {
 
           <div class="flex flex-col gap-1.5">
             <label for="pl-name" class="text-sm font-medium text-[var(--color-text)]">
-              Name
+              {t('uiName')}
             </label>
             <input
               id="pl-name"
@@ -136,14 +137,14 @@ export function PlaylistsPage() {
               maxlength={120}
               value={name()}
               onInput={(e) => setName(e.currentTarget.value)}
-              placeholder="Late night drive"
+              placeholder={translate('uiLateNightDrive')}
               class="form-input"
             />
           </div>
 
           <div class="flex flex-col gap-1.5">
             <label for="pl-desc" class="text-sm font-medium text-[var(--color-text)]">
-              Description (optional)
+              {translate('uiDescriptionOptional')}
             </label>
             <textarea
               id="pl-desc"
@@ -151,17 +152,17 @@ export function PlaylistsPage() {
               maxlength={500}
               value={description()}
               onInput={(e) => setDescription(e.currentTarget.value)}
-              placeholder="Notes about this mix"
+              placeholder={translate('uiNotesAboutThisMix')}
               class="form-input min-h-20"
             />
           </div>
 
-          <div class="flex justify-end gap-2">
+          <div class="mobile-control-row flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setCreateOpen(false)}>
-              Cancel
+              {t('cancel')}
             </Button>
             <Button type="submit" variant="primary" disabled={busy() || !name().trim()}>
-              Create playlist
+              {t('uiCreatePlaylist')}
             </Button>
           </div>
         </form>

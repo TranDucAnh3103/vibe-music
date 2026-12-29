@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
+import { fireEvent, render, screen, waitFor, within } from '@solidjs/testing-library';
 import { App } from '../app/App';
+import { setLanguage } from '../lib/i18n';
 
 function jsonResp(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -93,6 +94,138 @@ describe('Spotify-grade UX interactions & audio engine', () => {
     expect(await screen.findByText('Recently played')).toBeInTheDocument();
   });
 
+
+  it('switches settings, shared navigation and the active player in both directions', async () => {
+    setLanguage('en');
+    window.history.pushState({}, '', '/albums/al-ux');
+    mockAlbumEnvironment();
+    render(() => <App />);
+
+    fireEvent.click(await screen.findByText('Track One'));
+    const player = await screen.findByRole('complementary', { name: 'Now playing details' });
+    const settings = screen.getAllByRole('link', { name: 'Settings' })[0]!;
+    fireEvent.click(settings);
+    await screen.findByRole('heading', { name: 'Settings' });
+
+    const picker = screen.getByRole('combobox', { name: 'Language' });
+    expect(picker).toHaveValue('en');
+    expect(screen.getByRole('option', { name: 'English' })).toHaveAttribute('data-language', 'en');
+    expect(screen.getByRole('option', { name: 'Tiếng Việt' })).toHaveAttribute('data-language', 'vi');
+
+    try {
+      fireEvent.change(picker, { target: { value: 'vi' } });
+      expect(document.documentElement.lang).toBe('vi');
+      expect(localStorage.getItem('vibe-language')).toBe('vi');
+      expect(await screen.findByRole('heading', { name: 'Cài đặt' })).toBeInTheDocument();
+      expect(screen.getByRole('combobox', { name: 'Ngôn ngữ' })).toHaveValue('vi');
+      expect(screen.getByRole('button', { name: 'Đã thích' })).toBeInTheDocument();
+      expect(screen.getByText('Thành viên')).toBeInTheDocument();
+      expect(player).toHaveAccessibleName('Thông tin đang phát');
+      expect(within(player).getByRole('button', { name: 'Đang phát' })).toBeInTheDocument();
+      expect(within(player).getByRole('button', { name: 'Thêm vào danh sách phát' })).toBeInTheDocument();
+      expect(within(player).getByText('Track One')).toBeInTheDocument();
+
+      fireEvent.change(picker, { target: { value: 'en' } });
+      expect(document.documentElement.lang).toBe('en');
+      expect(player).toHaveAccessibleName('Now playing details');
+      expect(within(player).getByRole('button', { name: 'Add to playlist' })).toBeInTheDocument();
+    } finally {
+      setLanguage('en');
+    }
+  });
+
+  it('pauses a custom sleep timer after the deadline even if ticks were skipped', async () => {
+    window.history.pushState({}, '', '/albums/al-ux');
+    mockAlbumEnvironment();
+    const paused = vi.spyOn(HTMLMediaElement.prototype, 'pause');
+    render(() => <App />);
+    fireEvent.click(await screen.findByText('Track One'));
+    const timer = await screen.findByRole('button', { name: 'Set sleep timer' });
+
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      fireEvent.click(timer);
+      fireEvent.input(screen.getByLabelText('Custom minutes'), { target: { value: '1' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Set timer' }));
+
+      const pausesBeforeDeadline = paused.mock.calls.length;
+      vi.setSystemTime(now + 61_000);
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(paused).toHaveBeenCalledTimes(pausesBeforeDeadline + 1);
+      expect(screen.getByText('Sleep timer paused playback')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers from buffering at the last playback position and respects a manual pause offline', async () => {
+    window.history.pushState({}, '', '/albums/al-ux');
+    mockAlbumEnvironment();
+    let online = true;
+    let readyState = 0;
+    const connectivity = vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online);
+    vi.spyOn(HTMLMediaElement.prototype, 'readyState', 'get').mockImplementation(() => readyState);
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play');
+    render(() => <App />);
+    fireEvent.click(await screen.findByText('Track One'));
+    const player = await screen.findByRole('complementary', { name: 'Audio player' });
+    const transport = player.querySelector<HTMLButtonElement>('button[aria-label="Pause"]')!;
+    const media = play.mock.contexts.at(-1) as HTMLAudioElement;
+    readyState = 3;
+    media.dispatchEvent(new Event('playing'));
+    media.currentTime = 38.25;
+    media.dispatchEvent(new Event('timeupdate'));
+
+    online = false;
+    readyState = 1;
+    window.dispatchEvent(new Event('offline'));
+    media.dispatchEvent(new Event('waiting'));
+    expect(player).toHaveTextContent('Offline. Playback will resume when you reconnect.');
+    const calls = play.mock.calls.length;
+    online = true;
+    readyState = 0;
+    window.dispatchEvent(new Event('online'));
+    expect(play).toHaveBeenCalledTimes(calls + 1);
+    media.currentTime = 0;
+    media.dispatchEvent(new Event('timeupdate'));
+    readyState = 1;
+    media.dispatchEvent(new Event('loadedmetadata'));
+    expect(media.currentTime).toBe(38.25);
+    media.dispatchEvent(new Event('playing'));
+    expect(player).not.toHaveTextContent('Reconnecting');
+
+    online = false;
+    media.dispatchEvent(new Event('waiting'));
+    fireEvent.click(transport);
+    online = true;
+    window.dispatchEvent(new Event('online'));
+    expect(play).toHaveBeenCalledTimes(calls + 1);
+    expect(transport).toHaveAttribute('aria-label', 'Play');
+    connectivity.mockRestore();
+  });
+
+  it('retries a stalled stream once the buffer watchdog expires', async () => {
+    window.history.pushState({}, '', '/albums/al-ux');
+    mockAlbumEnvironment();
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play');
+    render(() => <App />);
+    const title = await screen.findByText('Track One');
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(title);
+      const media = play.mock.contexts.at(-1) as HTMLAudioElement;
+      const initialCalls = play.mock.calls.length;
+      media.dispatchEvent(new Event('stalled'));
+      vi.advanceTimersByTime(7999);
+      expect(play).toHaveBeenCalledTimes(initialCalls);
+      vi.advanceTimersByTime(801);
+      expect(play).toHaveBeenCalledTimes(initialCalls + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens the track context menu via "..." button and queues Play next with toast', async () => {
     window.history.pushState({}, '', '/albums/al-ux');
     mockAlbumEnvironment();
@@ -108,7 +241,8 @@ describe('Spotify-grade UX interactions & audio engine', () => {
     await waitFor(() => {
       expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     });
-    expect(await screen.findByText(/Playing "Track Two" next/i)).toBeInTheDocument();
+    const notifications = await screen.findByRole('region', { name: 'Notifications' });
+    expect(within(notifications).getByText(/Playing "Track Two" next/i)).toBeInTheDocument();
   });
 
   it('dismisses the player and restores it via the Undo toast action', async () => {

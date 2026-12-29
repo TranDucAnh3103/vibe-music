@@ -37,6 +37,64 @@ func setupTestMusicDB(t *testing.T) (*DB, *AuthStore, *MusicStore) {
 	return db, auth, NewMusicStore(db)
 }
 
+func TestSharedPlaylistChangesRequireCurrentEditGrantAndTrackAccess(t *testing.T) {
+	ctx := context.Background()
+	_, _, store := setupTestMusicDB(t)
+	const playlist = "family"
+	if _, err := store.CreatePlaylist(ctx, "u-a", playlist, "Family mix", ""); err != nil {
+		t.Fatal(err)
+	}
+	private := ports.TrackSnapshot{TrackID: "private", Title: "Private track"}
+	if _, err := store.AddPlaylistTrack(ctx, "u-a", playlist, "private-entry", private); err != nil {
+		t.Fatal(err)
+	}
+	grant := func(editable bool) {
+		t.Helper()
+		if err := store.SharePlaylist(ctx, "u-a", playlist, "bob", editable); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current := func() *ports.SharedPlaylistDetail {
+		t.Helper()
+		detail, err := store.GetSharedPlaylist(ctx, "u-b", playlist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return detail
+	}
+	check := func(changes ports.PlaylistTrackChanges, want error) {
+		t.Helper()
+		canRead := func(id string) bool { return id != private.TrackID }
+		if err := store.ApplySharedPlaylistTrackChanges(ctx, "u-b", playlist, changes, canRead); !errors.Is(err, want) {
+			t.Fatalf("apply shared playlist changes: got %v, want %v", err, want)
+		}
+	}
+
+	grant(false)
+	changes := ports.PlaylistTrackChanges{
+		Version: formatTS(current().UpdatedAt),
+		Insert: []ports.PlaylistTrack{{EntryID: "public-entry", Position: -1,
+			TrackSnapshot: ports.TrackSnapshot{TrackID: "public", Title: "Public track"}}},
+	}
+	check(changes, ports.ErrNotFound)
+	grant(true)
+	if !current().CanEdit {
+		t.Fatal("edit grant missing from playlist detail")
+	}
+	check(ports.PlaylistTrackChanges{Version: changes.Version, Remove: []string{"private-entry"}}, ports.ErrNotFound)
+	check(changes, nil)
+	check(changes, ports.ErrPlaylistChanged)
+	changes = ports.PlaylistTrackChanges{Version: formatTS(current().UpdatedAt), Remove: []string{"public-entry"}}
+	if err := store.UnsharePlaylist(ctx, "u-a", playlist, "u-b"); err != nil {
+		t.Fatal(err)
+	}
+	check(changes, ports.ErrNotFound)
+	detail, err := store.GetPlaylist(ctx, "u-a", playlist)
+	if err != nil || len(detail.Tracks) != 2 {
+		t.Fatalf("playlist tracks after edit and revoke: %+v, %v", detail, err)
+	}
+}
+
 func TestMusicStoreFavoritesPlaylistsHistoryAndIDOR(t *testing.T) {
 	ctx := context.Background()
 	_, _, store := setupTestMusicDB(t)
@@ -112,7 +170,7 @@ func TestMusicStoreFavoritesPlaylistsHistoryAndIDOR(t *testing.T) {
 	if count != maxPlayHistoryPerUser {
 		t.Fatalf("expected history trimmed to %d, got %d", maxPlayHistoryPerUser, count)
 	}
-	recent, err := store.ListHistory(ctx, "u-a", 5)
+	recent, err := store.ListHistory(ctx, "u-a", 5, 0)
 	if err != nil || len(recent) != 5 || recent[0].TrackID != "tr-509" {
 		t.Fatalf("unexpected recent history: %+v err=%v", recent, err)
 	}

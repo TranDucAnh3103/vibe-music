@@ -338,3 +338,32 @@ func TestServiceAccountManagementAndPasswordChange(t *testing.T) {
 	}
 	_ = s2
 }
+
+func TestServiceEmailFormatUsernameBootstrapAndLogin(t *testing.T) {
+	ctx := context.Background()
+	store := newMemAuthStore()
+	hasher := NewHasherWithOptions(8192, 1, 1, 2, 2*time.Second)
+	svc := NewService(store, hasher, time.Hour, 24*time.Hour)
+
+	for _, bad := range []string{"bad@", "@example.com", "Name <a@example.com>", "a b@example.com"} {
+		if _, err := svc.BootstrapAdmin(ctx, bad, "valid-password-123"); !errors.Is(err, ErrInvalidUsername) {
+			t.Fatalf("expected ErrInvalidUsername for %q, got %v", bad, err)
+		}
+	}
+
+	admin, err := svc.BootstrapAdmin(ctx, "admin@example.com", "super-strong-password-123")
+	if err != nil {
+		t.Fatalf("BootstrapAdmin with email username failed: %v", err)
+	}
+	if admin.Role != RoleAdmin || admin.Username != "admin@example.com" {
+		t.Fatalf("unexpected admin user: %+v", admin)
+	}
+
+	res, err := svc.Login(ctx, "ADMIN@EXAMPLE.COM", "super-strong-password-123")
+	if err != nil {
+		t.Fatalf("case-insensitive email username login failed: %v", err)
+	}
+	if res.User.ID != admin.ID {
+		t.Fatalf("unexpected logged-in user ID: %s", res.User.ID)
+	}
+}

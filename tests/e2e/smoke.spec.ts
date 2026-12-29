@@ -33,13 +33,6 @@ test.describe('Vibe Music Full-Product Smoke & Auth E2E', () => {
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Sign in to Vibe Music' })).toBeVisible();
 
-    // Theme toggle persists override across reload.
-    await page.getByRole('button', { name: /Switch to/i }).click();
-    const afterToggle = await page
-      .locator('meta[name="color-scheme"]')
-      .getAttribute('content');
-    expect(afterToggle).toMatch(/^(light|dark)$/);
-
     // Complete real sign-in flow.
     await page.getByLabel('Username').fill(E2E_USERNAME);
     await page.getByLabel('Password', { exact: true }).fill(E2E_PASSWORD);
@@ -83,6 +76,13 @@ test.describe('Vibe Music Full-Product Smoke & Auth E2E', () => {
     await page.getByRole('button', { name: 'Save storage policy', exact: true }).click();
     await expect(page.getByText(/Active quota is 20 GB/)).toBeVisible();
     await expect(page.getByText('Family & Library Admin')).toBeVisible();
+
+    // Theme toggle persists override across reload.
+    await page.getByRole('group', { name: 'Color theme' }).getByRole('button', { name: 'Dark', exact: true }).click();
+    const afterToggle = await page
+      .locator('meta[name="color-scheme"]')
+      .getAttribute('content');
+    expect(afterToggle).toBe('dark');
 
     // Reload preserves both session and theme override.
     await page.reload();

@@ -1,3 +1,4 @@
+import { t } from '../../lib/i18n';
 import { Show } from 'solid-js';
 import { A } from '@solidjs/router';
 import { CoverArt } from '../../components/CoverArt';
@@ -38,7 +39,7 @@ export function MediaCard(props: MediaCardProps) {
         <div class="relative">
           <CoverArt
             src={coverArtUrl(props.coverArtId, 300)}
-            alt={isArtist() ? props.title : `${props.title} cover`}
+            alt={isArtist() ? props.title : t('uiCover', [props.title])}
             size={300}
             zoomOnHover
             class={`w-full shadow-[var(--color-shadow-sm)] ${
@@ -69,7 +70,7 @@ export function MediaCard(props: MediaCardProps) {
         <button
           type="button"
           data-playing={props.isPlaying ? 'true' : 'false'}
-          aria-label={props.isPlaying ? `Pause ${props.title}` : `Play ${props.title}`}
+          aria-label={props.isPlaying ? t('uiPause', [props.title]) : t('uiPlay', [props.title])}
           onClick={handlePlayClick}
           class="fab-reveal pressable absolute right-5 bottom-[4.75rem] inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[inset_0_1px_0_oklch(100%_0_0/0.3),0_8px_20px_oklch(12%_0.04_215/0.32)]"
         >

@@ -1,4 +1,5 @@
-import { For, Show, createSignal, onMount } from 'solid-js';
+import { localizeError, locale, t } from '../lib/i18n';
+import { createEffect, For, Show, createSignal, onMount } from 'solid-js';
 import { ApiError, apiFetch } from '../lib/http';
 import { Button } from '../components/Button';
 import { StateView } from '../components/StateView';
@@ -22,7 +23,7 @@ interface ProbeSnapshot {
   readyzMs: number;
   overall: string;
   dependencies: Array<{ name: string; state: string }>;
-  checkedAt: string;
+  checkedAt: Date;
   requestId: string;
 }
 
@@ -41,15 +42,15 @@ function dependencyTone(state: string): StatusTone {
 function dependencyLabel(state: string): string {
   switch (state) {
     case 'ok':
-      return 'Healthy';
+      return t('healthHealthy');
     case 'degraded':
-      return 'Degraded';
+      return t('healthDegraded');
     case 'disabled':
-      return 'Not configured';
+      return t('healthNotConfigured');
     case 'shutting_down':
-      return 'Shutting down';
+      return t('healthShuttingDown');
     default:
-      return 'Error';
+      return t('healthError');
   }
 }
 
@@ -80,7 +81,7 @@ export function HealthPage() {
         readyzMs: ready.durationMs,
         overall: ready.data.status,
         dependencies: depEntries.map(([name, state]) => ({ name, state })),
-        checkedAt: new Date().toLocaleTimeString(),
+        checkedAt: new Date(),
         requestId: ready.requestId,
       });
     } catch (err) {
@@ -102,8 +103,9 @@ export function HealthPage() {
     }
   };
 
+  createEffect(() => { document.title = `${t('uiSystemHealth')} | Vibe Music`; });
+
   onMount(() => {
-    document.title = 'System Health | Vibe Music';
     void runChecks();
   });
 
@@ -122,25 +124,24 @@ export function HealthPage() {
             tabindex="-1"
             class="text-2xl font-semibold tracking-tight text-[var(--color-text)] sm:text-3xl"
           >
-            System Health
+            {t('uiSystemHealth')}
           </h1>
           <p class="text-sm text-[var(--color-text-muted)]">
-            Live probe of <code class="font-mono text-xs">/healthz</code> (liveness) and{' '}
-            <code class="font-mono text-xs">/readyz</code> (readiness) endpoints.
+            {t('liveProbeDescription')}
           </p>
         </div>
 
         <Button variant="secondary" disabled={loading()} onClick={() => void runChecks()}>
           <RefreshIcon class="h-4 w-4" />
-          <span>{loading() ? 'Checking…' : 'Refresh probes'}</span>
+          <span>{loading() ? t('uiChecking') : t('uiRefreshProbes')}</span>
         </Button>
       </div>
 
       <Show when={loading() && !snapshot()}>
         <StateView
           kind="loading"
-          title="Checking backend health"
-          description="Requesting live status from /healthz and /readyz with caching disabled."
+          title={t('uiCheckingBackendHealth')}
+          description={t('uiRequestingLiveStatusFromHealthzAndReadyz')}
         />
       </Show>
 
@@ -148,11 +149,11 @@ export function HealthPage() {
         {(err) => (
           <StateView
             kind={isOfflineError() ? 'offline' : 'error'}
-            title={isOfflineError() ? 'Backend unreachable' : 'Health probe failed'}
+            title={isOfflineError() ? t('uiBackendUnreachable') : t('uiHealthProbeFailed')}
             description={
               isOfflineError()
-                ? 'Could not reach the Go backend server. Confirm the server is running or check your network connection.'
-                : `${err().message} (${err().code})`
+                ? t('uiCouldNotReachTheGoBackendServer')
+                : `${localizeError(err().message)} (${err().code})`
             }
             requestId={err().requestId}
             onRetry={() => void runChecks()}
@@ -165,7 +166,7 @@ export function HealthPage() {
           <div class="flex flex-col gap-6">
             <div class="glass-panel flex flex-wrap items-center gap-6 rounded-2xl px-6 py-4">
               <div class="flex flex-col gap-1">
-                <span class="text-xs text-[var(--color-text-muted)]">Liveness (/healthz)</span>
+                <span class="text-xs text-[var(--color-text-muted)]">{t('uiLivenessHealthz')}</span>
                 <div class="flex items-center gap-2">
                   <StatusBadge
                     tone={data().healthzOk ? 'ok' : 'error'}
@@ -178,11 +179,11 @@ export function HealthPage() {
               </div>
 
               <div class="flex flex-col gap-1">
-                <span class="text-xs text-[var(--color-text-muted)]">Readiness (/readyz)</span>
+                <span class="text-xs text-[var(--color-text-muted)]">{t('uiReadinessReadyz')}</span>
                 <div class="flex items-center gap-2">
                   <StatusBadge
                     tone={data().readyzStatus === 200 ? 'ok' : 'error'}
-                    label={data().overall === 'ready' ? 'Ready' : 'Not Ready'}
+                    label={data().overall === 'ready' ? t('uiReady') : t('uiNotReady')}
                   />
                   <span class="tabular-nums font-mono text-xs text-[var(--color-text-muted)]">
                     HTTP {data().readyzStatus} &middot; {data().readyzMs} ms
@@ -191,28 +192,28 @@ export function HealthPage() {
               </div>
 
               <div class="flex flex-col gap-1 sm:ml-auto">
-                <span class="text-xs text-[var(--color-text-muted)]">Last checked</span>
+                <span class="text-xs text-[var(--color-text-muted)]">{t('uiLastChecked')}</span>
                 <span class="tabular-nums text-xs font-medium text-[var(--color-text)]">
-                  {data().checkedAt}
+                  {data().checkedAt.toLocaleTimeString(locale())}
                 </span>
               </div>
             </div>
 
-            <div class="glass-panel overflow-x-auto rounded-2xl">
+            <div class="glass-panel no-scrollbar overflow-x-auto rounded-2xl">
               <table class="w-full border-collapse text-left text-sm">
                 <caption class="border-b border-[var(--color-glass-border)] px-6 py-3.5 text-left text-sm font-semibold text-[var(--color-text)]">
-                  Dependency Status
+                  {t('uiDependencyStatus')}
                 </caption>
                 <thead>
                   <tr class="border-b border-[var(--color-glass-border)] bg-[var(--color-glass-subtle)] text-xs font-medium text-[var(--color-text-muted)]">
                     <th scope="col" class="px-6 py-2.5">
-                      Component
+                      {t('uiComponent')}
                     </th>
                     <th scope="col" class="px-6 py-2.5">
-                      State
+                      {t('uiState')}
                     </th>
                     <th scope="col" class="px-6 py-2.5">
-                      Raw value
+                      {t('uiRawValue')}
                     </th>
                   </tr>
                 </thead>

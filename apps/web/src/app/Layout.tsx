@@ -1,3 +1,4 @@
+import { t, translateText } from '../lib/i18n';
 import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
 import { A, useLocation, useNavigate } from '@solidjs/router';
 import { bindThemeListeners } from '../lib/theme';
@@ -27,6 +28,9 @@ import { ThemeToggle } from '../components/ThemeToggle';
 import { useToast } from '../components/ToastContext';
 import {
   ActivityIcon,
+  DownloadIcon,
+  HistoryIcon,
+  ListIcon,
   ArrowUpIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -42,6 +46,7 @@ import {
   SearchIcon,
   SettingsIcon,
   UploadIcon,
+  UsersIcon,
   UserIcon,
 } from '../components/Icons';
 
@@ -64,6 +69,31 @@ const mobileNav = [
   { href: '/playlists', label: 'Playlists', end: false, icon: ListMusicIcon },
 ] as const;
 
+const collectionLinks = [
+  { href: '/saved', label: 'savedCollections', icon: HeartIcon },
+  { href: '/history', label: 'history', icon: HistoryIcon },
+  { href: '/downloads', label: 'downloads', icon: DownloadIcon },
+  { href: '/shared-playlists', label: 'sharedPlaylists', icon: UsersIcon },
+  { href: '/spoken', label: 'spokenLibrary', icon: ListMusicIcon },
+] as const;
+
+function CollectionLinks(props: { onNavigate?: () => void }) {
+  return (
+    <For each={collectionLinks}>{(item) => (
+      <A
+        href={item.href}
+        onClick={() => props.onNavigate?.()}
+        activeClass="bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
+        inactiveClass="text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
+        class="flex min-h-10 items-center gap-2.5 rounded-xl px-2.5 py-2 text-sm font-medium"
+      >
+        <item.icon class="size-[18px] shrink-0" />
+        <span>{t(item.label)}</span>
+      </A>
+    )}</For>
+  );
+}
+
 export function Layout(props: LayoutProps) {
   const pwa = usePwaUpdate();
   const auth = useAuth();
@@ -73,6 +103,7 @@ export function Layout(props: LayoutProps) {
   const location = useLocation();
   const navigate = useNavigate();
 
+  const [libraryMenuOpen, setLibraryMenuOpen] = createSignal(false);
   const [libFilter, setLibFilter] = createSignal<'all' | 'playlists' | 'favorites'>('all');
   const [globalQuery, setGlobalQuery] = createSignal('');
   const [newPlOpen, setNewPlOpen] = createSignal(false);
@@ -86,7 +117,7 @@ export function Layout(props: LayoutProps) {
     setChromeStage(resetScrollChrome(chromeMachine, y));
   };
 
-  const isAuthPage = () => location.pathname === '/login';
+  const isAuthPage = () => location.pathname === '/login' || location.pathname === '/register';
   const isStandalone = () =>
     isAuthPage() || (location.pathname === '/health' && auth.status() !== 'authenticated');
   const showShell = () => !isAuthPage() && auth.status() === 'authenticated';
@@ -94,7 +125,7 @@ export function Layout(props: LayoutProps) {
   createEffect(() => {
     if (
       auth.status() === 'unauthenticated' &&
-      location.pathname !== '/login' &&
+      !isAuthPage() &&
       location.pathname !== '/health'
     ) {
       navigate('/login', { replace: true });
@@ -106,13 +137,17 @@ export function Layout(props: LayoutProps) {
       const q = new URLSearchParams(location.search).get('q') ?? '';
       setGlobalQuery(q);
     }
-    // Always restore mobile header & bottom nav when navigating to a new route.
+    // Restore the mobile bottom navigation when navigating to a new route.
     void location.pathname;
+    setLibraryMenuOpen(false);
     resetChrome();
   });
 
   onMount(() => {
     const unbind = bindThemeListeners();
+    const desktopLayout = window.matchMedia('(min-width: 768px)');
+    const closeMobileMenu = () => { if (desktopLayout.matches) setLibraryMenuOpen(false); };
+    desktopLayout.addEventListener('change', closeMobileMenu);
 
     let touchActive = false;
     const onTouchStart = () => {
@@ -145,6 +180,7 @@ export function Layout(props: LayoutProps) {
 
     onCleanup(() => {
       unbind();
+      desktopLayout.removeEventListener('change', closeMobileMenu);
       window.removeEventListener('touchstart', onTouchStart);
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchEnd);
@@ -187,7 +223,7 @@ export function Layout(props: LayoutProps) {
       const created = await musicData.quickCreatePlaylist(name);
       setNewPlName('');
       setNewPlOpen(false);
-      toast.showToast(`Created "${created.name}"`);
+      toast.showToast(t('uiCreated', [created.name]));
       navigate(`/playlists/${encodeURIComponent(created.id)}`);
     } catch {
       toast.showToast({ message: 'Failed to create playlist.', tone: 'error' });
@@ -203,7 +239,7 @@ export function Layout(props: LayoutProps) {
         <div class="app-backdrop" aria-hidden="true" />
 
         <a href="#main-heading" class="skip-link visually-hidden">
-          Skip to main content
+          {t('uiSkipToMainContent')}
         </a>
 
         <div class="relative z-10 flex min-h-screen flex-col md:h-[100dvh] md:min-h-0">
@@ -211,6 +247,7 @@ export function Layout(props: LayoutProps) {
             when={showShell()}
             fallback={
               <>
+                <Show when={!isAuthPage()}>
                 <header class="glass-floating sticky top-3 z-30 mx-3 mt-3 rounded-2xl sm:mx-6">
                   <div class="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-2.5 sm:px-5">
                     <A
@@ -224,24 +261,25 @@ export function Layout(props: LayoutProps) {
                         href="/health"
                         class="inline-flex min-h-9 items-center rounded-full px-3 text-sm font-medium text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
                       >
-                        System Health
+                        {t('uiSystemHealth')}
                       </A>
                       <ThemeToggle />
                     </div>
                   </div>
                 </header>
-                <main class="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 py-8 sm:px-6 sm:py-12 md:overflow-y-auto">
+                </Show>
+                <main class={isAuthPage() ? "flex min-h-0 flex-1 flex-col px-4 py-5 sm:px-8 sm:py-8 md:overflow-y-auto" : "mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 py-8 sm:px-6 sm:py-12 md:overflow-y-auto"}>
                   <Show
                     when={isStandalone()}
                     fallback={
                       <div>
                         <h1 id="main-heading" tabindex="-1" class="visually-hidden">
-                          Checking session
+                          {t('uiCheckingSession')}
                         </h1>
                         <StateView
                           kind="loading"
-                          title="Verifying session"
-                          description="Checking your active Vibe Music session cookie with the backend."
+                          title={t('uiVerifyingSession')}
+                          description={t('uiCheckingYourActiveVibeMusicSessionCookieWithTheBackend')}
                         />
                       </div>
                     }
@@ -264,7 +302,7 @@ export function Layout(props: LayoutProps) {
                     >
                       <BrandMark withWordmark class="h-7 w-7 shrink-0" />
                     </A>
-                    <nav aria-label="Primary" class="flex flex-col gap-0.5">
+                    <nav aria-label={t('uiPrimary')} class="flex flex-col gap-0.5">
                       <For each={primaryNav}>
                         {(item) => {
                           const Icon = item.icon;
@@ -277,7 +315,7 @@ export function Layout(props: LayoutProps) {
                               class="pressable flex min-h-10 items-center gap-3 rounded-xl px-3 text-sm"
                             >
                               <Icon class="h-4.5 w-4.5 shrink-0" />
-                              <span>{item.label}</span>
+                              <span>{translateText(item.label)}</span>
                             </A>
                           );
                         }}
@@ -287,11 +325,11 @@ export function Layout(props: LayoutProps) {
 
                   <div class="glass-pane flex min-h-0 flex-1 flex-col gap-3 rounded-2xl p-3">
                     <div class="flex items-center justify-between gap-2 px-1">
-                      <span class="text-sm font-semibold text-[var(--color-text)]">Your Library</span>
+                      <span class="text-sm font-semibold text-[var(--color-text)]">{t('uiYourLibrary')}</span>
                       <button
                         type="button"
-                        aria-label="Create playlist"
-                        title="Create playlist"
+                        aria-label={t('uiCreatePlaylist')}
+                        title={t('uiCreatePlaylist')}
                         onClick={() => setNewPlOpen(true)}
                         class="pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
                       >
@@ -318,13 +356,16 @@ export function Layout(props: LayoutProps) {
                                 : 'glass-pill text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
                             }`}
                           >
-                            {chip.label}
+                            {translateText(chip.label)}
                           </button>
                         )}
                       </For>
                     </div>
 
-                    <nav aria-label="Your library" class="app-shell-scroll -mx-1 flex flex-1 flex-col gap-1 px-1">
+                    <nav aria-label={t('uiYourLibrary')} class="app-shell-scroll -mx-1 flex flex-1 flex-col gap-1 px-1">
+                      <div class="mb-1 grid shrink-0 gap-0.5 border-b border-[var(--color-glass-border)]/60 pb-2">
+                        <CollectionLinks />
+                      </div>
                       <Show when={libFilter() !== 'playlists'}>
                         <A
                           href="/favorites"
@@ -336,10 +377,10 @@ export function Layout(props: LayoutProps) {
                             <HeartFilledIcon class="h-4.5 w-4.5" />
                           </span>
                           <span class="min-w-0 flex-1">
-                            <span class="block truncate text-sm font-semibold">Favorites</span>
+                            <span class="block truncate text-sm font-semibold">{t('uiFavorites')}</span>
                             <span class="tabular-nums block truncate text-xs text-[var(--color-text-muted)]">
                               {musicData.favorites().length}{' '}
-                              {musicData.favorites().length === 1 ? 'track' : 'tracks'}
+                              {musicData.favorites().length === 1 ? t('uiTrack') : t('uiTracks2')}
                             </span>
                           </span>
                         </A>
@@ -357,10 +398,10 @@ export function Layout(props: LayoutProps) {
                             <ListMusicIcon class="h-4.5 w-4.5" />
                           </span>
                           <span class="min-w-0 flex-1">
-                            <span class="block truncate text-sm font-semibold">Playlists</span>
+                            <span class="block truncate text-sm font-semibold">{t('uiPlaylists')}</span>
                             <span class="tabular-nums block truncate text-xs text-[var(--color-text-muted)]">
                               {musicData.playlists().length}{' '}
-                              {musicData.playlists().length === 1 ? 'playlist' : 'playlists'}
+                              {musicData.playlists().length === 1 ? t('uiPlaylist') : t('uiPlaylists2')}
                             </span>
                           </span>
                         </A>
@@ -382,7 +423,7 @@ export function Layout(props: LayoutProps) {
                               <span class="min-w-0 flex-1">
                                 <span class="block truncate text-sm font-medium">{pl.name}</span>
                                 <span class="tabular-nums block truncate text-xs text-[var(--color-text-muted)]">
-                                  {pl.track_count} {pl.track_count === 1 ? 'track' : 'tracks'}
+                                  {pl.track_count} {pl.track_count === 1 ? t('uiTrack') : t('uiTracks2')}
                                 </span>
                               </span>
                             </A>
@@ -402,10 +443,10 @@ export function Layout(props: LayoutProps) {
                           </span>
                           <span class="min-w-0 flex-1">
                             <span class="block truncate text-sm font-medium text-[var(--color-text)]">
-                              Queue
+                              {t('uiQueue')}
                             </span>
                             <span class="tabular-nums block truncate text-xs text-[var(--color-text-muted)]">
-                              {player.queue().length} queued
+                              {player.queue().length} {t('uiQueued')}
                             </span>
                           </span>
                         </A>
@@ -421,7 +462,7 @@ export function Layout(props: LayoutProps) {
                         class="pressable flex min-h-9 flex-1 items-center gap-1.5 rounded-xl px-2 text-xs font-medium"
                       >
                         <SettingsIcon class="h-4 w-4 shrink-0" />
-                        <span>Settings</span>
+                        <span>{t('settings')}</span>
                       </A>
                       <A
                         href="/health"
@@ -430,12 +471,12 @@ export function Layout(props: LayoutProps) {
                         class="pressable flex min-h-9 items-center gap-1.5 rounded-xl px-2 text-xs font-medium"
                       >
                         <ActivityIcon class="h-4 w-4 shrink-0" />
-                        <span>Health</span>
+                        <span>{t('uiHealth')}</span>
                       </A>
                       <button
                         type="button"
-                        aria-label="Keyboard shortcuts"
-                        title="Keyboard shortcuts (?)"
+                        aria-label={t('uiKeyboardShortcuts')}
+                        title={t('uiKeyboardShortcuts')}
                         onClick={() => player.setShortcutsOpen(true)}
                         class="pressable inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
                       >
@@ -447,57 +488,32 @@ export function Layout(props: LayoutProps) {
 
                 {/* CENTER MAIN STAGE */}
                 <div class="flex min-w-0 flex-1 flex-col md:glass-pane md:overflow-hidden md:rounded-2xl">
-                  {/* Mobile Floating Glass Top Bar — uniform 36px icon buttons & hides on 2nd swipe up */}
-                  <header
-                    data-hidden={chromeStage() === 2 ? 'true' : 'false'}
-                    class="glass-floating chrome-header sticky top-2.5 z-20 mx-3 mt-2.5 flex items-center justify-between gap-2 rounded-2xl px-3 py-1.5 md:hidden"
-                  >
-                    <A href="/" class="inline-flex min-h-9 min-w-0 shrink items-center">
-                      <BrandMark withWordmark class="h-6 w-6 shrink-0" />
+                  <header class="glass-floating mobile-app-header sticky top-0 z-20 flex w-full items-center gap-2 rounded-t-none rounded-b-2xl border-t-0 px-3 pb-2.5 pt-[calc(.625rem+env(safe-area-inset-top,0px))] md:hidden">
+                    <Button variant="ghost" size="icon"
+                      aria-label={t('openLibraryMenu')} aria-haspopup="dialog"
+                      aria-expanded={libraryMenuOpen()} onClick={() => setLibraryMenuOpen(true)}
+                      class="!size-11 text-[var(--color-text-muted)]"
+                    >
+                      <ListIcon class="size-5" />
+                    </Button>
+                    <A href="/" class="inline-flex min-h-11 min-w-0 flex-1 items-center">
+                      <BrandMark withWordmark class="size-7 shrink-0" />
                     </A>
-                    <div class="flex shrink-0 items-center gap-0.5">
-                      <button
-                        type="button"
-                        aria-label="Quick command"
-                        onClick={() => player.setCommandPaletteOpen(true)}
-                        class="pressable inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
-                      >
-                        <SearchIcon class="h-4 w-4" />
-                      </button>
-                      <A
-                        href="/import"
-                        aria-label="Import music"
-                        class="pressable inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
-                      >
-                        <UploadIcon class="h-4 w-4" />
-                      </A>
-                      <ThemeToggle compact />
-                      <A
-                        href="/settings"
-                        aria-label="Settings"
-                        class="pressable inline-flex h-9 w-9 items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
-                      >
-                        <SettingsIcon class="h-4 w-4" />
-                      </A>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label="Sign out"
-                        onClick={() => void handleLogout()}
-                        class="text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
-                      >
-                        <LogOutIcon class="h-4 w-4" />
-                      </Button>
-                    </div>
+                    <Button variant="ghost" size="icon" aria-label={t('uiQuickCommand')}
+                      onClick={() => player.setCommandPaletteOpen(true)}
+                      class="!size-11 text-[var(--color-text-muted)]"
+                    >
+                      <SearchIcon class="size-5" />
+                    </Button>
                   </header>
 
                   {/* Desktop Sticky Global Top Bar */}
-                  <header class="hidden items-center justify-between gap-4 border-b border-[var(--color-glass-border)]/55 px-5 py-2.5 md:flex">
+                  <header class="hidden items-center justify-between gap-4 border-b border-[var(--color-glass-border)]/55 px-5 py-3.5 md:flex">
                     <div class="flex min-w-0 flex-1 items-center gap-3">
                       <div class="hidden shrink-0 items-center gap-1.5 lg:flex">
                         <button
                           type="button"
-                          aria-label="Go back"
+                          aria-label={t('uiGoBack')}
                           onClick={() => window.history.back()}
                           class="glass-pill pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-glass-floating)]"
                         >
@@ -505,7 +521,7 @@ export function Layout(props: LayoutProps) {
                         </button>
                         <button
                           type="button"
-                          aria-label="Go forward"
+                          aria-label={t('uiGoForward')}
                           onClick={() => window.history.forward()}
                           class="glass-pill pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-glass-floating)]"
                         >
@@ -519,7 +535,7 @@ export function Layout(props: LayoutProps) {
                         class="relative min-w-[140px] max-w-md flex-1"
                       >
                         <label for="global-search-input" class="visually-hidden">
-                          Quick search music library
+                          {t('uiQuickSearchMusicLibrary')}
                         </label>
                         <SearchIcon class="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[var(--color-text-muted)]" />
                         <input
@@ -528,12 +544,12 @@ export function Layout(props: LayoutProps) {
                           value={globalQuery()}
                           onInput={(e) => setGlobalQuery(e.currentTarget.value)}
                           onKeyDown={handleGlobalSearchKeyDown}
-                          placeholder="What do you want to play?"
+                          placeholder={t('uiWhatDoYouWantToPlay')}
                           class="glass-pill h-9 w-full rounded-full pr-16 pl-10 text-sm text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus-visible:bg-[var(--color-glass-floating)] focus-visible:outline-[var(--color-accent)]"
                         />
                         <button
                           type="button"
-                          aria-label="Open command palette"
+                          aria-label={t('uiOpenCommandPalette')}
                           onClick={() => player.setCommandPaletteOpen(true)}
                           class="kbd-pill pressable absolute top-1/2 right-2 hidden -translate-y-1/2 cursor-pointer lg:inline-flex"
                         >
@@ -557,12 +573,12 @@ export function Layout(props: LayoutProps) {
                       </Show>
                       <Button
                         variant="ghost"
-                        aria-label="Sign out"
+                        aria-label={t('uiSignOut')}
                         onClick={() => void handleLogout()}
                         class="min-h-9 px-2.5 text-xs"
                       >
                         <LogOutIcon class="h-4 w-4" />
-                        <span class="hidden xl:inline">Sign out</span>
+                        <span class="hidden xl:inline">{t('uiSignOut')}</span>
                       </Button>
                     </div>
                   </header>
@@ -585,7 +601,7 @@ export function Layout(props: LayoutProps) {
 
             {/* Mobile floating glass bottom navigation dock — hides on 1st swipe up */}
             <nav
-              aria-label="Mobile navigation"
+              aria-label={t('uiMobileNavigation')}
               data-hidden={chromeStage() >= 1 ? 'true' : 'false'}
               class="glass-floating chrome-nav safe-pb fixed right-3 bottom-2.5 left-3 z-30 rounded-2xl md:hidden"
             >
@@ -594,16 +610,16 @@ export function Layout(props: LayoutProps) {
                   {(item) => {
                     const Icon = item.icon;
                     return (
-                      <li class="flex items-center justify-center">
+                      <li class="flex min-w-0 items-center justify-center">
                         <A
                           href={item.href}
                           end={item.end}
                           activeClass="bg-[var(--color-accent-soft)] text-[var(--color-accent)] font-semibold"
                           inactiveClass="text-[var(--color-text-muted)]"
-                          class="pressable flex h-12 w-full max-w-16 flex-col items-center justify-center gap-0.5 rounded-xl text-[11px]"
+                          class="pressable flex h-12 w-full min-w-0 max-w-16 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 text-[11px]"
                         >
                           <Icon class="h-[18px] w-[18px]" />
-                          <span>{item.label}</span>
+                          <span class="max-w-full truncate">{translateText(item.label)}</span>
                         </A>
                       </li>
                     );
@@ -612,12 +628,12 @@ export function Layout(props: LayoutProps) {
               </ul>
             </nav>
 
-            {/* Mobile Scroll-to-Top FAB — visible only when BOTH header & nav are hidden */}
+            {/* Restore bottom navigation after deep scrolling. */}
             <Show when={chromeStage() === 2}>
               <button
                 type="button"
-                aria-label="Scroll to top and show navigation"
-                title="Back to top"
+                aria-label={t('uiScrollToTopAndShowNavigation')}
+                title={t('uiBackToTop')}
                 onClick={handleScrollToTop}
                 class={`glass-floating chrome-fab pressable fixed right-3.5 z-40 inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[var(--color-shadow-lg)] md:hidden ${
                   player.currentTrack()
@@ -629,12 +645,34 @@ export function Layout(props: LayoutProps) {
               </button>
             </Show>
 
+            <ModalDialog open={libraryMenuOpen()} title={t('uiYourLibrary')}
+              onClose={() => setLibraryMenuOpen(false)} class="mobile-library-drawer">
+              <nav class="grid gap-1" aria-label={t('uiYourLibrary')}>
+                <CollectionLinks onNavigate={() => setLibraryMenuOpen(false)} />
+                <A href="/import" onClick={() => setLibraryMenuOpen(false)} class="flex min-h-11 items-center gap-2.5 rounded-xl px-2.5 hover:bg-[var(--color-glass-subtle)]">
+                  <UploadIcon class="size-[18px]" /> {t('uiImport')}
+                </A>
+                <A href="/settings" onClick={() => setLibraryMenuOpen(false)} class="flex min-h-11 items-center gap-2.5 rounded-xl px-2.5 hover:bg-[var(--color-glass-subtle)]">
+                  <SettingsIcon class="size-[18px]" /> {t('settings')}
+                </A>
+              </nav>
+              <div class="flex items-center gap-2 border-t border-[var(--color-glass-border)] pt-3">
+                <ThemeToggle />
+                <Button variant="ghost" size="sm" onClick={() => {
+                  setLibraryMenuOpen(false);
+                  void handleLogout();
+                }}>
+                  <LogOutIcon class="size-4" /> {t('uiSignOut')}
+                </Button>
+              </div>
+            </ModalDialog>
+
             <CommandPalette />
             <ShortcutsDialog />
 
             <ModalDialog
               open={newPlOpen()}
-              title="Create playlist"
+              title={t('uiCreatePlaylist')}
               onClose={() => {
                 setNewPlName('');
                 setNewPlOpen(false);
@@ -643,7 +681,7 @@ export function Layout(props: LayoutProps) {
               <form onSubmit={(e) => void handleCreatePlaylistInline(e)} class="flex flex-col gap-4">
                 <div class="flex flex-col gap-1.5">
                   <label for="sidebar-pl-name" class="text-sm font-medium text-[var(--color-text)]">
-                    Playlist name
+                    {t('uiPlaylistName')}
                   </label>
                   <input
                     id="sidebar-pl-name"
@@ -653,16 +691,16 @@ export function Layout(props: LayoutProps) {
                     maxlength={120}
                     value={newPlName()}
                     onInput={(e) => setNewPlName(e.currentTarget.value)}
-                    placeholder="My mix"
+                    placeholder={t('uiMyMix')}
                     class="form-input"
                   />
                 </div>
                 <div class="flex justify-end gap-2">
                   <Button variant="ghost" onClick={() => setNewPlOpen(false)}>
-                    Cancel
+                    {t('cancel')}
                   </Button>
                   <Button type="submit" variant="primary" disabled={newPlBusy() || !newPlName().trim()}>
-                    Create playlist
+                    {t('uiCreatePlaylist')}
                   </Button>
                 </div>
               </form>
@@ -682,14 +720,14 @@ export function Layout(props: LayoutProps) {
               }`}
             >
               <p class="text-sm text-[var(--color-text)]">
-                A new application shell update is ready.
+                {t('uiANewApplicationShellUpdateIsReady')}
               </p>
               <div class="flex items-center gap-2">
                 <Button variant="ghost" onClick={pwa.dismissUpdate}>
-                  Dismiss
+                  {t('uiDismiss')}
                 </Button>
                 <Button variant="primary" onClick={() => void pwa.updateServiceWorker()}>
-                  Reload
+                  {t('uiReload')}
                 </Button>
               </div>
             </div>

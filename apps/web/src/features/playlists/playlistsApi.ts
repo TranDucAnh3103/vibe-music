@@ -15,6 +15,7 @@ export interface FavoriteTrack extends TrackSnapshot {
 }
 
 export interface Playlist {
+  kind?: 'music' | 'audiobook' | 'podcast';
   id: string;
   name: string;
   description: string;
@@ -32,6 +33,29 @@ export interface PlaylistTrack extends TrackSnapshot {
 
 export interface PlaylistDetail extends Playlist {
   tracks: PlaylistTrack[];
+}
+
+export interface SharedPlaylist {
+  id: string;
+  name: string;
+  owner: string;
+  can_edit: boolean;
+}
+
+export function fetchSharedPlaylists(): Promise<SharedPlaylist[]> {
+  return apiJson<{ playlists: SharedPlaylist[] }>('/api/v1/shared-playlists').then((data) => data.playlists ?? []);
+}
+
+export function fetchSharedPlaylist(id: string) {
+  return apiJson<PlaylistDetail & { can_edit: boolean }>(`/api/v1/shared-playlists/${encodeURIComponent(id)}`);
+}
+
+export function editSharedPlaylist(
+  id: string, version: string, remove: string[], insert: (TrackSnapshot & { position: number })[], csrfToken: string,
+) {
+  return apiJson(`/api/v1/shared-playlists/${encodeURIComponent(id)}/batch`, {
+    method: 'POST', csrfToken, body: { version, remove, insert },
+  });
 }
 
 export interface HistoryEntry extends TrackSnapshot {
@@ -71,8 +95,8 @@ export async function fetchPlaylists(): Promise<Playlist[]> {
   return res.playlists ?? [];
 }
 
-export async function fetchPlaylistDetail(playlistId: string): Promise<PlaylistDetail> {
-  return apiJson<PlaylistDetail>(`/api/v1/playlists/${encodeURIComponent(playlistId)}`);
+export async function fetchPlaylistDetail(playlistId: string, signal?: AbortSignal): Promise<PlaylistDetail> {
+  return apiJson<PlaylistDetail>(`/api/v1/playlists/${encodeURIComponent(playlistId)}`, { signal });
 }
 
 export async function createPlaylist(
@@ -162,8 +186,8 @@ export async function reorderPlaylistTracks(
   });
 }
 
-export async function fetchHistory(limit = 20): Promise<HistoryEntry[]> {
-  const res = await apiJson<{ history: HistoryEntry[] }>(`/api/v1/history?limit=${limit}`);
+export async function fetchHistory(limit = 20, offset = 0): Promise<HistoryEntry[]> {
+  const res = await apiJson<{ history: HistoryEntry[] }>(`/api/v1/history?limit=${limit}&offset=${offset}`);
   return res.history ?? [];
 }
 
@@ -180,5 +204,13 @@ export async function recordPlay(track: TrackSnapshot, csrfToken: string): Promi
       duration_sec: track.duration_sec,
     },
     csrfToken,
+  });
+}
+
+export async function applyPlaylistBatch(
+  id: string, version: string, remove: string[], insert: PlaylistTrack[], csrfToken: string,
+): Promise<void> {
+  await apiJson(`/api/v1/playlists/${encodeURIComponent(id)}/batch`, {
+    method: 'POST', csrfToken, body: { version, remove, insert },
   });
 }

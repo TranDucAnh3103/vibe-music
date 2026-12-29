@@ -1,4 +1,4 @@
-import { splitProps, type JSX } from 'solid-js';
+import { children, splitProps, type JSX } from 'solid-js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonSize = 'sm' | 'md' | 'icon';
@@ -9,7 +9,8 @@ export interface ButtonProps extends JSX.ButtonHTMLAttributes<HTMLButtonElement>
 }
 
 export function Button(props: ButtonProps) {
-  const [local, rest] = splitProps(props, ['variant', 'size', 'class', 'type']);
+  const [local, rest] = splitProps(props, ['variant', 'size', 'class', 'type', 'children']);
+  const content = children(() => local.children);
   const variant = () => local.variant ?? 'secondary';
   const size = () => local.size ?? 'md';
 
@@ -42,6 +43,8 @@ export function Button(props: ButtonProps) {
       type={local.type ?? 'button'}
       class={`pressable inline-flex cursor-pointer items-center justify-center gap-2 rounded-full font-medium disabled:cursor-not-allowed disabled:opacity-55 ${sizeClasses()} ${variantClasses()} ${local.class ?? ''}`}
       {...rest}
-    />
+    >
+      {typeof content() === 'string' ? <span>{content()}</span> : content()}
+    </button>
   );
 }

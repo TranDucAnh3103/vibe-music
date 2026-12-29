@@ -86,4 +86,32 @@ describe('ImportPage (Files/Folder & YouTube Queue)', () => {
 
     vi.unstubAllGlobals();
   });
+
+  it('bounds staged audio and disables submission when the shared import queue is full', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/auth/me')) {
+        return jsonResp({ user: { id: 'u-1', username: 'listener', role: 'member' }, csrf_token: 'csrf-test' });
+      }
+      if (url.startsWith('/api/v1/imports')) {
+        return jsonResp({
+          capabilities: { import_dir_configured: true, yt_dlp_available: true, ffmpeg_available: true },
+          summary: { total: 0, queued: 0, active: 0, completed: 0, failed: 0, queue_limit: 50, queue_used: 50 },
+          jobs: [],
+        });
+      }
+      return jsonResp({});
+    }));
+    try {
+      const { container } = render(() => <App />);
+      expect(await screen.findByText('50 / 50 slots used')).toBeInTheDocument();
+      const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const files = Array.from({ length: 52 }, (_, index) => new File(['fixture'], `file-${index}.wav`));
+      fireEvent.change(picker, { target: { files } });
+      expect(screen.getByText('50 files selected')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Upload 50 files' })).toBeDisabled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

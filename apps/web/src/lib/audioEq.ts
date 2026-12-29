@@ -25,49 +25,71 @@ interface EqNodes {
   mid: BiquadFilterNode;
   high: BiquadFilterNode;
   analyser: AnalyserNode;
+  meter: AnalyserNode;
+  normalize: GainNode;
+  limiter: DynamicsCompressorNode;
 }
 
 let cachedNodes: EqNodes | null = null;
-let connectedElement: HTMLAudioElement | null = null;
+let connectedSource: MediaElementAudioSourceNode | undefined;
+const sources = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>();
 
-function ensureNodes(audio: HTMLAudioElement): EqNodes | null {
+function ensureNodes(audio?: HTMLAudioElement, overlap = false): EqNodes | null {
   if (typeof window === 'undefined') return null;
   const AudioCtx =
     window.AudioContext ??
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) return null;
 
-  if (cachedNodes && connectedElement === audio) {
-    return cachedNodes;
-  }
   try {
-    const ctx = new AudioCtx();
-    const source = ctx.createMediaElementSource(audio);
-    const low = ctx.createBiquadFilter();
-    low.type = 'lowshelf';
-    low.frequency.value = 100;
+    if (!cachedNodes) {
+      const ctx = new AudioCtx();
+      const low = ctx.createBiquadFilter();
+      low.type = 'lowshelf';
+      low.frequency.value = 100;
 
-    const mid = ctx.createBiquadFilter();
-    mid.type = 'peaking';
-    mid.frequency.value = 1200;
-    mid.Q.value = 0.9;
+      const mid = ctx.createBiquadFilter();
+      mid.type = 'peaking';
+      mid.frequency.value = 1200;
+      mid.Q.value = 0.9;
 
-    const high = ctx.createBiquadFilter();
-    high.type = 'highshelf';
-    high.frequency.value = 8000;
+      const high = ctx.createBiquadFilter();
+      high.type = 'highshelf';
+      high.frequency.value = 8000;
 
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 64;
-    analyser.smoothingTimeConstant = 0.78;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.78;
 
-    source.connect(low);
-    low.connect(mid);
-    mid.connect(high);
-    high.connect(analyser);
-    analyser.connect(ctx.destination);
+      const meter = ctx.createAnalyser();
+      meter.fftSize = 1024;
+      const normalize = ctx.createGain();
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -2;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 16;
+      limiter.attack.value = 0.005;
+      limiter.release.value = 0.2;
+      low.connect(mid);
+      mid.connect(high);
+      high.connect(meter);
+      meter.connect(normalize);
+      normalize.connect(analyser);
+      analyser.connect(ctx.destination);
+      cachedNodes = { ctx, low, mid, high, analyser, meter, normalize, limiter };
+    }
 
-    cachedNodes = { ctx, low, mid, high, analyser };
-    connectedElement = audio;
+    if (!audio) return cachedNodes;
+    let source = sources.get(audio);
+    if (!source) {
+      source = cachedNodes.ctx.createMediaElementSource(audio);
+      sources.set(audio, source);
+    }
+    if (connectedSource !== source) {
+      if (!overlap) connectedSource?.disconnect();
+      source.connect(cachedNodes.low);
+      connectedSource = source;
+    }
     return cachedNodes;
   } catch {
     return null;
@@ -75,14 +97,12 @@ function ensureNodes(audio: HTMLAudioElement): EqNodes | null {
 }
 
 /**
- * Lazily attaches a 3-band Web Audio EQ + AnalyserNode only when a non-flat preset
- * is requested. Leaves native <audio> playback untouched while preset is 'flat'.
+ * Native audio stays on its direct path until the equalizer or decoded playback uses the graph.
  */
-export function applyEqPreset(audio: HTMLAudioElement | undefined, preset: EqPreset): void {
-  if (!audio) return;
-  if (preset === 'flat' && !cachedNodes) return;
+export function applyEqPreset(audio: HTMLAudioElement | undefined, preset: EqPreset, overlap = false): void {
+  if (!cachedNodes && (!audio || preset === 'flat')) return;
 
-  const nodes = ensureNodes(audio);
+  const nodes = ensureNodes(audio, overlap);
   if (!nodes) return;
 
   const [lowDb, midDb, highDb] = PRESET_GAINS[preset];
@@ -120,4 +140,45 @@ export function resumeEqContext(): void {
   if (cachedNodes && cachedNodes.ctx.state === 'suspended') {
     void cachedNodes.ctx.resume().catch(() => {});
   }
+}
+
+const levels = new Float32Array(1024);
+let normalizationEnabled = false;
+
+export function setNormalization(audio: HTMLAudioElement | undefined, enabled: boolean) {
+  const nodes = audio && (enabled || cachedNodes) ? ensureNodes(audio) : cachedNodes;
+  if (!nodes || normalizationEnabled === enabled) return;
+  normalizationEnabled = enabled;
+  nodes.analyser.disconnect();
+  if (enabled) {
+    nodes.analyser.connect(nodes.limiter);
+    nodes.limiter.connect(nodes.ctx.destination);
+    resumeEqContext();
+  } else {
+    nodes.limiter.disconnect();
+    nodes.analyser.connect(nodes.ctx.destination);
+    nodes.normalize.gain.setTargetAtTime(1, nodes.ctx.currentTime, 0.15);
+  }
+}
+
+export function getDecodedAudioOutput(): { context: AudioContext; input: AudioNode } | undefined {
+  const nodes = ensureNodes();
+  if (nodes) return { context: nodes.ctx, input: nodes.low };
+}
+
+export function updateNormalization() {
+  const nodes = cachedNodes;
+  if (!nodes || !normalizationEnabled || nodes.ctx.state !== 'running') return;
+  nodes.meter.getFloatTimeDomainData(levels);
+  let squared = 0;
+  for (const sample of levels) squared += sample * sample;
+  const rms = Math.sqrt(squared / levels.length);
+  if (rms < 0.008) return;
+  const gain = Math.max(0.35, Math.min(2, 0.12 / rms));
+  nodes.normalize.gain.setTargetAtTime(gain, nodes.ctx.currentTime, 1.5);
+}
+export function disconnectAudioSource(audio: HTMLAudioElement) {
+  const source = sources.get(audio);
+  source?.disconnect();
+  if (connectedSource === source) connectedSource = undefined;
 }

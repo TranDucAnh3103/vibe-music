@@ -25,6 +25,7 @@ type FavoriteTrack struct {
 
 // Playlist represents a user-owned playlist summary.
 type Playlist struct {
+	Kind        string    `json:"kind"`
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
@@ -72,6 +73,6 @@ type MusicStore interface {
 	RemovePlaylistTrack(ctx context.Context, userID, playlistID, entryID string) error
 	ReorderPlaylistTracks(ctx context.Context, userID, playlistID string, orderedEntryIDs []string) error
 
-	ListHistory(ctx context.Context, userID string, limit int) ([]HistoryEntry, error)
+	ListHistory(ctx context.Context, userID string, limit, offset int) ([]HistoryEntry, error)
 	RecordPlay(ctx context.Context, userID string, track TrackSnapshot) (*HistoryEntry, error)
 }

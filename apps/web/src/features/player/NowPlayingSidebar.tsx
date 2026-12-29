@@ -1,3 +1,6 @@
+import { translateText, t, t as translate } from '../../lib/i18n';
+import { createExitPresence } from '../../lib/motion';
+import { SleepTimerControls } from './SleepTimerControls';
 import { For, Show, createEffect, createSignal } from 'solid-js';
 import { A } from '@solidjs/router';
 import { EQ_PRESETS, EQ_PRESET_LABELS } from '../../lib/audioEq';
@@ -21,10 +24,9 @@ import { useMusicData } from '../library/musicDataContext';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
 import { fetchHistory, type HistoryEntry } from '../playlists/playlistsApi';
 import { usePlayer } from './playerContext';
-import type { CrossfadeSeconds, PlayableTrack, SleepTimerMode } from './playerTypes';
+import type { CrossfadeSeconds, PlayableTrack } from './playerTypes';
 
 const SPEED_STEPS = [0.75, 1, 1.25, 1.5, 2] as const;
-const SLEEP_STEPS: readonly SleepTimerMode[] = ['off', 'track', 15, 30, 60];
 const CROSSFADE_STEPS: readonly CrossfadeSeconds[] = [0, 2, 4, 6];
 
 /**
@@ -34,6 +36,9 @@ const CROSSFADE_STEPS: readonly CrossfadeSeconds[] = [0, 2, 4, 6];
 export function NowPlayingSidebar() {
   const player = usePlayer();
   const musicData = useMusicData();
+  const [sleepMenuOpen, setSleepMenuOpen] = createSignal(false);
+  const panel = createExitPresence(() => player.nowPlayingOpen() && player.currentTrack());
+  const sleepMenu = createExitPresence(sleepMenuOpen);
   const [playlistTarget, setPlaylistTarget] = createSignal<PlayableTrack | null>(null);
   const [history, setHistory] = createSignal<HistoryEntry[]>([]);
   const [loadingHist, setLoadingHist] = createSignal(false);
@@ -69,13 +74,6 @@ export function NowPlayingSidebar() {
       duration_sec: h.duration_sec,
     }));
 
-  const cycleSleep = () => {
-    const cur = player.sleepTimerMode();
-    const idx = SLEEP_STEPS.indexOf(cur);
-    const next = SLEEP_STEPS[(idx + 1) % SLEEP_STEPS.length] ?? 'off';
-    player.setSleepTimer(next);
-  };
-
   const cycleSpeed = () => {
     const cur = player.playbackRate();
     const idx = SPEED_STEPS.findIndex((s) => Math.abs(s - cur) < 0.01);
@@ -103,7 +101,7 @@ export function NowPlayingSidebar() {
   };
 
   return (
-    <Show when={player.nowPlayingOpen() && player.currentTrack()}>
+    <Show when={panel.value()}>
       {(track) => {
         const liked = () => musicData.isFavorite(track().id);
         const toggleLike = () => {
@@ -120,7 +118,10 @@ export function NowPlayingSidebar() {
 
         return (
           <aside
-            aria-label="Now playing details"
+            aria-label={translate('uiNowPlayingDetails')}
+            inert={panel.leaving()}
+            aria-hidden={panel.leaving() ? 'true' : undefined}
+            data-leaving={panel.leaving() ? 'true' : undefined}
             class="glass-pane motion-panel-in hidden h-full w-[308px] shrink-0 flex-col overflow-hidden rounded-2xl xl:flex"
           >
             {/* Tabbed Header */}
@@ -133,18 +134,18 @@ export function NowPlayingSidebar() {
                     { id: 'recent', label: 'Recent' },
                   ] as const}
                 >
-                  {(t) => (
+                  {(tab) => (
                     <button
                       type="button"
-                      aria-pressed={player.rightSidebarTab() === t.id}
-                      onClick={() => player.setRightSidebarTab(t.id)}
+                      aria-pressed={player.rightSidebarTab() === tab.id}
+                      onClick={() => player.setRightSidebarTab(tab.id)}
                       class={`pressable cursor-pointer rounded-full px-2.5 py-1 text-xs font-semibold ${
-                        player.rightSidebarTab() === t.id
+                        player.rightSidebarTab() === tab.id
                           ? 'bg-[var(--color-accent)] text-[var(--color-accent-contrast)]'
                           : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
                       }`}
                     >
-                      {t.label}
+                      {translateText(tab.label)}
                     </button>
                   )}
                 </For>
@@ -152,7 +153,7 @@ export function NowPlayingSidebar() {
 
               <button
                 type="button"
-                aria-label="Hide now playing panel"
+                aria-label={translate('uiHideNowPlayingPanel')}
                 onClick={() => player.setNowPlayingOpen(false)}
                 class="pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
               >
@@ -162,10 +163,10 @@ export function NowPlayingSidebar() {
 
             {/* NOW PLAYING TAB */}
             <Show when={player.rightSidebarTab() === 'now'}>
-              <div class="app-shell-scroll flex flex-1 flex-col gap-4 p-4">
+              <div class="app-shell-scroll motion-tab-pane flex flex-1 flex-col gap-4 p-4">
                 <CoverArt
                   src={coverArtUrl(track().cover_art_id, 512)}
-                  alt={`${track().album || track().title} cover`}
+                  alt={translate('uiCover', [track().album || track().title])}
                   size={320}
                   priority="high"
                   class="w-full rounded-2xl shadow-[var(--color-shadow-sm)]"
@@ -193,7 +194,7 @@ export function NowPlayingSidebar() {
                       )}
                     </Show>
                     <p class="truncate text-sm text-[var(--color-text-muted)]">
-                      {track().artist || 'Unknown artist'}
+                      {track().artist || translate('uiUnknownArtist')}
                     </p>
                     <Show when={track().album}>
                       <p class="truncate text-xs text-[var(--color-text-muted)]/85">
@@ -204,7 +205,7 @@ export function NowPlayingSidebar() {
 
                   <button
                     type="button"
-                    aria-label={liked() ? 'Remove from favorites' : 'Add to favorites'}
+                    aria-label={liked() ? translate('uiRemoveFromFavorites2') : translate('uiAddToFavorites')}
                     aria-pressed={liked()}
                     data-liked={liked() ? 'true' : 'false'}
                     onClick={toggleLike}
@@ -220,12 +221,17 @@ export function NowPlayingSidebar() {
                   </button>
                 </div>
 
+                <Show when={player.playbackStatus()}>
+                  <p class="text-xs text-[var(--color-text-muted)]">{player.playbackStatus()}</p>
+                </Show>
+
                 {/* Audio Power Controls strip */}
                 <div class="grid grid-cols-4 gap-1.5">
                   <button
                     type="button"
-                    aria-label="Cycle sleep timer"
-                    onClick={cycleSleep}
+                    aria-label={t('uiSleepTimer')}
+                    aria-expanded={sleepMenuOpen()}
+                    onClick={() => setSleepMenuOpen((open) => !open)}
                     class={`tabular-nums pressable flex cursor-pointer items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-semibold ${
                       player.sleepTimerMode() !== 'off'
                         ? 'bg-[var(--color-accent-soft)] text-[var(--color-accent)]'
@@ -237,7 +243,7 @@ export function NowPlayingSidebar() {
                   </button>
                   <button
                     type="button"
-                    aria-label="Cycle playback speed"
+                    aria-label={translate('uiCyclePlaybackSpeed')}
                     onClick={cycleSpeed}
                     class={`tabular-nums pressable flex cursor-pointer items-center justify-center rounded-xl py-2 text-[11px] font-semibold ${
                       player.playbackRate() !== 1
@@ -249,7 +255,7 @@ export function NowPlayingSidebar() {
                   </button>
                   <button
                     type="button"
-                    aria-label="Cycle equalizer preset"
+                    aria-label={translate('uiCycleEqualizerPreset')}
                     onClick={cycleEq}
                     class={`pressable flex cursor-pointer items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-semibold ${
                       player.eqPreset() !== 'flat'
@@ -258,11 +264,11 @@ export function NowPlayingSidebar() {
                     }`}
                   >
                     <SlidersIcon class="h-3.5 w-3.5 shrink-0" />
-                    <span class="truncate">{EQ_PRESET_LABELS[player.eqPreset()]}</span>
+                    <span class="truncate">{translateText(EQ_PRESET_LABELS[player.eqPreset()])}</span>
                   </button>
                   <button
                     type="button"
-                    aria-label="Cycle crossfade duration"
+                    aria-label={translate('uiCycleCrossfadeDuration')}
                     onClick={cycleCrossfade}
                     class={`tabular-nums pressable flex cursor-pointer items-center justify-center rounded-xl py-2 text-[11px] font-semibold ${
                       player.crossfadeSec() > 0
@@ -270,9 +276,13 @@ export function NowPlayingSidebar() {
                         : 'glass-pill text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
                     }`}
                   >
-                    {player.crossfadeSec() > 0 ? `${player.crossfadeSec()}s` : 'Fade'}
+                    {player.crossfadeSec() > 0 ? t('uiFadeS', [player.crossfadeSec()]) : translate('uiFade')}
                   </button>
                 </div>
+
+                <Show when={sleepMenu.value()}>
+                  <SleepTimerControls leaving={sleepMenu.leaving()} onSet={() => setSleepMenuOpen(false)} />
+                </Show>
 
                 <div class="flex items-center gap-2">
                   <button
@@ -281,7 +291,7 @@ export function NowPlayingSidebar() {
                     class="glass-pill pressable inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 py-2 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-glass-floating)]"
                   >
                     <PlusIcon class="h-3.5 w-3.5" />
-                    <span>Add to playlist</span>
+                    <span>{translate('uiAddToPlaylist3')}</span>
                   </button>
                   <button
                     type="button"
@@ -289,19 +299,19 @@ export function NowPlayingSidebar() {
                     class="glass-pill pressable inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 py-2 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-glass-floating)]"
                   >
                     <QueueIcon class="h-3.5 w-3.5" />
-                    <span>Queue</span>
+                    <span>{t('uiQueue')}</span>
                   </button>
                 </div>
 
                 <section class="flex flex-col gap-2 border-t border-[var(--color-glass-border)]/55 pt-3.5">
                   <div class="flex items-center justify-between gap-2">
-                    <h3 class="text-xs font-semibold text-[var(--color-text)]">Next in queue</h3>
+                    <h3 class="text-xs font-semibold text-[var(--color-text)]">{translate('uiNextInQueue')}</h3>
                     <button
                       type="button"
                       onClick={() => player.setRightSidebarTab('queue')}
                       class="cursor-pointer text-xs font-medium text-[var(--color-accent)] hover:underline"
                     >
-                      View all
+                      {translate('uiViewAll')}
                     </button>
                   </div>
 
@@ -309,7 +319,7 @@ export function NowPlayingSidebar() {
                     when={upcoming().length > 0}
                     fallback={
                       <p class="rounded-xl bg-[var(--color-glass-subtle)]/65 px-3 py-2.5 text-xs text-[var(--color-text-muted)]">
-                        No upcoming tracks queued.
+                        {translate('uiNoUpcomingTracksQueued')}
                       </p>
                     }
                   >
@@ -333,7 +343,7 @@ export function NowPlayingSidebar() {
                                   {item.track.title}
                                 </p>
                                 <p class="truncate text-[11px] text-[var(--color-text-muted)]">
-                                  {item.track.artist || 'Unknown artist'}
+                                  {item.track.artist || translate('uiUnknownArtist')}
                                 </p>
                               </div>
                               <span class="tabular-nums text-[11px] text-[var(--color-text-muted)]">
@@ -351,10 +361,10 @@ export function NowPlayingSidebar() {
 
             {/* QUEUE TAB */}
             <Show when={player.rightSidebarTab() === 'queue'}>
-              <div class="app-shell-scroll flex flex-1 flex-col gap-3 p-3">
+              <div class="app-shell-scroll motion-tab-pane flex flex-1 flex-col gap-3 p-3">
                 <div class="flex items-center justify-between px-1">
                   <span class="tabular-nums text-xs font-medium text-[var(--color-text-muted)]">
-                    {player.queue().length} tracks
+                    {player.queue().length} {translate('uiTracks2')}
                   </span>
                   <button
                     type="button"
@@ -362,7 +372,7 @@ export function NowPlayingSidebar() {
                     class="pressable inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--color-status-error-fg)] hover:bg-[var(--color-status-error-bg)]"
                   >
                     <TrashIcon class="h-3 w-3" />
-                    <span>Clear</span>
+                    <span>{translate('uiClear')}</span>
                   </button>
                 </div>
 
@@ -398,7 +408,7 @@ export function NowPlayingSidebar() {
                                 {item.title}
                               </p>
                               <p class="truncate text-[11px] text-[var(--color-text-muted)]">
-                                {item.artist || 'Unknown artist'}
+                                {item.artist || translate('uiUnknownArtist')}
                               </p>
                             </div>
                             <Show when={isCur()}>
@@ -410,7 +420,7 @@ export function NowPlayingSidebar() {
                           </button>
                           <button
                             type="button"
-                            aria-label={`Remove ${item.title} from queue`}
+                            aria-label={translate('uiRemoveFromQueue2', [item.title])}
                             onClick={() => player.removeFromQueue(idx())}
                             class="hover-reveal inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-status-error-bg)] hover:text-[var(--color-status-error-fg)]"
                           >
@@ -426,17 +436,17 @@ export function NowPlayingSidebar() {
 
             {/* RECENT TAB */}
             <Show when={player.rightSidebarTab() === 'recent'}>
-              <div class="app-shell-scroll flex flex-1 flex-col gap-2 p-3">
+              <div class="app-shell-scroll motion-tab-pane flex flex-1 flex-col gap-2 p-3">
                 <div class="flex items-center gap-1.5 px-1 text-xs font-medium text-[var(--color-text-muted)]">
                   <HistoryIcon class="h-3.5 w-3.5" />
-                  <span>Recently played</span>
+                  <span>{t('recent')}</span>
                 </div>
 
                 <Show
                   when={!loadingHist() && recentTracks().length > 0}
                   fallback={
                     <p class="rounded-xl bg-[var(--color-glass-subtle)]/65 px-3 py-3 text-xs text-[var(--color-text-muted)]">
-                      {loadingHist() ? 'Loading history…' : 'No recent tracks yet.'}
+                      {loadingHist() ? translate('uiLoadingHistory') : translate('uiNoRecentTracksYet')}
                     </p>
                   }
                 >
@@ -460,7 +470,7 @@ export function NowPlayingSidebar() {
                                 {tr.title}
                               </p>
                               <p class="truncate text-[11px] text-[var(--color-text-muted)]">
-                                {tr.artist || 'Unknown artist'}
+                                {tr.artist || translate('uiUnknownArtist')}
                               </p>
                             </div>
                             <span class="tabular-nums text-[11px] text-[var(--color-text-muted)]">

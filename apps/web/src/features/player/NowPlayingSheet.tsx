@@ -1,3 +1,8 @@
+import { repeatModeLabel } from './playerTypes';
+import { localizeError, translateText, t } from '../../lib/i18n';
+import { LocalLyrics } from './LocalLyrics';
+import { createExitPresence } from '../../lib/motion';
+import { SleepTimerControls } from './SleepTimerControls';
 import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js';
 import { A } from '@solidjs/router';
 import { formatDuration } from '../../lib/format';
@@ -28,7 +33,7 @@ import { coverArtUrl } from '../library/libraryApi';
 import { useMusicData } from '../library/musicDataContext';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
 import { usePlayer } from './playerContext';
-import type { CrossfadeSeconds, PlayableTrack, SleepTimerMode } from './playerTypes';
+import type { CrossfadeSeconds, PlayableTrack } from './playerTypes';
 
 const CROSSFADE_OPTIONS: readonly CrossfadeSeconds[] = [0, 2, 4, 6];
 
@@ -38,15 +43,6 @@ export interface NowPlayingSheetProps {
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2] as const;
-const SLEEP_OPTIONS: readonly { value: SleepTimerMode; label: string }[] = [
-  { value: 'off', label: 'Off' },
-  { value: 'track', label: 'End of track' },
-  { value: 5, label: '5 min' },
-  { value: 15, label: '15 min' },
-  { value: 30, label: '30 min' },
-  { value: 60, label: '60 min' },
-];
-
 /**
  * Fullscreen Spotify-style Liquid Glass Now Playing sheet (<dialog>).
  * Supports:
@@ -61,6 +57,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
   const [tab, setTab] = createSignal<'player' | 'queue'>('player');
   const [playlistTarget, setPlaylistTarget] = createSignal<PlayableTrack | null>(null);
   const [sleepMenuOpen, setSleepMenuOpen] = createSignal(false);
+  const sleepMenu = createExitPresence(sleepMenuOpen);
   const [scrubPreview, setScrubPreview] = createSignal<number | null>(null);
 
   // Swipe state for artwork skip and sheet drag-down
@@ -135,7 +132,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
     <>
       <dialog
         ref={dialogRef}
-        aria-label="Now Playing"
+        aria-label={t('uiNowPlaying')}
         class="dialog-sheet"
         style={
           sheetDragY() > 0
@@ -203,7 +200,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                             : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
                         }`}
                       >
-                        Player
+                        {t('uiPlayer')}
                       </button>
                       <button
                         type="button"
@@ -215,13 +212,13 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                             : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
                         }`}
                       >
-                        Up Next ({player.queue().length})
+                        {t('upNextCount', [player.queue().length])}
                       </button>
                     </div>
 
                     <button
                       type="button"
-                      aria-label="Close dialog"
+                      aria-label={t('uiCloseDialog')}
                       onClick={() => dialogRef?.close()}
                       class="touch-target pressable inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
                     >
@@ -236,7 +233,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                     <div class="flex flex-col gap-3">
                       <div class="flex items-center justify-between">
                         <p class="tabular-nums text-xs text-[var(--color-text-muted)]">
-                          Tap any song to switch immediately
+                          {t('uiTapAnySongToSwitchImmediately')}
                         </p>
                         <button
                           type="button"
@@ -247,7 +244,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                           class="pressable inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-[var(--color-status-error-fg)] hover:bg-[var(--color-status-error-bg)]"
                         >
                           <TrashIcon class="h-3.5 w-3.5" />
-                          <span>Clear</span>
+                          <span>{t('uiClear')}</span>
                         </button>
                       </div>
 
@@ -285,7 +282,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                                       {qTrack.title}
                                     </p>
                                     <p class="truncate text-xs text-[var(--color-text-muted)]">
-                                      {qTrack.artist || 'Unknown artist'}
+                                      {qTrack.artist || t('uiUnknownArtist')}
                                     </p>
                                   </div>
                                   <Show when={isCur()}>
@@ -297,7 +294,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                                 </button>
                                 <button
                                   type="button"
-                                  aria-label={`Remove ${qTrack.title}`}
+                                  aria-label={t('uiRemove', [qTrack.title])}
                                   onClick={() => player.removeFromQueue(idx())}
                                   class="touch-target inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-status-error-bg)] hover:text-[var(--color-status-error-fg)]"
                                 >
@@ -361,7 +358,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                     >
                       <CoverArt
                         src={coverArtUrl(track().cover_art_id, 512)}
-                        alt={`${track().album || track().title} cover`}
+                        alt={t('uiCover', [track().album || track().title])}
                         size={260}
                         priority="high"
                         class="w-full rounded-2xl shadow-[var(--color-shadow-lg)]"
@@ -370,7 +367,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                     <div class="mt-2 flex flex-col items-center gap-1">
                       <AudioVisualizer playing={player.isPlaying()} bars={18} />
                       <p class="text-center text-[11px] text-[var(--color-text-muted)]">
-                        Swipe cover left/right to skip track
+                        {t('uiSwipeCoverLeftRightToSkipTrack')}
                       </p>
                     </div>
                   </div>
@@ -382,7 +379,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                         {track().title}
                       </h2>
                       <p class="mt-0.5 truncate text-sm text-[var(--color-text-muted)]">
-                        {track().artist || 'Unknown artist'}
+                        {track().artist || t('uiUnknownArtist')}
                         <Show when={track().album}>
                           <span> &middot; {track().album}</span>
                         </Show>
@@ -391,7 +388,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                     <div class="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
-                        aria-label={liked() ? 'Remove from favorites' : 'Add to favorites'}
+                        aria-label={liked() ? t('uiRemoveFromFavorites2') : t('uiAddToFavorites')}
                         aria-pressed={liked()}
                         data-liked={liked() ? 'true' : 'false'}
                         onClick={toggleLike}
@@ -405,7 +402,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                       </button>
                       <button
                         type="button"
-                        aria-label="Add to playlist"
+                        aria-label={t('uiAddToPlaylist3')}
                         onClick={() => setPlaylistTarget(track())}
                         class="touch-target pressable inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
                       >
@@ -413,6 +410,20 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                       </button>
                     </div>
                   </div>
+
+                  <Show when={player.playbackStatus() || player.playbackError()}>
+                    <div class="flex flex-wrap items-center justify-center gap-2 text-sm text-[var(--color-text-muted)]">
+                      <span role={player.playbackError() ? 'alert' : 'status'}>
+                        {player.playbackError() ? localizeError(player.playbackError()!, 'browserPlaybackError') : player.playbackStatus()}
+                      </span>
+                      <Show when={player.playbackError()}>
+                        <button type="button" onClick={player.retryPlayback}
+                          class="glass-pill min-h-9 cursor-pointer rounded-full px-3 text-xs font-semibold">
+                          {t('uiRetry')}
+                        </button>
+                      </Show>
+                    </div>
+                  </Show>
 
                   {/* Smooth buffered seek slider */}
                   <div class="w-full">
@@ -439,7 +450,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                   <div class="flex items-center justify-center gap-3">
                     <button
                       type="button"
-                      aria-label="Toggle shuffle"
+                      aria-label={t('uiToggleShuffle')}
                       aria-pressed={player.shuffle()}
                       onClick={player.toggleShuffle}
                       class={`touch-target pressable inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-glass-subtle)] ${
@@ -452,7 +463,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                     </button>
                     <button
                       type="button"
-                      aria-label="Previous track"
+                      aria-label={t('uiPreviousTrack')}
                       onClick={player.previous}
                       class="touch-target pressable inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-glass-subtle)]"
                     >
@@ -460,12 +471,12 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                     </button>
                     <button
                       type="button"
-                      aria-label={player.isPlaying() ? 'Pause' : 'Play'}
+                      aria-label={player.playRequested() ? t('pauseTrack') : t('playTrack')}
                       onClick={player.togglePlayPause}
                       class="touch-target pressable inline-flex h-14 w-14 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[inset_0_1px_0_oklch(100%_0_0/0.3),0_6px_20px_oklch(20%_0.06_200/0.28)]"
                     >
                       <Show
-                        when={player.isPlaying()}
+                        when={player.playRequested()}
                         fallback={<PlayIcon class="h-6 w-6 translate-x-[1px]" />}
                       >
                         <PauseIcon class="h-6 w-6" />
@@ -473,7 +484,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                     </button>
                     <button
                       type="button"
-                      aria-label="Next track"
+                      aria-label={t('uiNextTrack')}
                       onClick={player.next}
                       class="touch-target pressable inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-glass-subtle)]"
                     >
@@ -481,7 +492,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                     </button>
                     <button
                       type="button"
-                      aria-label={`Repeat mode: ${player.repeat()}`}
+                      aria-label={t('uiRepeatMode', [repeatModeLabel(player.repeat())])}
                       onClick={player.cycleRepeat}
                       class={`touch-target pressable inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-glass-subtle)] ${
                         player.repeat() !== 'off'
@@ -499,7 +510,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                   </div>
 
                   {/* Power feature chips: Sleep timer, Speed, EQ */}
-                  <div class="flex flex-wrap items-center justify-center gap-2">
+                  <div class="mobile-control-row flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
                       aria-expanded={sleepMenuOpen()}
@@ -516,7 +527,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
 
                     <button
                       type="button"
-                      aria-label="Cycle playback speed"
+                      aria-label={t('uiCyclePlaybackSpeed')}
                       onClick={cycleSpeed}
                       class={`tabular-nums pressable inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium ${
                         player.playbackRate() !== 1
@@ -529,7 +540,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
 
                     <button
                       type="button"
-                      aria-label="Cycle equalizer preset"
+                      aria-label={t('uiCycleEqualizerPreset')}
                       onClick={cycleEq}
                       class={`pressable inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ${
                         player.eqPreset() !== 'flat'
@@ -538,12 +549,12 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                       }`}
                     >
                       <SlidersIcon class="h-3.5 w-3.5" />
-                      <span>{EQ_PRESET_LABELS[player.eqPreset()]}</span>
+                      <span>{translateText(EQ_PRESET_LABELS[player.eqPreset()])}</span>
                     </button>
 
                     <button
                       type="button"
-                      aria-label="Cycle crossfade duration"
+                      aria-label={t('uiCycleCrossfadeDuration')}
                       onClick={cycleCrossfade}
                       class={`tabular-nums pressable inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium ${
                         player.crossfadeSec() > 0
@@ -551,38 +562,21 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                           : 'glass-pill text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
                       }`}
                     >
-                      <span>{player.crossfadeSec() > 0 ? `Fade ${player.crossfadeSec()}s` : 'Fade off'}</span>
+                      <span>{player.crossfadeSec() > 0 ? t('uiFadeS', [player.crossfadeSec()]) : t('uiFadeOff')}</span>
                     </button>
                   </div>
 
-                  <Show when={sleepMenuOpen()}>
-                    <div class="flex flex-wrap justify-center gap-1.5 rounded-2xl bg-[var(--color-glass-subtle)]/70 p-2">
-                      <For each={SLEEP_OPTIONS}>
-                        {(opt) => (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              player.setSleepTimer(opt.value);
-                              setSleepMenuOpen(false);
-                            }}
-                            class={`pressable cursor-pointer rounded-full px-3 py-1 text-xs font-medium ${
-                              player.sleepTimerMode() === opt.value
-                                ? 'bg-[var(--color-accent)] text-[var(--color-accent-contrast)]'
-                                : 'glass-pill text-[var(--color-text)]'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        )}
-                      </For>
-                    </div>
+                  <Show when={sleepMenu.value()}>
+                    <SleepTimerControls leaving={sleepMenu.leaving()} onSet={() => setSleepMenuOpen(false)} />
                   </Show>
+
+                  <LocalLyrics />
 
                   {/* Volume row */}
                   <div class="flex w-full items-center gap-3">
                     <button
                       type="button"
-                      aria-label={player.muted() ? 'Unmute' : 'Mute'}
+                      aria-label={player.muted() ? t('uiUnmute') : t('uiMute')}
                       onClick={player.toggleMute}
                       class="touch-target pressable inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)]"
                     >
@@ -606,7 +600,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                       onClick={() => dialogRef?.close()}
                       class="glass-pill pressable inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium text-[var(--color-text)]"
                     >
-                      <span>Full queue</span>
+                      <span>{t('uiFullQueue')}</span>
                     </A>
                   </div>
                 </Show>

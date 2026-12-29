@@ -1,11 +1,13 @@
-import { For, Show, createSignal } from 'solid-js';
+import { For, Show, createResource, createSignal } from 'solid-js';
+import { createExitPresence } from '../../lib/motion';
 import { ModalDialog } from '../../components/ModalDialog';
 import { Button } from '../../components/Button';
 import { ListMusicIcon, PlusIcon } from '../../components/Icons';
 import { useAuth } from '../auth/authContext';
 import { useMusicData } from '../library/musicDataContext';
 import type { PlayableTrack } from '../player/playerTypes';
-import { addTrackToPlaylist } from './playlistsApi';
+import { addTrackToPlaylist, editSharedPlaylist, fetchSharedPlaylist, fetchSharedPlaylists } from './playlistsApi';
+import { t } from '../../lib/i18n';
 
 export interface AddToPlaylistDialogProps {
   track: PlayableTrack | null;
@@ -15,39 +17,44 @@ export interface AddToPlaylistDialogProps {
 export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
   const auth = useAuth();
   const musicData = useMusicData();
+  const presence = createExitPresence(() => props.track);
   const [newName, setNewName] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [feedback, setFeedback] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  const [shared] = createResource(() => props.track ? auth.user()?.id : undefined, fetchSharedPlaylists);
+  const editable = () => shared.error ? [] : (shared() ?? []).filter((item) => item.can_edit);
 
-  const handleSelect = async (playlistId: string, playlistName: string) => {
+  const handleSelect = async (playlistId: string, playlistName: string, isShared = false) => {
     const tr = props.track;
     const csrf = auth.csrfToken();
     if (!tr || !csrf) return;
     setBusy(true);
     setError(null);
     try {
-      await addTrackToPlaylist(
-        playlistId,
-        {
-          track_id: tr.id,
-          title: tr.title,
-          artist: tr.artist,
-          album: tr.album,
-          album_id: tr.album_id,
-          cover_art_id: tr.cover_art_id,
-          duration_sec: tr.duration_sec,
-        },
-        csrf,
-      );
-      await musicData.refreshPlaylists();
+      const snapshot = {
+        track_id: tr.id,
+        title: tr.title,
+        artist: tr.artist,
+        album: tr.album,
+        album_id: tr.album_id,
+        cover_art_id: tr.cover_art_id,
+        duration_sec: tr.duration_sec,
+      };
+      if (isShared) {
+        const current = await fetchSharedPlaylist(playlistId);
+        await editSharedPlaylist(playlistId, current.updated_at, [], [{ ...snapshot, position: -1 }], csrf);
+      } else {
+        await addTrackToPlaylist(playlistId, snapshot, csrf);
+        await musicData.refreshPlaylists();
+      }
       setFeedback(`Added to "${playlistName}"`);
       setTimeout(() => {
         setFeedback(null);
         props.onClose();
       }, 450);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add track.');
+      setError(err instanceof Error ? err.message : t('uiFailedToAddTrack'));
     } finally {
       setBusy(false);
     }
@@ -65,7 +72,7 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
       setNewName('');
       await handleSelect(created.id, created.name);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create playlist.');
+      setError(err instanceof Error ? err.message : t('uiFailedToCreatePlaylist'));
       setBusy(false);
     }
   };
@@ -73,18 +80,18 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
   return (
     <ModalDialog
       open={props.track !== null}
-      title="Add to playlist"
+      title={t('uiAddToPlaylist3')}
       onClose={() => {
         setError(null);
         setFeedback(null);
         props.onClose();
       }}
     >
-      <Show when={props.track}>
+      <Show when={presence.value()}>
         {(tr) => (
           <div class="flex flex-col gap-4">
             <p class="truncate text-sm text-[var(--color-text-muted)]">
-              {tr().title} &middot; {tr().artist || 'Unknown artist'}
+              {tr().title} &middot; {tr().artist || t('uiUnknownArtist')}
             </p>
 
             <Show when={error()}>
@@ -113,7 +120,7 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
               when={musicData.playlists().length > 0}
               fallback={
                 <p class="text-sm text-[var(--color-text-muted)]">
-                  No playlists yet. Create one below.
+                  {t('uiNoPlaylistsYetCreateOneBelow')}
                 </p>
               }
             >
@@ -141,6 +148,21 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
               </ul>
             </Show>
 
+            <Show when={editable().length}>
+              <div class="grid gap-2">
+                <p class="text-xs font-medium text-[var(--color-text-muted)]">{t('sharedPlaylists')}</p>
+                <ul class="grid max-h-40 gap-1 overflow-y-auto">
+                  <For each={editable()}>{(item) => (
+                    <li>
+                      <Button class="w-full" disabled={busy()} onClick={() => void handleSelect(item.id, item.name, true)}>
+                        <span class="min-w-0 truncate">{item.name}</span>
+                      </Button>
+                    </li>
+                  )}</For>
+                </ul>
+              </div>
+            </Show>
+
             <form
               onSubmit={(e) => void handleCreateAndAdd(e)}
               class="flex flex-col gap-2 border-t border-[var(--color-glass-border)] pt-4"
@@ -149,7 +171,7 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
                 for="new-playlist-inline"
                 class="text-xs font-medium text-[var(--color-text-muted)]"
               >
-                New playlist
+                {t('uiNewPlaylist')}
               </label>
               <div class="flex gap-2">
                 <input
@@ -159,12 +181,12 @@ export function AddToPlaylistDialog(props: AddToPlaylistDialogProps) {
                   maxlength={120}
                   value={newName()}
                   onInput={(e) => setNewName(e.currentTarget.value)}
-                  placeholder="Playlist name"
+                  placeholder={t('uiPlaylistName')}
                   class="form-input min-h-11 flex-1 rounded-full px-4"
                 />
                 <Button type="submit" variant="primary" disabled={busy() || !newName().trim()}>
                   <PlusIcon class="h-4 w-4" />
-                  <span>Create</span>
+                  <span>{t('uiCreate')}</span>
                 </Button>
               </div>
             </form>

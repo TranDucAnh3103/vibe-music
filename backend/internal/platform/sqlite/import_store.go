@@ -25,31 +25,39 @@ func NewImportStore(db *DB) *ImportStore {
 	}
 }
 
-// CreateJob inserts a single import job row.
-func (s *ImportStore) CreateJob(ctx context.Context, job *ports.ImportJob) error {
-	now := s.now()
-	if job.CreatedAt.IsZero() {
-		job.CreatedAt = now
+const countPendingImportsSQL = `
+	SELECT COUNT(*) FROM import_jobs
+	WHERE status IN ('queued', 'downloading', 'converting', 'scanning')
+`
+
+func (s *ImportStore) CountPendingJobs(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.Reader.QueryRowContext(ctx, countPendingImportsSQL).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count pending imports: %w", err)
 	}
-	if job.UpdatedAt.IsZero() {
-		job.UpdatedAt = now
+	return count, nil
+}
+
+// Check while holding the immediate writer transaction so concurrent uploads,
+// multi-track batches and retries cannot claim the same slots.
+func checkImportCapacity(ctx context.Context, tx *sql.Tx, incoming int) error {
+	if incoming == 0 {
+		return nil
 	}
-	_, err := s.db.Writer.ExecContext(ctx, `
-		INSERT INTO import_jobs (
-			id, user_id, batch_id, source_type, source_url, title, artist, album,
-			target_folder, status, progress, output_path, error_message, created_at, updated_at
-		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
-		job.ID, job.UserID, job.BatchID, string(job.SourceType), job.SourceURL,
-		job.Title, job.Artist, job.Album, job.TargetFolder, string(job.Status),
-		job.Progress, job.OutputPath, job.ErrorMessage,
-		formatTS(job.CreatedAt), formatTS(job.UpdatedAt),
-	)
-	if err != nil {
-		return fmt.Errorf("create import job: %w", err)
+	var count int
+	if err := tx.QueryRowContext(ctx, countPendingImportsSQL).Scan(&count); err != nil {
+		return fmt.Errorf("check import capacity: %w", err)
+	}
+	if incoming > ports.MaxPendingImports-count {
+		return fmt.Errorf("%w: need %d slots, %d available (limit %d)", ports.ErrImportQueueFull,
+			incoming, max(0, ports.MaxPendingImports-count), ports.MaxPendingImports)
 	}
 	return nil
+}
+
+// CreateJob inserts a single import job row.
+func (s *ImportStore) CreateJob(ctx context.Context, job *ports.ImportJob) error {
+	return s.CreateJobs(ctx, []*ports.ImportJob{job})
 }
 
 // CreateJobs inserts multiple import jobs atomically in one transaction.
@@ -62,6 +70,17 @@ func (s *ImportStore) CreateJobs(ctx context.Context, jobs []*ports.ImportJob) e
 		return fmt.Errorf("begin create import jobs tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	incoming := 0
+	for _, job := range jobs {
+		switch job.Status {
+		case ports.ImportStatusQueued, ports.ImportStatusDownloading, ports.ImportStatusConverting, ports.ImportStatusScanning:
+			incoming++
+		}
+	}
+	if err := checkImportCapacity(ctx, tx, incoming); err != nil {
+		return err
+	}
 
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO import_jobs (
@@ -154,7 +173,7 @@ func (s *ImportStore) ListJobs(ctx context.Context, userID string, limit int) ([
 		       target_folder, status, progress, output_path, error_message, created_at, updated_at
 		FROM import_jobs
 		WHERE user_id = ?
-		ORDER BY created_at DESC, rowid DESC
+		ORDER BY (status IN ('queued', 'downloading', 'converting', 'scanning')) DESC, created_at DESC, rowid DESC
 		LIMIT ?
 	`, userID, limit)
 	if err != nil {
@@ -203,17 +222,24 @@ func (s *ImportStore) UpdateJobProgress(ctx context.Context, id string, status p
 	} else if progress > 100 {
 		progress = 100
 	}
-	_, err := s.db.Writer.ExecContext(ctx, `
+	result, err := s.db.Writer.ExecContext(ctx, `
 		UPDATE import_jobs
 		SET status = ?,
 		    progress = ?,
 		    output_path = CASE WHEN ? <> '' THEN ? ELSE output_path END,
 		    error_message = ?,
 		    updated_at = ?
-		WHERE id = ?
+		WHERE id = ? AND status IN ('queued', 'downloading', 'converting', 'scanning')
 	`, string(status), progress, outputPath, outputPath, errMsg, formatTS(s.now()), id)
 	if err != nil {
 		return fmt.Errorf("update import job progress: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("import progress rows affected: %w", err)
+	}
+	if updated == 0 {
+		return ports.ErrNotFound
 	}
 	return nil
 }
@@ -272,7 +298,12 @@ func (s *ImportStore) CancelJob(ctx context.Context, userID, id string) error {
 
 // RetryJob moves a failed or cancelled YouTube job owned by userID back to queued.
 func (s *ImportStore) RetryJob(ctx context.Context, userID, id string) (*ports.ImportJob, error) {
-	res, err := s.db.Writer.ExecContext(ctx, `
+	tx, err := s.db.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin import retry: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `
 		UPDATE import_jobs
 		SET status = 'queued', progress = 0, error_message = '', updated_at = ?
 		WHERE id = ? AND user_id = ? AND source_type = 'youtube' AND status IN ('failed', 'cancelled')
@@ -286,6 +317,17 @@ func (s *ImportStore) RetryJob(ctx context.Context, userID, id string) (*ports.I
 	}
 	if affected == 0 {
 		return nil, ports.ErrNotFound
+	}
+	// Include the retried row in the transactional count before committing.
+	var pending int
+	if err := tx.QueryRowContext(ctx, countPendingImportsSQL).Scan(&pending); err != nil {
+		return nil, fmt.Errorf("check import retry capacity: %w", err)
+	}
+	if pending > ports.MaxPendingImports {
+		return nil, ports.ErrImportQueueFull
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit import retry: %w", err)
 	}
 	return s.GetJob(ctx, userID, id)
 }

@@ -5,11 +5,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/mypop-music/mypop-music/backend/internal/ports"
 )
+
+var libraryFolderID = regexp.MustCompile(`^library-[a-z0-9][a-z0-9-]{0,23}$`)
 
 const maxCoverArtBytes = 4 << 20 // 4 MiB cover art safety bound
 
@@ -60,10 +63,18 @@ func (h *LibraryHandlers) HandleListAlbums(w http.ResponseWriter, r *http.Reques
 	q := r.URL.Query()
 	size, _ := strconv.Atoi(q.Get("size"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
+	folder := r.URL.Query().Get("folder")
+	if folder != "" && !libraryFolderID.MatchString(folder) {
+		if parsed, err := strconv.ParseUint(folder, 10, 31); err != nil || strconv.FormatUint(parsed, 10) != folder {
+			WriteError(w, r, http.StatusBadRequest, "INVALID_FOLDER", "invalid library folder")
+			return
+		}
+	}
 	albums, err := h.catalog.GetAlbumList(r.Context(), ports.AlbumListQuery{
-		Type:   q.Get("type"),
-		Size:   size,
-		Offset: offset,
+		FolderID: folder,
+		Type:     q.Get("type"),
+		Size:     size,
+		Offset:   offset,
 	})
 	if err != nil {
 		h.handleCatalogError(w, r, "list_albums", err)
@@ -139,17 +150,27 @@ func (h *LibraryHandlers) HandleGetTrack(w http.ResponseWriter, r *http.Request)
 	WriteJSON(w, http.StatusOK, track)
 }
 
-// HandleSearch handles GET /api/v1/library/search?q=&limit=.
+// HandleSearch handles GET /api/v1/library/search?q=&limit=&kind=&offset=.
 func (h *LibraryHandlers) HandleSearch(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureCatalog(w, r) {
 		return
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(q) > 200 {
-		q = q[:200]
+	if chars := []rune(q); len(chars) > 200 {
+		q = string(chars[:200])
+	}
+	kind := r.URL.Query().Get("kind")
+	if kind != "" && kind != "tracks" && kind != "albums" && kind != "artists" {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_SEARCH_KIND", "Unknown search result group.")
+		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	res, err := h.catalog.Search(r.Context(), q, limit)
+	offset, err := strconv.Atoi(r.URL.Query().Get("offset"))
+	if r.URL.Query().Has("offset") && (err != nil || offset < 0) {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_SEARCH_OFFSET", "Search offset must be a non-negative integer.")
+		return
+	}
+	res, err := h.catalog.Search(r.Context(), ports.SearchQuery{Text: q, Kind: kind, Limit: limit, Offset: offset})
 	if err != nil {
 		h.handleCatalogError(w, r, "search", err)
 		return
@@ -212,4 +233,21 @@ func (h *LibraryHandlers) HandleScanStatus(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	WriteJSON(w, http.StatusOK, status)
+}
+
+func (h *LibraryHandlers) HandleMusicFolders(w http.ResponseWriter, r *http.Request) {
+	if !h.ensureCatalog(w, r) {
+		return
+	}
+	source, ok := h.catalog.(ports.MusicFolderCatalog)
+	if !ok {
+		WriteJSON(w, http.StatusOK, map[string]any{"folders": []ports.MusicFolder{}})
+		return
+	}
+	folders, err := source.GetMusicFolders(r.Context())
+	if err != nil {
+		h.handleCatalogError(w, r, "get_music_folders", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"folders": folders})
 }

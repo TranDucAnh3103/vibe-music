@@ -2,9 +2,15 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 )
+
+// MaxPendingImports bounds the shared queue, including jobs already running.
+const MaxPendingImports = 50
+
+var ErrImportQueueFull = errors.New("import queue capacity exceeded")
 
 // ImportSourceType identifies how a track entered the import pipeline.
 type ImportSourceType string
@@ -48,11 +54,13 @@ type ImportJob struct {
 
 // ImportQueueSummary summarizes job counts for a user's queue view.
 type ImportQueueSummary struct {
-	Total     int `json:"total"`
-	Queued    int `json:"queued"`
-	Active    int `json:"active"`
-	Completed int `json:"completed"`
-	Failed    int `json:"failed"`
+	Total      int `json:"total"`
+	Queued     int `json:"queued"`
+	Active     int `json:"active"`
+	Completed  int `json:"completed"`
+	Failed     int `json:"failed"`
+	QueueLimit int `json:"queue_limit"`
+	QueueUsed  int `json:"queue_used"`
 }
 
 // ImportCapabilities reports server-side media import tooling readiness and shared storage quota.
@@ -91,6 +99,7 @@ type ImportYouTubeRequest struct {
 type ImportStore interface {
 	CreateJob(ctx context.Context, job *ImportJob) error
 	CreateJobs(ctx context.Context, jobs []*ImportJob) error
+	CountPendingJobs(ctx context.Context) (int, error)
 	GetJob(ctx context.Context, userID, id string) (*ImportJob, error)
 	ListJobs(ctx context.Context, userID string, limit int) ([]ImportJob, error)
 	NextQueuedJob(ctx context.Context) (*ImportJob, error)

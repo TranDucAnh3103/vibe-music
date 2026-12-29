@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -80,5 +81,75 @@ func TestImportStoreLifecycleAndIDOR(t *testing.T) {
 	removed, err := store.DeleteCompletedJobs(ctx, "u1")
 	if err != nil || removed != 1 {
 		t.Fatalf("DeleteCompletedJobs removed=%d err=%v", removed, err)
+	}
+}
+
+func TestImportQueueBoundAcrossBatchUploadAndRetry(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "queue.db"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(ctx, nil) }()
+	if err := migrations.Up(ctx, db.Writer); err != nil {
+		t.Fatal(err)
+	}
+	now := formatTS(time.Now().UTC())
+	if _, err := db.Writer.ExecContext(ctx, `INSERT INTO users (id, username, password_hash, role, created_at, updated_at)
+		VALUES ('one', 'alice', 'h1', 'member', ?, ?), ('two', 'bob', 'h2', 'member', ?, ?)`, now, now, now, now); err != nil {
+		t.Fatal(err)
+	}
+	store := NewImportStore(db)
+	active := &ports.ImportJob{ID: "upload", UserID: "two", SourceType: ports.ImportSourceUpload, Status: ports.ImportStatusDownloading}
+	retry := &ports.ImportJob{ID: "retry", UserID: "two", SourceType: ports.ImportSourceYouTube, Status: ports.ImportStatusFailed}
+	if err := store.CreateJobs(ctx, []*ports.ImportJob{active, retry}); err != nil {
+		t.Fatal(err)
+	}
+	batch := make([]*ports.ImportJob, ports.MaxPendingImports)
+	for i := range batch {
+		batch[i] = &ports.ImportJob{ID: fmt.Sprintf("queued-%d", i), UserID: "one", SourceType: ports.ImportSourceYouTube, Status: ports.ImportStatusQueued}
+	}
+	if err := store.CreateJobs(ctx, batch); !errors.Is(err, ports.ErrImportQueueFull) {
+		t.Fatalf("expected rejection of whole oversized batch, got %v", err)
+	}
+	if count, err := store.CountPendingJobs(ctx); err != nil || count != 1 {
+		t.Fatalf("oversized batch partially enqueued: count=%d, err=%v", count, err)
+	}
+	if err := store.CreateJobs(ctx, batch[:len(batch)-2]); err != nil {
+		t.Fatal(err)
+	}
+	var results = make(chan error, 2)
+	for i := range 2 {
+		go func() {
+			results <- store.CreateJob(ctx, &ports.ImportJob{
+				ID: fmt.Sprintf("concurrent-%d", i), UserID: "two", SourceType: ports.ImportSourceUpload, Status: ports.ImportStatusDownloading,
+			})
+		}()
+	}
+	var accepted int
+	for range 2 {
+		if err := <-results; err == nil {
+			accepted++
+		} else if !errors.Is(err, ports.ErrImportQueueFull) {
+			t.Fatalf("concurrent admission: %v", err)
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("accepted %d concurrent uploads for one free slot", accepted)
+	}
+	if _, err := store.RetryJob(ctx, "two", retry.ID); !errors.Is(err, ports.ErrImportQueueFull) {
+		t.Fatalf("retry should hit queue capacity, got %v", err)
+	}
+	if err := store.CancelJob(ctx, "two", active.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateJobProgress(ctx, active.ID, ports.ImportStatusConverting, 80, "", ""); !errors.Is(err, ports.ErrNotFound) {
+		t.Fatalf("cancelled job regained a slot: %v", err)
+	}
+	if _, err := store.RetryJob(ctx, "two", retry.ID); err != nil {
+		t.Fatalf("retry should use newly freed slot: %v", err)
+	}
+	if count, err := store.CountPendingJobs(ctx); err != nil || count != ports.MaxPendingImports {
+		t.Fatalf("unexpected pending count: %d, %v", count, err)
 	}
 }

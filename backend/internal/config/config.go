@@ -13,6 +13,12 @@ import (
 
 // Config holds validated runtime settings for the MyPop-music server.
 type Config struct {
+	MusicSources         []MusicSource
+	OxmailAddress        string
+	OxmailUsername       string
+	OxmailPassword       string
+	OxmailFrom           string
+	EmailCodeKey         string
 	AppEnv               string
 	HTTPAddr             string
 	ShutdownTimeout      time.Duration
@@ -132,7 +138,22 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	cfg.MusicSources, err = loadMusicSources(strings.TrimSpace(getenv("GONIC_LIBRARIES_FILE")))
+	if err != nil {
+		return Config{}, err
+	}
 	cfg.GonicPassword = pw
+	cfg.OxmailAddress = strings.TrimSpace(getenv("OXMAIL_SMTP_ADDRESS"))
+	cfg.OxmailUsername = strings.TrimSpace(getenv("OXMAIL_SMTP_USERNAME"))
+	cfg.OxmailFrom = strings.TrimSpace(getenv("OXMAIL_SMTP_FROM"))
+	cfg.OxmailPassword, err = loadSecret(getenv, "OXMAIL_SMTP_PASSWORD", "OXMAIL_SMTP_PASSWORD_FILE")
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.EmailCodeKey, err = loadSecret(getenv, "EMAIL_CODE_KEY", "EMAIL_CODE_KEY_FILE")
+	if err != nil {
+		return Config{}, err
+	}
 
 	if raw := strings.TrimSpace(getenv("TRUSTED_PROXIES")); raw != "" {
 		for _, part := range strings.Split(raw, ",") {

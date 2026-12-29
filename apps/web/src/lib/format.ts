@@ -1,3 +1,4 @@
+import { locale } from './i18n';
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) {
     return '0:00';
@@ -23,5 +24,5 @@ export function formatRelativeTime(iso: string): string {
   if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
   const days = Math.floor(diffSec / 86400);
   if (days < 30) return `${days}d ago`;
-  return date.toLocaleDateString();
+  return date.toLocaleDateString(locale());
 }

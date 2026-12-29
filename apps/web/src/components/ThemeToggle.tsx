@@ -1,3 +1,4 @@
+import { t } from '../lib/i18n';
 import { Show } from 'solid-js';
 import { effectiveScheme, schemeOverride, toggleTheme } from '../lib/theme';
 import { Button } from './Button';
@@ -9,8 +10,8 @@ export interface ThemeToggleProps {
 
 export function ThemeToggle(props: ThemeToggleProps) {
   const isDark = () => effectiveScheme() === 'dark';
-  const nextLabel = () => (isDark() ? 'Switch to light theme' : 'Switch to dark theme');
-  const pinnedLabel = () => (schemeOverride() === null ? 'System' : 'Pinned');
+  const nextLabel = () => (isDark() ? t('uiSwitchToLightTheme') : t('uiSwitchToDarkTheme'));
+  const pinnedLabel = () => (schemeOverride() === null ? t('system') : t('uiPinned'));
 
   return (
     <Show
@@ -27,7 +28,7 @@ export function ThemeToggle(props: ThemeToggleProps) {
             <SunIcon class="h-4 w-4" />
           </Show>
           <span class="hidden text-xs font-medium sm:inline">
-            {isDark() ? 'Light' : 'Dark'}
+            {isDark() ? t('light') : t('dark')}
           </span>
         </Button>
       }

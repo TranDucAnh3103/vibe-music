@@ -14,6 +14,7 @@ import (
 
 // AuthHandlers exposes Phase 3 authentication endpoints behind the hardened middleware stack.
 type AuthHandlers struct {
+	emailAuth    *identity.EmailAuth
 	service      *identity.Service
 	cookieSecure bool
 	idleTTL      time.Duration
@@ -21,9 +22,10 @@ type AuthHandlers struct {
 }
 
 // NewAuthHandlers constructs HTTP handlers for /api/v1/auth/{login,me,logout}.
-func NewAuthHandlers(svc *identity.Service, cookieSecure bool, idleTTL time.Duration, log *slog.Logger) *AuthHandlers {
+func NewAuthHandlers(svc *identity.Service, cookieSecure bool, idleTTL time.Duration, log *slog.Logger, emailAuth *identity.EmailAuth) *AuthHandlers {
 	return &AuthHandlers{
 		service:      svc,
+		emailAuth:    emailAuth,
 		cookieSecure: cookieSecure,
 		idleTTL:      idleTTL,
 		log:          log,
@@ -33,6 +35,7 @@ func NewAuthHandlers(svc *identity.Service, cookieSecure bool, idleTTL time.Dura
 type loginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	Language string `json:"language"`
 }
 
 type authSessionResponse struct {
@@ -56,9 +59,11 @@ func (h *AuthHandlers) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Username = strings.TrimSpace(req.Username)
-	res, err := h.service.Login(r.Context(), req.Username, req.Password)
+	res, challenge, err := h.emailAuth.Login(r.Context(), req.Username, req.Password, req.Language)
 	if err != nil {
 		switch {
+		case errors.Is(err, identity.ErrCodeLocked), errors.Is(err, identity.ErrCodeRecentlySent), errors.Is(err, identity.ErrMailUnavailable):
+			h.writeEmailAuthError(w, r, err)
 		case errors.Is(err, identity.ErrHasherBusy):
 			w.Header().Set("Retry-After", "2")
 			WriteError(w, r, http.StatusServiceUnavailable, "AUTH_BUSY", "authentication service busy; retry shortly")
@@ -76,6 +81,14 @@ func (h *AuthHandlers) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if challenge != "" {
+		WriteJSON(w, http.StatusAccepted, map[string]string{"challenge_id": challenge})
+		return
+	}
+	h.writeSession(w, res)
+}
+
+func (h *AuthHandlers) writeSession(w http.ResponseWriter, res *identity.LoginResult) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     SessionCookieName(h.cookieSecure),
 		Value:    res.SessionToken,

@@ -27,8 +27,8 @@ import (
 
 const (
 	defaultMaxUploadBytes int64 = 64 << 20 // 64 MiB
-	maxYouTubeURLsBatch         = 50
-	maxPlaylistExpand           = 50
+	maxYouTubeURLsBatch         = ports.MaxPendingImports
+	maxPlaylistExpand           = ports.MaxPendingImports
 	scanDebounceDuration        = 2 * time.Second
 )
 
@@ -321,8 +321,11 @@ func (m *Manager) ListJobs(ctx context.Context, userID string, limit int) ([]por
 	if err != nil {
 		return nil, ports.ImportQueueSummary{}, err
 	}
-	var sum ports.ImportQueueSummary
-	sum.Total = len(jobs)
+	used, err := m.store.CountPendingJobs(ctx)
+	if err != nil {
+		return nil, ports.ImportQueueSummary{}, err
+	}
+	sum := ports.ImportQueueSummary{Total: len(jobs), QueueLimit: ports.MaxPendingImports, QueueUsed: used}
 	for _, j := range jobs {
 		switch j.Status {
 		case ports.ImportStatusQueued:
@@ -414,11 +417,6 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		}
 	}
 
-	finalPath := uniqueDestPath(destDir, safeStem, finalExt)
-	if err := ensureInsideRoot(importDir, finalPath); err != nil {
-		return nil, ValidationError{Message: "invalid destination filename"}
-	}
-
 	id, err := randomHexID()
 	if err != nil {
 		return nil, err
@@ -439,6 +437,16 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 	if job.Title == "" {
 		job.Title = safeStem
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	m.mu.Lock()
+	m.activeCancel[id] = cancel
+	m.mu.Unlock()
+	defer func() {
+		cancel()
+		m.mu.Lock()
+		delete(m.activeCancel, id)
+		m.mu.Unlock()
+	}()
 	if err := m.store.CreateJob(ctx, job); err != nil {
 		return nil, err
 	}
@@ -448,53 +456,65 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 
 	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
 	if err != nil {
-		_ = m.store.UpdateJobProgress(ctx, id, ports.ImportStatusFailed, 0, "", err.Error())
+		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
 		return nil, fmt.Errorf("create temp upload file: %w", err)
 	}
 	if _, err := io.Copy(out, io.LimitReader(req.Body, maxUploadBytes+1)); err != nil {
 		_ = out.Close()
-		_ = m.store.UpdateJobProgress(ctx, id, ports.ImportStatusFailed, 0, "", err.Error())
+		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
 		return nil, fmt.Errorf("write upload file: %w", err)
 	}
 	if err := out.Close(); err != nil {
-		_ = m.store.UpdateJobProgress(ctx, id, ports.ImportStatusFailed, 0, "", err.Error())
+		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
 		return nil, fmt.Errorf("close upload file: %w", err)
 	}
 
 	if fi, statErr := os.Stat(tmpPath); statErr == nil && fi.Size() > maxUploadBytes {
-		_ = m.store.UpdateJobProgress(ctx, id, ports.ImportStatusFailed, 0, "", "file exceeds maximum upload size")
+		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", "file exceeds maximum upload size")
 		return nil, ValidationError{Message: "file exceeds maximum upload size"}
 	}
 	if m.storage != nil {
 		if qErr := m.storage.CheckQuota(ctx, 0); qErr != nil {
-			_ = m.store.UpdateJobProgress(ctx, id, ports.ImportStatusFailed, 0, "", qErr.Error())
+			_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", qErr.Error())
 			return nil, qErr
 		}
 	}
 
+	stagedPath := tmpPath
 	if convertToMP3 {
-		_ = m.store.UpdateJobProgress(ctx, id, ports.ImportStatusConverting, 70, "", "")
-		tmpMP3 := filepath.Join(destDir, "."+id+".converted.mp3")
-		defer func() { _ = os.Remove(tmpMP3) }()
-		if _, err := m.runner.Output(ctx, "ffmpeg", "-y", "-i", tmpPath, "-vn", "-codec:a", "libmp3lame", "-qscale:a", "2", tmpMP3); err != nil {
-			_ = m.store.UpdateJobProgress(ctx, id, ports.ImportStatusFailed, 0, "", err.Error())
+		if err := m.store.UpdateJobProgress(ctx, id, ports.ImportStatusConverting, 70, "", ""); err != nil {
+			_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
+			return nil, err
+		}
+		stagedPath = filepath.Join(destDir, "."+id+".converted.mp3")
+		defer func() { _ = os.Remove(stagedPath) }()
+		if _, err := m.runner.Output(ctx, "ffmpeg", "-y", "-i", tmpPath, "-vn", "-codec:a", "libmp3lame", "-qscale:a", "2", stagedPath); err != nil {
+			_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
 			return nil, fmt.Errorf("convert to mp3: %w", err)
-		}
-		if err := os.Rename(tmpMP3, finalPath); err != nil {
-			_ = m.store.UpdateJobProgress(ctx, id, ports.ImportStatusFailed, 0, "", err.Error())
-			return nil, fmt.Errorf("finalize converted mp3: %w", err)
-		}
-	} else {
-		if err := os.Rename(tmpPath, finalPath); err != nil {
-			_ = m.store.UpdateJobProgress(ctx, id, ports.ImportStatusFailed, 0, "", err.Error())
-			return nil, fmt.Errorf("finalize uploaded file: %w", err)
 		}
 	}
 
-	relOut, _ := filepath.Rel(importDir, finalPath)
-	relOut = filepath.ToSlash(relOut)
-	if err := m.store.UpdateJobProgress(ctx, id, ports.ImportStatusCompleted, 100, relOut, ""); err != nil {
-		return nil, err
+	// Serialize finalization and cancellation so a cancelled upload cannot move
+	// its temporary file into the library after releasing its queue slot.
+	finalizeErr := func() error {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		finalPath := uniqueDestPath(destDir, safeStem, finalExt)
+		relOut, err := filepath.Rel(importDir, finalPath)
+		if err != nil {
+			return err
+		}
+		if err := os.Rename(stagedPath, finalPath); err != nil {
+			return fmt.Errorf("finalize uploaded file: %w", err)
+		}
+		return m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusCompleted, 100, filepath.ToSlash(relOut), "")
+	}()
+	if finalizeErr != nil {
+		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", finalizeErr.Error())
+		return nil, finalizeErr
 	}
 	m.scheduleScan()
 
@@ -530,6 +550,14 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 	}
 	if len(req.URLs) > maxYouTubeURLsBatch {
 		return nil, 0, ValidationError{Message: fmt.Sprintf("maximum %d URLs per batch", maxYouTubeURLsBatch)}
+	}
+
+	pending, err := m.store.CountPendingJobs(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	if pending >= ports.MaxPendingImports {
+		return nil, 0, ports.ErrImportQueueFull
 	}
 
 	batchID := sanitizeSegment(req.BatchID)
@@ -596,6 +624,9 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 							Status:       ports.ImportStatusQueued,
 							Progress:     0,
 						})
+						if len(jobs) > ports.MaxPendingImports {
+							return nil, 0, ports.ErrImportQueueFull
+						}
 						expandedCount++
 					}
 					continue
@@ -637,14 +668,14 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 
 // CancelJob cancels a queued or active job owned by userID.
 func (m *Manager) CancelJob(ctx context.Context, userID, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err := m.store.CancelJob(ctx, userID, id); err != nil {
 		return err
 	}
-	m.mu.Lock()
 	if cancel, ok := m.activeCancel[id]; ok {
 		cancel()
 	}
-	m.mu.Unlock()
 	return nil
 }
 

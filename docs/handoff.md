@@ -1,97 +1,86 @@
 # Handoff — Vibe Music (MyPop-music)
 
-- **Last Updated**: 2026-12-28 22:13+07:00
-- **Session ID**: `2026-12-28-799fb191`
+- **Last Updated**: 2026-12-29 09:18+07:00
+- **Session ID**: `2026-12-29-8aad20f6`
 - **Status**: `COMPLETED`
 
 ## 1. Thông tin dự án (Project Identity)
-- **Project**: Vibe Music (repo `MyPop-music`)
-- **Workspace Root**: `f:\Build\MyPop-music`
-- **Layout**: Single repo (Go backend + SolidJS/Vite SPA under `apps/web/`)
-- **Repositories**: `https://github.com/TranDucAnh3103/vibe-music.git` (`main`, HEAD `3a0a794`)
-- **Environment**: Windows 11 local dev + Docker Compose (`http://localhost:8080`); parallel workspace `f:\Build\MemoStack` is out of scope.
+
+- Vibe Music at `F:\Build\MyPop-music`, Go BFF + SQLite + Gonic, SolidJS/Vite PWA under `apps/web/`.
+- Windows/PowerShell local development. Kiri Docker Compose serves `http://localhost:8080`. Preserve existing worktree changes and avoid concurrent writes. `F:\Build\MemoStack` is out of scope.
 
 ## 2. Mục tiêu hiện tại (Current Objective)
-- Hoàn thiện cấu hình VPS Docker thống nhất dưới một thư mục root (`VPS_STORAGE_ROOT=/srv/vibe-music`), chính sách quota lưu trữ mặc định 10 GB chỉnh/tăng trực tiếp trong Admin Settings (có enforce 507 khi đầy), sửa toàn bộ lỗi CI/CD (`golangci-lint`, Vitest Node 26, E2E) và thiết lập tự động build/push multi-arch Docker image lên GHCR (`ghcr.io/tranducanh3103/vibe-music`).
+
+- Ready for user local QA at `http://localhost:8080` (mobile PWA 4G saver, EN/VI layout, P0–P3 features) and user decision on committing/pushing uncommitted working tree changes. `T-024` production deployment remains deferred until explicitly authorized.
 
 ## 3. Công việc đã hoàn thành (Completed)
-### T-001–T-020 — Phase 0–3 BaseCore, Brand SVGs & Full Music Streaming Product
-- **Status**: `COMPLETED`
-- **Evidence**: `VERIFIED` — committed & pushed at `53f8f1e` and `3a0a794`.
-- **Scope**: `backend/`, `apps/web/src/`, `infra/`, `.github/`, `tests/e2e/`.
-- **Result**: Full Go BFF + SQLite (`00001`–`00003`) + Gonic Subsonic v1.16.1 adapter + Auth/RBAC/CSRF + library/search/favorites/playlists/history APIs and SPA.
 
-### T-021 — Spotify Liquid Glass Rebuild & Demo Seed
-- **Status**: `COMPLETED`
-- **Evidence**: `VERIFIED` — `scripts/verify.ps1`, `unslop-anything`, `scripts/seed-demo.py`, Playwright `.playwright-artifacts/final/`.
-- **Scope**: 3-pane `100dvh` bento shell, OKLCH Liquid Glass (`ADR-0002`), GPU motion (`A1`–`A3`), demo seed (6 albums, 5 artists, 18 MP3s).
-- **Result**: Rebuilt Home/Library/Album/Artist/Search/Favorites/Playlists with scroll-snap shelves and Playwright QA.
-
-### T-022 — Spotify UX v2 Power Features & Pro Audio Engine
-- **Status**: `COMPLETED`
-- **Evidence**: `VERIFIED` — `scripts/verify.ps1`, Playwright `.playwright-artifacts/ux-final/`.
-- **Scope**: `playerContext.tsx`, `audioEq.ts`, `ambientTint.ts`, `NowPlayingSheet`, `NowPlayingSidebar`, `TrackContextMenu`, `CommandPalette`, `ShortcutsDialog`, `ToastContext`.
-- **Result**: Preloader, buffered scrub, auto-retry, Fisher-Yates shuffle, persistence, Sleep Timer, Speed, 3-band EQ, swipe gestures, `Ctrl+K`, drag-and-drop reorder.
-
-### T-025 — Mobile UX v3, 2-Stage Scroll Chrome & Music Import Engine (Files/Folder/YouTube MP3)
-- **Status**: `COMPLETED`
-- **Evidence**: `VERIFIED` — `scripts/verify.ps1` 10/10 PASS (10/10 Go pkgs, 9/9 Vitest 31/31), `unslop-anything` 58 files 0 unapproved violations, live Docker Alpine 3.21 (`uid=65532`, `yt-dlp 2025.03.31`, `ffmpeg 6.1.2`), Playwright `.playwright-artifacts/ux-v3-final/` exit 0 (11/11 probes).
-- **Scope**: `backend/migrations/00004_import_jobs.sql`, `backend/internal/ports/importer.go`, `backend/internal/platform/{sqlite/import_store*,importer/*,httpx/import_handlers.go,httpx/middleware.go}`, `backend/internal/config/config.go`, `backend/internal/app/app.go`, `infra/{docker/backend.Dockerfile,compose/docker-compose.yml}`, `apps/web/src/{lib/scrollChrome.ts,lib/audioEq.ts,components/{Button,ThemeToggle,Icons,CoverCollage,AudioVisualizer}.tsx,design-system/tokens.css,app/{App,Layout,HomePage}.tsx,features/{import/*,player/*,library/{TrackContextMenu,SearchPage,CommandPalette,LibraryPage}.tsx,playlists/PlaylistDetailPage.tsx},test/{scroll-chrome.test.ts,import-page.test.tsx}}`, `scripts/ui-qa-playwright.py`, `.unslop-anything/visits/2026-12-28-spotify-ux-v3-import-mobile.md`.
-- **Result**: Uniform 36px mobile header buttons, non-overlapping Quick Picks play buttons, mobile Edit order toggle, 2-stage progressive scroll hide (swipe 1 hides nav, swipe 2 hides header + shows bottom-right accent Scroll-to-Top FAB), full file/folder drag-and-drop + YouTube single/playlist/multi-URL MP3 queue with auto Gonic scan, 2×2 playlist collage, spectrum visualizer, crossfade (`0/2/4/6s`), Track Radio, Recent Searches, and Daily Mix.
-
-### T-026 — Unified VPS Root Storage, 10 GB Quota Policy & Automated GHCR CI/CD
-- **Status**: `COMPLETED`
-- **Evidence**: `VERIFIED` — `go vet`, 11/11 Go pkgs, `CGO_ENABLED=0 go build`, `golangci-lint:v2.16.0` (0 issues via Docker), `tsc --noEmit`, `eslint .`, 10/10 Vitest suites (32/32), `vite build` (300.75 kB JS / 68.50 kB CSS), 5× `docker compose config`.
-- **Scope**: `backend/migrations/00005_storage_settings.sql`, `backend/internal/ports/{storage.go,importer.go}`, `backend/internal/platform/{storage/*,sqlite/storage_store*,importer/*,httpx/storage_handlers.go,httpx/import_handlers.go}`, `backend/internal/config/config.go`, `backend/internal/app/{app,app_test}.go`, `backend/` lint cleanup (`errcheck`, `bodyclose`, `sqlclosecheck`, `noctx`, `ineffassign`, `staticcheck`), `apps/web/src/features/{settings/*,import/*}`, `apps/web/src/test/{setup.ts,admin-storage.test.tsx,music.test.tsx}`, `infra/{docker/backend.Dockerfile,compose/docker-compose.yml,compose/docker-compose.vps.yml}`, `scripts/{init-vps-storage.sh,verify.ps1}`, `.env.example`, `.github/workflows/ci.yml`, `tests/e2e/smoke.spec.ts`.
-- **Result**: Default 10 GiB shared quota enforced on uploads/YouTube imports (HTTP 507), editable/expandable live in Admin Settings with derived VPS paths & copyable `.env`, standalone VPS Compose pulling GHCR image, and CI/CD publishing multi-arch images to `ghcr.io/tranducanh3103/vibe-music`.
-
-### T-023 — Commit, Push & Verify Live GHCR CI/CD
-- **Status**: `COMPLETED`
-- **Evidence**: `VERIFIED` — GitHub Actions run `52321549388` (`https://github.com/TranDucAnh3103/vibe-music/actions/runs/52321549388`) on commit `3967585`: **4/4 jobs `success`** (`Backend (Go 1.27.5)` 28s, `Frontend (Node 26.15.1 / pnpm 10.34.10)` 34s, `Playwright Smoke E2E` 5m3s, `Docker Compose & GHCR Image` 2m3s). Multi-arch image published: `ghcr.io/tranducanh3103/vibe-music:latest` & `ghcr.io/tranducanh3103/vibe-music:sha-3967585` (digest `sha256:66538b5409cb57c497b97c0ea82be28654103c454a5a18bf893ac220c5fe9b20`).
+- **`T-001`–`T-023`, `T-025`–`T-026` (committed & green CI):** Base streaming product, brand kit, Liquid Glass UI, import engine, unified VPS Compose (`infra/compose/docker-compose.vps.yml`), bootstrap script (`scripts/init-vps-storage.sh`), SQLite `00005_storage_settings.sql` (`10 GiB` default quota, HTTP `507`), and automated multi-arch GHCR CI/CD. Run `52321549388` (4/4 jobs `SUCCESS`) on `3967585` published `ghcr.io/tranducanh3103/vibe-music:latest` / `sha-3967585` (`sha256:66538b5409cb57c497b97c0ea82be28654103c454a5a18bf893ac220c5fe9b20`).
+- **Codex P0–P3 local features (uncommitted worktree):** Accent-insensitive EN/VI search, retained filters/scroll, reconnect/resume, 50-item import queue, saved collections, playlist bulk edit/undo/M3U, listening history/Daily Mix/autoplay, lyrics/resume, offline albums/playlists, family playlist permissions, Gonic library ACL, remote playback/handoff, spoken content, OTP/reset via local SMTP, migrations through `00012`, and desktop gapless playback.
+- **`T-027` — Mobile PWA gapless, weak-4G data saver & EN/VI single-row controls (`VERIFIED` locally):**
+  - Fixed `apps/web/src/features/player/playerContext.tsx:418` (`updateDataSaver(false)` → `updateStreamingPreference('auto')` in unauthenticated reset).
+  - Fixed `apps/web/src/features/player/playerContext.tsx:546,580`: moved `clearPreloader()` for compact/saver playback from transient `watchBuffer()` into `scheduleRetry()` so transient `waiting`/seek events preserve buffered `two?quality=saver` (`warmup.canWarm()` still gates new downloads while `isBuffering()` is true).
+  - Updated gitignored `.agent-state/mobile-pwa-4g-qa.py` (`Accept-Ranges: bytes`/HTTP `206`, `.language-select select`, `/search?q=test`, single `bytes=0-` initial fetch check with `MEDIA COUNT: 2`, `<= 44px` single-line check allowing `52x52px` primary `Play all`).
+  - Rebuilt local Kiri Docker (`mypop-backend` `Healthy`, serving `index-CQrkbfCz.js`) and passed all 5 Playwright QA suites (emulated PWA/3G, EN/VI at `320–440px`, WAV/MP3/fallback gapless, unauthenticated `/login`).
 
 ## 4. Đang làm dở (In Progress)
+
 Không có.
 
 ## 5. Chờ thực hiện / Chờ xác minh (Pending)
 
 ### T-024 — Target Server Production Deployment
+
 - **Status**: `PENDING`
-- **Goal**: Triển khai Vibe Music lên máy chủ đích với hardening đầy đủ và benchmark RAM thực tế.
-- **Scope**: Target host Linux (Docker Compose, reverse proxy, Gonic service account, backups, `bootstrap-admin`).
-- **Next action**: Kiểm tra `uname -m`, local disk, cấu hình reverse proxy, xoay tài khoản Gonic, chạy `bootstrap-admin`, benchmark cgroup v2 + PSI.
-- **Acceptance criteria**: Container chạy với `read_only: true`, `cap_drop: [ALL]`, non-root UID `65532:65532`, backup subcommand verified, RAM trong ngân sách 3.5 GB.
-- **Evidence**: `NOT_VERIFIED` — chưa triển khai máy chủ đích.
+- **Goal**: Deploy to the target Linux host with hardening, backups and actual cgroup v2 RAM/PSI measurement.
+- **Scope**: Linux Docker Compose (`infra/compose/docker-compose.vps.yml`), reverse proxy, Gonic service account, SQLite backups and bootstrap.
+- **Current result**: Standalone VPS Compose, bootstrap script and multi-arch GHCR image are ready; no deployment executed yet.
+- **Next action**: Wait for explicit production authorization before acting.
+- **Acceptance criteria**: `read_only: true`, `cap_drop: [ALL]`, UID `65532:65532`, verified backup, <= 3.5 GB RAM.
+- **Evidence**: `NOT_VERIFIED` — no deployment to target.
 
 ## 6. Trở ngại (Blockers)
-Không có.
+
+- Không có blocker kỹ thuật cục bộ.
+- Chưa xác minh trên thiết bị thật (`NOT_VERIFIED`): iOS Safari / Android Chrome PWA vật lý, mạng 4G nhà mạng thực tế, phần cứng Cast và máy chủ Linux đích (`T-024`). Native fallback vẫn có thể có khoảng lặng ngắn trên thiết bị thật.
 
 ## 7. File đã thay đổi (Changed Files)
-- Backend & Infra (uncommitted): `backend/migrations/00004_import_jobs.sql`, `backend/internal/ports/importer.go`, `backend/internal/platform/{sqlite/import_store*,importer/*,httpx/import_handlers.go,httpx/middleware.go,httpx/httpx_test.go}`, `backend/internal/config/config.go`, `backend/internal/app/{app,app_test}.go`, `infra/docker/backend.Dockerfile`, `infra/compose/docker-compose.yml`.
-- Frontend & QA (uncommitted): `apps/web/src/**`, `tests/e2e/smoke.spec.ts`, `.gitignore`, `.unslop-anything/{chart.md,visits/*}`, `scripts/{seed-demo.py,ui-qa-playwright.py}`, `docs/{handoff.md,memory.md,sessions/2026-12-28-799fb191.md}`.
+
+- T-027 fixes: `apps/web/src/features/player/playerContext.tsx` (lines 418, 546, 580); gitignored scratch `.agent-state/mobile-pwa-4g-qa.py`.
+- Continuity: `docs/handoff.md`, `docs/memory.md`, `docs/sessions/2026-12-29-8aad20f6.md`.
+- Codex P0–P3 uncommitted work across `apps/web/`, `backend/` (incl. migrations through `00012`), and `docs/product-roadmap.md` (146 total uncommitted entries — preserve unrelated edits).
 
 ## 8. Trạng thái Git & Môi trường (Git & Environment)
+
 | Repo | Branch | HEAD | Sync / Tag | Working Tree |
 | :--- | :--- | :--- | :--- | :--- |
-| `.` | `main` | `3967585` | `origin/main` | `clean` (CI run `52321549388` 4/4 PASS, GHCR image published) |
+| `.` | `main` | `ec0fcef` | `origin/main` | dirty (146 changes: P0–P3 + T-027, uncommitted) |
 
-- **Discrepancies**: Uncommitted local changes are verified work awaiting explicit approval (`T-023`).
-- **Runtime / Services**: Live Docker Compose at `http://localhost:8080` (`mypop-backend` healthy, `alpine:3.21`, `uid=65532`, `yt-dlp 2025.03.31`, `ffmpeg 6.1.2`, `read_only: true`, `cap_drop: [ALL]`, `/music:rw` backend / `:ro` Gonic). Always pass `--env-file f:\Build\MyPop-music\.env` when invoking `docker compose`.
+- Running `mypop-backend` container is `Healthy` on `http://localhost:8080` (`/healthz` -> `200 {"status":"ok"}`), serving bundle `index-CQrkbfCz.js`; `mypop-gonic` is `Up` on `media_internal`.
+- Local Compose uses Kiri Docker with existing SMTP override `.agent-state/docker-compose.auth.local.yml` (path reference only, zero secrets). No Git writes, production deployment or volume resets performed.
 
 ## 9. Bằng chứng xác minh (Verification)
-- `VERIFIED`: `scripts/verify.ps1` — 10/10 runnable checks PASS (`go vet`, 10/10 Go pkgs, `CGO_ENABLED=0 go build`, `tsc --noEmit`, `eslint .`, 9/9 Vitest suites / 31 tests, `vite build` 290.06 kB JS / 67.96 kB CSS / PWA 359.85 KiB, 3× `docker compose config`).
-- `VERIFIED`: `unslop-anything/scripts/detect.js` (`apps/web/src`, 58 files) — 0 unapproved violations (only 2 documented `chart.md` Keep exceptions).
-- `VERIFIED`: Playwright `.playwright-artifacts/ux-v3-final/` — exit 0, 11/11 probes, `page_errors=0`, `failed_requests=0`, `overflows=0`, `broken_images=0`, uniform `[36,36,36,36,36]` mobile header buttons, 2-stage scroll chrome + Scroll-to-Top FAB verified visually and programmatically, live MP3 upload verified (and QA temp file cleaned).
-- `REPORTED`: None.
-- `NOT_VERIFIED`: `golangci-lint`, `govulncheck`, `CGO_ENABLED=1 go test -race` (CI Linux only); live YouTube network download test (unit-tested with mock runner; `yt-dlp` binary verified present in container); target host cgroup v2 RAM/PSI benchmark.
+
+- `PASS` `apps/web`: `pnpm run typecheck`, `pnpm run lint`, `pnpm run test` (`14/14` files, `48/48` tests), `pnpm run build` (`index-CQrkbfCz.js`, `480.84 kB` JS / `85.09 kB` CSS / PWA `709.59 KiB`).
+- `PASS` Docker: Kiri Compose rebuild `mypop-backend` `Healthy`, `/healthz` `200 {"status":"ok"}`.
+- `PASS` Playwright QA vs `http://localhost:8080`: `mobile-pwa-4g-qa.py` (emulated standalone PWA/3G, `MEDIA COUNT: 2`, single `bytes=0-` for `two?quality=saver`, tail `bytes=557056-`, persisted `original` override, EN/VI single-row checks at `320/360/390/440px`), `gapless-qa.py` (`[0, 0]` silent samples), `gapless-mp3-qa.py`, `gapless-fallback-qa.py`, unauthenticated `/login`.
+- `NOT_VERIFIED`: Physical iOS/Android PWA, real carrier 4G, Cast hardware, target Linux VPS (`T-024`).
 
 ## 10. Hành động tiếp theo (Next Actions)
-1. Chờ người dùng kiểm tra `http://localhost:8080` (đặc biệt trên mobile + trang `/import`) và phê duyệt commit/push (`T-023`) hoặc yêu cầu tiếp theo (`T-024`).
-2. Không tự ý sửa `AGENTS.md`, `docs/decisions.md`, `docs/adr/*`, hay `f:\Build\MemoStack`.
+
+1. Await user testing feedback on `http://localhost:8080` (desktop/mobile PWA, 4G saver, EN↔VI, P0–P3).
+2. Only after explicit user approval, review and commit/push the uncommitted P0–P3 + `T-027` changes (exclude `.agent-state/` and `.env`) and monitor CI/GHCR.
+3. Keep `T-024` (Linux VPS deployment + cgroup v2/PSI benchmark) pending until explicitly authorized.
 
 ## 11. Hướng dẫn tiếp tục (Resume Instructions)
-- Tuân thủ Once-Per-Session Bootstrap & Lazy Loading trong `AGENTS.md`.
-- Khi chạy lại Docker Compose local, luôn kèm `--env-file f:\Build\MyPop-music\.env`.
+
+- Bootstrap once in a new scope using `AGENTS.md`. Reconcile live Git, preserve working changes, and keep tool outputs secret-free.
+- Local backend rebuild (PowerShell 5.1): prepend `C:\Users\trand\AppData\Local\Kiri\bin` to `PATH`, set `$ErrorActionPreference = "Continue"` and `$env:MYPOP_IMAGE = "compose-backend"`, then run `kiri.exe compose -p compose --env-file F:/Build/MyPop-music/.env -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.dev.yml -f .agent-state/docker-compose.auth.local.yml up -d --build --no-deps --pull never --wait --wait-timeout 90 backend`.
+- Respect single-writer paths and SQLite/Gonic guardrails in `AGENTS.md`. No stage, commit, push, production deploy or destructive ops without explicit approval.
 
 ## 12. Phiên gần đây (Recent Sessions)
-- `2026-12-28-799fb191.md` — 2026-12-28 — Phase 2–3, Spotify × Liquid Glass, UX v2, Mobile UX v3, 2-stage scroll chrome & Music Import Engine.
-- `2026-12-28-phase1-closure.md` — 2026-12-28 — Phase 1 architecture adjudication closure.
+
+- `2026-12-29-8aad20f6.md` — T-026 VPS/GHCR CI green (`52321549388`) and T-027 completion & Playwright/Docker QA.
+- `2026-12-29-01a2bd2e.md` — Codex P1–P3, desktop gapless, partial mobile PWA increment.
+- `2026-12-28-799fb191.md` — Phase 2–3, UX v2/v3 and import engine.
+- `2026-12-28-phase1-closure.md` — Phase 1 architecture closure.

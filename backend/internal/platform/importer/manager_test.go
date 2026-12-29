@@ -63,6 +63,19 @@ func (f *fakeImportStore) ListJobs(_ context.Context, userID string, _ int) ([]p
 	return out, nil
 }
 
+func (f *fakeImportStore) CountPendingJobs(_ context.Context) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	count := 0
+	for _, job := range f.jobs {
+		switch job.Status {
+		case ports.ImportStatusQueued, ports.ImportStatusDownloading, ports.ImportStatusConverting, ports.ImportStatusScanning:
+			count++
+		}
+	}
+	return count, nil
+}
+
 func (f *fakeImportStore) NextQueuedJob(_ context.Context) (*ports.ImportJob, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -1,19 +1,30 @@
+import { createRemoteReceiver } from './remotePlayback';
+import { offlineTrack } from '../playlists/offlineDownloads';
+import { createResumeSync } from './resumeSync';
+import { relatedTracks } from '../library/relatedTracks';
+import { MAX_SLEEP_MINUTES } from './playerTypes';
 import {
+  batch,
   createContext,
   createEffect,
   createSignal,
   onCleanup,
   onMount,
   useContext,
+  untrack,
   type Accessor,
   type JSX,
 } from 'solid-js';
 import { useToast } from '../../components/ToastContext';
 import { applyAmbientTintFromUrl, clearAmbientTint } from '../../lib/ambientTint';
-import { applyEqPreset, resumeEqContext, type EqPreset } from '../../lib/audioEq';
+import { applyEqPreset, disconnectAudioSource, getDecodedAudioOutput, resumeEqContext, setNormalization, updateNormalization, type EqPreset } from '../../lib/audioEq';
+import { canDecodeGapless, createGaplessPlayback, decodeGapless } from './gaplessPlayback';
+import { playbackConnection, playbackNetwork, shouldWarmNext, streamQuality, type StreamingPreference, type StreamQuality } from './playbackNetwork';
 import { useAuth } from '../auth/authContext';
-import { coverArtUrl, streamTrackUrl } from '../library/libraryApi';
+import { coverArtUrl, fetchTrack, streamTrackUrl } from '../library/libraryApi';
+import { t, t as translate } from '../../lib/i18n';
 import { useMusicData } from '../library/musicDataContext';
+import { createAudioWarmup, releaseAudio } from './audioWarmup';
 import { recordPlay } from '../playlists/playlistsApi';
 import type {
   CrossfadeSeconds,
@@ -29,6 +40,8 @@ export interface PlayerContextValue {
   currentTrack: Accessor<PlayableTrack | null>;
   isPlaying: Accessor<boolean>;
   isBuffering: Accessor<boolean>;
+  playRequested: Accessor<boolean>;
+  playbackStatus: Accessor<string | null>;
   currentTime: Accessor<number>;
   bufferedTime: Accessor<number>;
   duration: Accessor<number>;
@@ -36,6 +49,18 @@ export interface PlayerContextValue {
   muted: Accessor<boolean>;
   shuffle: Accessor<boolean>;
   repeat: Accessor<RepeatMode>;
+  autoplay: Accessor<boolean>;
+  remoteEnabled: Accessor<boolean>;
+  setRemoteEnabled: (enabled: boolean) => void;
+  remoteId: Accessor<string | undefined>;
+  remoteError: Accessor<boolean>;
+  cast: () => Promise<void>;
+  streamingPreference: Accessor<StreamingPreference>;
+  streamingQuality: Accessor<StreamQuality>;
+  normalizeAudio: Accessor<boolean>;
+  setStreamingPreference: (preference: StreamingPreference) => void;
+  setNormalizeAudio: (enabled: boolean) => void;
+  setAutoplay: (enabled: boolean) => void;
   playbackRate: Accessor<number>;
   eqPreset: Accessor<EqPreset>;
   crossfadeSec: Accessor<CrossfadeSeconds>;
@@ -51,7 +76,8 @@ export interface PlayerContextValue {
   setRightSidebarTab: (tab: RightSidebarTab) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
-  playTrack: (track: PlayableTrack, newQueue?: PlayableTrack[]) => void;
+  warmCollection: (ids: readonly string[]) => () => void;
+  playTrack: (track: PlayableTrack, newQueue?: PlayableTrack[], fromSeconds?: number) => void;
   playQueueAt: (index: number) => void;
   togglePlayPause: () => void;
   next: () => void;
@@ -88,10 +114,16 @@ interface PersistedPlayerState {
   playbackRate: number;
   eqPreset: EqPreset;
   crossfadeSec?: CrossfadeSeconds;
+  autoplay?: boolean;
+  dataSaver?: boolean;
+  streamingPreference?: StreamingPreference;
+  normalizeAudio?: boolean;
+  savedAt?: number;
 }
 
 const STORAGE_PREFIX = 'vibe-player-state:';
-const MAX_RETRY_ATTEMPTS = 2;
+const RETRY_DELAYS_MS = [800, 1800, 4000, 8000] as const;
+const BUFFER_TIMEOUT_MS = 8000;
 
 const PlayerContext = createContext<PlayerContextValue>();
 
@@ -110,12 +142,21 @@ export function PlayerProvider(props: { children: JSX.Element }) {
   const auth = useAuth();
   const musicData = useMusicData();
   const toast = useToast();
+  const resumeSync = createResumeSync();
+  let maySyncPlayback = false;
 
   const [queue, setQueue] = createSignal<PlayableTrack[]>([]);
   const [originalQueue, setOriginalQueue] = createSignal<PlayableTrack[]>([]);
   const [currentIndex, setCurrentIndex] = createSignal(-1);
   const [isPlaying, setIsPlaying] = createSignal(false);
   const [isBuffering, setIsBuffering] = createSignal(false);
+  const [playRequested, setPlayRequested] = createSignal(false);
+  const [recovery, setRecovery] = createSignal<'offline' | 'retrying' | null>(null);
+  const playbackStatus = () => {
+    if (recovery() === 'offline') return t('uiOfflinePlaybackWillResumeWhenYou');
+    if (recovery() === 'retrying') return t('uiReconnecting');
+    return isBuffering() ? t('uiBuffering') : null;
+  };
   const [currentTime, setCurrentTime] = createSignal(0);
   const [bufferedTime, setBufferedTime] = createSignal(0);
   const [duration, setDuration] = createSignal(0);
@@ -125,6 +166,14 @@ export function PlayerProvider(props: { children: JSX.Element }) {
   const [repeat, setRepeat] = createSignal<RepeatMode>('off');
   const [playbackRate, setPlaybackRateSignal] = createSignal(1);
   const [eqPreset, setEqPresetSignal] = createSignal<EqPreset>('flat');
+  const [streamingPreference, updateStreamingPreference] = createSignal<StreamingPreference>('auto');
+  const [network, setNetwork] = createSignal(playbackNetwork(undefined, false, false));
+  const streamingQuality = () => streamQuality(streamingPreference(), network().metered);
+  const dataSaver = () => streamingQuality() === 'saver';
+  const [normalizeAudio, updateNormalizeAudio] = createSignal(false);
+  let saverFallback = false;
+  let activeStreamQuality: StreamQuality = 'original';
+  const [autoplay, updateAutoplay] = createSignal(false);
   const [crossfadeSec, setCrossfadeSecSignal] = createSignal<CrossfadeSeconds>(0);
   const [sleepTimerMode, setSleepTimerMode] = createSignal<SleepTimerMode>('off');
   const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = createSignal<number | null>(null);
@@ -136,16 +185,43 @@ export function PlayerProvider(props: { children: JSX.Element }) {
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
 
   let audio: HTMLAudioElement | undefined;
-  let preloadAudio: HTMLAudioElement | undefined;
-  let preloadedTrackId = '';
+  let gapless: ReturnType<typeof createGaplessPlayback> | undefined;
+  let gaplessStartup: AbortController | undefined;
+  let pausedBuffer: { id: string; buffer: AudioBuffer } | undefined;
+  let decodedNext: { id: string; buffer: AudioBuffer } | undefined;
+  let streamingDecode: { id: string; controller: AbortController } | undefined;
+  let onDecodedEnd: () => void;
+  const [gaplessRevision, setGaplessRevision] = createSignal(0);
+
+  const stopGapless = () => {
+    gaplessStartup?.abort();
+    gaplessStartup = undefined;
+    streamingDecode?.controller.abort();
+    streamingDecode = undefined;
+    gapless?.stop();
+    decodedNext = undefined;
+    setGaplessRevision(0);
+  };
+
+  const applyVolume = (level: number) => {
+    if (audio) audio.volume = level;
+    gapless?.setVolume(level);
+  };
+  let bindAudioEvents: (element: HTMLAudioElement) => () => void;
+  let unbindAudioEvents: (() => void) | undefined;
   let playSeq = 0;
   let retryCount = 0;
   let retryTimer: number | undefined;
-  let fadeInTimer: number | undefined;
+  let bufferTimer: number | undefined;
+  let pendingSeek: number | undefined;
   let sleepInterval: number | undefined;
-  let sleepPreFadeVolume = 0.85;
+  let sleepTimeout: number | undefined;
+  let sleepDeadline = 0;
+  let pausedBySleep = false;
   let lastSavedAt = 0;
-  let lastRecordedTrackKey = '';
+  let historyRecorded = false;
+  let listenedSeconds = 0;
+  let lastListeningPosition: number | undefined;
   let restoredForUserId = '';
   let dismissedSnapshot: {
     queue: PlayableTrack[];
@@ -166,14 +242,15 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     return q[idx] ?? null;
   };
 
-  const nextUpTrack = (): PlayableTrack | null => {
+  const nextQueueIndex = () => {
     const q = queue();
     const idx = currentIndex();
-    if (q.length === 0 || idx < 0) return null;
-    if (idx + 1 < q.length) return q[idx + 1] ?? null;
-    if (repeat() === 'all' && q.length > 1) return q[0] ?? null;
-    return null;
+    if (q.length === 0 || idx < 0) return -1;
+    if (repeat() === 'one') return idx;
+    if (idx + 1 < q.length) return idx + 1;
+    return repeat() === 'all' ? 0 : -1;
   };
+  const nextUpTrack = (): PlayableTrack | null => queue()[nextQueueIndex()] ?? null;
 
   const clearRetryTimer = () => {
     if (retryTimer !== undefined) {
@@ -182,30 +259,33 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     }
   };
 
-  const clearPreloader = () => {
-    if (preloadAudio) {
-      preloadAudio.removeAttribute('src');
-      try {
-        preloadAudio.load();
-      } catch {
-        // Ignore jsdom quirks.
-      }
-    }
-    preloadedTrackId = '';
+  const clearBufferTimer = () => {
+    window.clearTimeout(bufferTimer);
+    bufferTimer = undefined;
   };
 
+  const clearRecovery = () => {
+    clearRetryTimer();
+    clearBufferTimer();
+    setRecovery(null);
+  };
+
+  const warmup = createAudioWarmup(
+    () => auth.status() === 'authenticated' && navigator.onLine && !isBuffering() &&
+      (document.visibilityState !== 'hidden' || (network().compact && isPlaying())),
+    () => currentTrack()?.id,
+  );
+  const clearPreloader = () => warmup.setNext();
   const maybePreloadNext = () => {
-    const nxt = nextUpTrack();
-    if (!nxt || !preloadAudio || auth.status() !== 'authenticated') return;
-    if (preloadedTrackId === nxt.id) return;
-    preloadedTrackId = nxt.id;
-    preloadAudio.src = streamTrackUrl(nxt.id);
-    try {
-      preloadAudio.load();
-    } catch {
-      // Non-fatal preloading failure.
+    const compact = network().compact || dataSaver();
+    if (isPlaying() && shouldWarmNext(duration() - currentTime(), bufferedTime() - currentTime(), compact)) {
+      warmup.setNext(nextUpTrack()?.id, streamingQuality(), compact);
     }
   };
+
+  createEffect(() => {
+    if (auth.status() === 'authenticated' && !isBuffering()) untrack(warmup.pump);
+  });
 
   const saveState = (force = false) => {
     const key = storageKey();
@@ -226,6 +306,10 @@ export function PlayerProvider(props: { children: JSX.Element }) {
         playbackRate: playbackRate(),
         eqPreset: eqPreset(),
         crossfadeSec: crossfadeSec(),
+        autoplay: autoplay(),
+        streamingPreference: streamingPreference(),
+        normalizeAudio: normalizeAudio(),
+        savedAt: now,
       };
       localStorage.setItem(key, JSON.stringify(payload));
     } catch {
@@ -238,17 +322,61 @@ export function PlayerProvider(props: { children: JSX.Element }) {
       window.clearInterval(sleepInterval);
       sleepInterval = undefined;
     }
-    if (restoreVol && audio) {
-      audio.volume = muted() ? 0 : sleepPreFadeVolume;
-    }
+    window.clearTimeout(sleepTimeout);
+    sleepTimeout = undefined;
+    sleepDeadline = 0;
+    if (restoreVol) applyVolume(muted() ? 0 : volume());
     setSleepTimerMode('off');
     setSleepTimerRemainingSec(null);
   };
 
+  let outgoing: HTMLAudioElement | undefined;
+  let overlapTimer: number | undefined;
+  let overlapDuration = 0;
+  const stopOverlap = () => {
+    window.clearInterval(overlapTimer);
+    overlapTimer = undefined;
+    if (outgoing) {
+      disconnectAudioSource(outgoing);
+      releaseAudio(outgoing);
+    }
+    outgoing = undefined;
+  };
+
+  const fadeOverlap = () => {
+    if (!outgoing || !audio || overlapTimer !== undefined) return;
+    const from = outgoing;
+    const to = audio;
+    const started = performance.now();
+    overlapTimer = window.setInterval(() => {
+      const progress = Math.min(1, (performance.now() - started) / overlapDuration);
+      const level = muted() ? 0 : volume();
+      from.volume = Math.cos(progress * Math.PI / 2) * level;
+      to.volume = Math.sin(progress * Math.PI / 2) * level;
+      if (progress >= 1 || from.ended) {
+        to.volume = level;
+        stopOverlap();
+      }
+    }, 30);
+  };
+
+  let offlineSource: string | undefined;
+  const releaseOfflineSource = () => {
+    if (offlineSource) URL.revokeObjectURL(offlineSource);
+    offlineSource = undefined;
+  };
+
   const resetPlayer = (clearStorage = false) => {
+    stopGapless();
+    pausedBuffer = undefined;
+    stopOverlap();
+    releaseOfflineSource();
     playSeq++;
-    clearRetryTimer();
-    clearPreloader();
+    pausedBySleep = false;
+    setPlayRequested(false);
+    pendingSeek = undefined;
+    clearRecovery();
+    warmup.clear();
     clearSleepTimer(false);
     clearAmbientTint();
     if (clearStorage) {
@@ -275,7 +403,9 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     setBufferedTime(0);
     setDuration(0);
     setPlaybackError(null);
-    lastRecordedTrackKey = '';
+    historyRecorded = false;
+    listenedSeconds = 0;
+    lastListeningPosition = undefined;
   };
 
   // Restore persisted player state per authenticated user (never auto-plays).
@@ -284,17 +414,43 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     const user = auth.user();
     if (status === 'unauthenticated') {
       restoredForUserId = '';
+      updateAutoplay(false);
+      updateStreamingPreference('auto');
+      updateNormalizeAudio(false);
+      setNormalization(undefined, false);
+      maySyncPlayback = false;
+      resumeSync.close();
       dismissedSnapshot = null;
       resetPlayer(false);
       return;
     }
     if (status === 'authenticated' && user && restoredForUserId !== user.id) {
       restoredForUserId = user.id;
+      let localSavedAt = 0;
+      const seqAtRestore = playSeq;
+      void resumeSync.open(user.id).then((remote) => {
+        if (!remote || auth.user()?.id !== user.id || playSeq !== seqAtRestore || playRequested()
+          || Date.parse(remote.updated_at) <= localSavedAt) return;
+        const track: PlayableTrack = { ...remote.track, id: remote.track.track_id };
+        const existing = queue().findIndex((entry) => entry.id === track.id);
+        if (existing < 0) {
+          setQueue([track]);
+          setOriginalQueue([track]);
+        }
+        setCurrentIndex(existing < 0 ? 0 : existing);
+        setDuration(track.duration_sec || 0);
+        setCurrentTime(Math.max(0, remote.position_sec));
+      });
       if (typeof localStorage === 'undefined') return;
       try {
         const raw = localStorage.getItem(`${STORAGE_PREFIX}${user.id}`);
         if (!raw) return;
         const parsed = JSON.parse(raw) as Partial<PersistedPlayerState>;
+        localSavedAt = parsed.savedAt ?? 0;
+        updateAutoplay(parsed.autoplay === true);
+        updateStreamingPreference(parsed.streamingPreference === 'original' || parsed.streamingPreference === 'saver'
+          ? parsed.streamingPreference : parsed.dataSaver === true ? 'saver' : 'auto');
+        updateNormalizeAudio(parsed.normalizeAudio === true);
         if (typeof parsed.volume === 'number') setVolumeSignal(Math.max(0, Math.min(1, parsed.volume)));
         if (typeof parsed.muted === 'boolean') setMuted(parsed.muted);
         if (typeof parsed.shuffle === 'boolean') setShuffle(parsed.shuffle);
@@ -366,105 +522,341 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     }
   };
 
-  const startTrack = (track: PlayableTrack, resumeAtSec = 0, isRetry = false) => {
-    const seq = ++playSeq;
-    clearRetryTimer();
-    if (!isRetry) {
-      retryCount = 0;
-      setCurrentTime(resumeAtSec);
-      setBufferedTime(0);
-    }
-    setPlaybackError(null);
-    setDuration(track.duration_sec || 0);
-    updateMediaSession(track);
-    applyAmbientTintFromUrl(coverArtUrl(track.cover_art_id, 128));
-    clearPreloader();
-
-    if (!audio) return;
-    audio.src = streamTrackUrl(track.id);
-    if (fadeInTimer !== undefined) {
-      window.clearInterval(fadeInTimer);
-      fadeInTimer = undefined;
-    }
-    const targetVol = muted() ? 0 : volume();
-    const fadeSec = crossfadeSec();
-    if (!isRetry && fadeSec > 0 && targetVol > 0 && resumeAtSec === 0) {
-      audio.volume = 0.05 * targetVol;
-      let step = 0;
-      const steps = 12;
-      fadeInTimer = window.setInterval(() => {
-        step += 1;
-        if (!audio || seq !== playSeq) {
-          if (fadeInTimer !== undefined) window.clearInterval(fadeInTimer);
-          fadeInTimer = undefined;
-          return;
-        }
-        audio.volume = Math.min(targetVol, targetVol * (step / steps));
-        if (step >= steps) {
-          if (fadeInTimer !== undefined) window.clearInterval(fadeInTimer);
-          fadeInTimer = undefined;
-        }
-      }, Math.max(40, Math.round((fadeSec * 450) / steps)));
-    } else {
-      audio.volume = targetVol;
-    }
-    audio.playbackRate = playbackRate();
-    applyEqPreset(audio, eqPreset());
-    resumeEqContext();
-
-    if (resumeAtSec > 0) {
-      const seekOnReady = () => {
-        if (seq !== playSeq || !audio) return;
-        try {
-          audio.currentTime = resumeAtSec;
-        } catch {
-          // Ignore seek before metadata ready.
-        }
-      };
-      audio.addEventListener('loadedmetadata', seekOnReady, { once: true });
-    }
-
-    setIsBuffering(true);
-    const playPromise = audio.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch((err: unknown) => {
-        if (seq !== playSeq) return;
-        setIsBuffering(false);
-        setIsPlaying(false);
-        if (err instanceof Error && err.name === 'NotAllowedError') {
-          setPlaybackError('Playback blocked by browser. Press Play to continue.');
-        } else if (err instanceof Error && err.name !== 'AbortError') {
-          setPlaybackError('Unable to play this track right now.');
-        }
-      });
-    }
-
+  const stopOnPlaybackError = (message: string) => {
+    stopOverlap();
+    setPlayRequested(false);
+    clearRecovery();
+    setIsBuffering(false);
+    setIsPlaying(false);
+    setPlaybackError(message);
     saveState(true);
+  };
 
-    if (!isRetry) {
-      const csrf = auth.csrfToken();
-      const recordKey = `${track.id}-${Date.now()}`;
-      if (csrf && lastRecordedTrackKey !== recordKey) {
-        lastRecordedTrackKey = recordKey;
-        void recordPlay(
-          {
-            track_id: track.id,
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            album_id: track.album_id,
-            cover_art_id: track.cover_art_id,
-            duration_sec: track.duration_sec,
-          },
-          csrf,
-        ).catch(() => {
-          // Non-fatal history tracking failure.
-        });
+  const waitForConnection = () => {
+    clearRetryTimer();
+    clearBufferTimer();
+    setRecovery('offline');
+    setIsPlaying(false);
+    setIsBuffering(true);
+    setPlaybackError(null);
+    saveState(true);
+  };
+
+  const scheduleRetry = () => {
+    if (!playRequested() || !currentTrack()) return;
+    clearBufferTimer();
+    if (network().compact || dataSaver()) clearPreloader();
+    if (!navigator.onLine) {
+      waitForConnection();
+      return;
+    }
+    if (retryTimer !== undefined) return;
+    const delay = RETRY_DELAYS_MS[retryCount];
+    if (delay === undefined) {
+      stopOnPlaybackError('Playback could not reconnect. Retry to continue from this position.');
+      return;
+    }
+    setRecovery('retrying');
+    setIsBuffering(true);
+    setIsPlaying(false);
+    saveState(true);
+    const seq = playSeq;
+    retryTimer = window.setTimeout(() => {
+      retryTimer = undefined;
+      const track = currentTrack();
+      if (!track || !playRequested() || seq !== playSeq) return;
+      if (!navigator.onLine) {
+        waitForConnection();
+        return;
       }
+      retryCount++;
+      startTrack(track, currentTime(), true);
+    }, delay);
+  };
+
+  const watchBuffer = () => {
+    if (!playRequested() || retryTimer !== undefined) return;
+    // Preserve an already-buffered next track across transient seeks/waiting blips;
+    // warmup.canWarm() already blocks new background transfers while isBuffering() is true.
+    setIsBuffering(true);
+    setIsPlaying(false);
+    if (!navigator.onLine && !offlineSource) {
+      waitForConnection();
+      return;
+    }
+    if (bufferTimer === undefined) {
+      bufferTimer = window.setTimeout(scheduleRetry, BUFFER_TIMEOUT_MS);
     }
   };
 
-  const playTrack = (track: PlayableTrack, newQueue?: PlayableTrack[]) => {
+  const applyPendingSeek = () => {
+    if (!audio || audio.readyState < 1 || pendingSeek === undefined) return;
+    const target = Number.isFinite(audio.duration) ? Math.min(pendingSeek, audio.duration) : pendingSeek;
+    try {
+      audio.currentTime = target;
+      pendingSeek = undefined;
+    } catch {
+      // Retry the seek when the stream can play or the connection recovers.
+    }
+  };
+
+  const requestPlay = () => {
+    if (!audio) return;
+    const seq = playSeq;
+    watchBuffer();
+    void audio.play()?.catch((error: unknown) => {
+      if (seq !== playSeq || !playRequested()) return;
+      if (error instanceof Error && error.name === 'NotAllowedError') {
+        stopOnPlaybackError('Playback blocked by browser. Press Play to continue.');
+      } else if (!(error instanceof Error && error.name === 'AbortError')) {
+        scheduleRetry();
+      }
+    });
+  };
+
+  const syncPosition = (force = false) => {
+    const user = auth.user();
+    const token = auth.csrfToken();
+    const track = currentTrack();
+    if (maySyncPlayback && user && token && track && !recovery()) {
+      void resumeSync.save(user.id, token, track, currentTime(), force);
+    }
+  };
+
+  const showTrack = (track: PlayableTrack, position: number, newTrack: boolean) => {
+    setCurrentTime(position);
+    setBufferedTime(0);
+    setDuration(track.duration_sec || 0);
+    updateMediaSession(track);
+    applyAmbientTintFromUrl(coverArtUrl(track.cover_art_id, 128));
+    lastListeningPosition = undefined;
+    if (newTrack) {
+      listenedSeconds = 0;
+      historyRecorded = false;
+    }
+  };
+
+  const startDecoded = (buffer: AudioBuffer, position: number) => {
+    if (!gapless) return;
+    const offset = Math.min(position, buffer.duration);
+    pendingSeek = undefined;
+    setCurrentTime(offset);
+    setDuration(buffer.duration);
+    setBufferedTime(buffer.duration);
+    applyVolume(muted() ? 0 : volume());
+    applyEqPreset(undefined, eqPreset());
+    setNormalization(undefined, normalizeAudio());
+    gapless.play(buffer, offset, playbackRate());
+    setGaplessRevision((value) => value + 1);
+    clearRecovery();
+    setIsBuffering(false);
+    setIsPlaying(true);
+    saveState(true);
+  };
+
+  const tryGapless = (track: PlayableTrack, saved: AudioBuffer | undefined, fallback: () => void) => {
+    if (crossfadeSec() || dataSaver() || !navigator.onLine || typeof window.AudioContext !== 'function') return false;
+    const next = nextUpTrack();
+    const compact = network().compact;
+    if (!saved && (!next || !canDecodeGapless(track.duration_sec, 48_000, compact) ||
+        !canDecodeGapless(next.duration_sec, 48_000, compact))) return false;
+    const output = getDecodedAudioOutput();
+    if (!output) return false;
+    gapless ??= createGaplessPlayback(output.context, output.input, () => onDecodedEnd());
+    const { context } = gapless;
+    if (audio) {
+      disconnectAudioSource(audio);
+      releaseAudio(audio);
+    }
+    warmup.clear();
+    const controller = new AbortController();
+    gaplessStartup = controller;
+    // Give the native streaming path priority if the first full decode takes too long.
+    const timer = window.setTimeout(() => {
+      if (gaplessStartup !== controller) return;
+      gaplessStartup = undefined;
+      controller.abort();
+      fallback();
+    }, 950);
+    setIsBuffering(true);
+    const resume = context.state === 'running' ? Promise.resolve() : context.resume();
+    void Promise.all([resume, saved ?? decodeGapless(context, track.id, controller.signal, compact)]).then(([, buffer]) => {
+      if (gaplessStartup !== controller) return;
+      startDecoded(buffer, currentTime());
+      gaplessStartup = undefined;
+    }).catch(() => {
+      if (gaplessStartup !== controller) return;
+      gaplessStartup = undefined;
+      controller.abort();
+      fallback();
+    }).finally(() => window.clearTimeout(timer));
+    return true;
+  };
+
+  const prepareGaplessFromStream = () => {
+    const track = nextUpTrack();
+    if (!track || crossfadeSec() || dataSaver() || network().compact || !navigator.onLine ||
+        sleepTimerMode() === 'track' || streamingDecode?.id === track.id ||
+        !canDecodeGapless(track.duration_sec, 48_000) || typeof window.AudioContext !== 'function') return;
+    const output = getDecodedAudioOutput();
+    if (!output) return;
+    streamingDecode?.controller.abort();
+    decodedNext = undefined;
+    const controller = new AbortController();
+    streamingDecode = { id: track.id, controller };
+    void decodeGapless(output.context, track.id, controller.signal).then((buffer) => {
+      if (!controller.signal.aborted) decodedNext = { id: track.id, buffer };
+    }).catch(() => {
+      // The native warmup still has a chance to prepare this track.
+    });
+  };
+
+  const startTrack = (track: PlayableTrack, resumeAtSec = 0, isRetry = false, overlap = 0, skipGapless = false) => {
+    const seq = ++playSeq;
+    const saved = pausedBuffer?.id === track.id ? pausedBuffer.buffer :
+      decodedNext?.id === track.id ? decodedNext.buffer : undefined;
+    pausedBuffer = undefined;
+    stopGapless();
+    stopOverlap();
+    maySyncPlayback = true;
+    if (!isRetry) {
+      saverFallback = false;
+      pausedBySleep = false;
+      retryCount = 0;
+      setRecovery(null);
+    }
+    clearRetryTimer();
+    clearBufferTimer();
+    setPlayRequested(true);
+    showTrack(track, resumeAtSec, !isRetry);
+    pendingSeek = resumeAtSec > 0 ? resumeAtSec : undefined;
+    setPlaybackError(null);
+    if (!audio) return;
+    releaseOfflineSource();
+    if (!navigator.onLine) {
+      releaseAudio(audio);
+      setIsBuffering(true);
+      const user = auth.user()?.id;
+      if (!user) {
+        waitForConnection();
+        return;
+      }
+      void offlineTrack(user, track.id).catch(() => undefined).then((blob) => {
+        if (!audio || seq !== playSeq || !playRequested() || auth.user()?.id !== user) return;
+        if (!blob) {
+          if (navigator.onLine) startTrack(track, resumeAtSec, true);
+          else waitForConnection();
+          return;
+        }
+        offlineSource = URL.createObjectURL(blob);
+        audio.src = offlineSource;
+        audio.volume = muted() ? 0 : volume();
+        audio.playbackRate = playbackRate();
+        setRecovery(null);
+        applyEqPreset(audio, eqPreset());
+        setNormalization(audio, normalizeAudio());
+        resumeEqContext();
+        requestPlay();
+        saveState(true);
+      });
+      return;
+    }
+    const startNative = () => {
+      if (seq !== playSeq || !playRequested() || !audio) return;
+      if (!navigator.onLine) {
+        startTrack(track, currentTime(), true);
+        return;
+      }
+      setIsBuffering(true);
+      activeStreamQuality = saverFallback ? 'original' : streamingQuality();
+      const prepared = !isRetry ? warmup.take(track.id, activeStreamQuality) : undefined;
+      if (overlap > 0 && !audio.paused) {
+        unbindAudioEvents?.();
+        outgoing = audio;
+        overlapDuration = overlap * 1000;
+        audio = prepared ?? new Audio();
+        unbindAudioEvents = bindAudioEvents(audio);
+      } else if (prepared) {
+        unbindAudioEvents?.();
+        releaseAudio(audio);
+        audio = prepared;
+        unbindAudioEvents = bindAudioEvents(audio);
+      }
+      if (!prepared) audio.src = streamTrackUrl(track.id, activeStreamQuality);
+      clearPreloader();
+      audio.volume = outgoing ? 0 : muted() ? 0 : volume();
+      audio.playbackRate = playbackRate();
+      applyEqPreset(audio, eqPreset(), !!outgoing);
+      setNormalization(audio, normalizeAudio());
+      resumeEqContext();
+      applyPendingSeek();
+      requestPlay();
+      saveState(true);
+    };
+    if (overlap || (skipGapless && !saved) || isRetry || !tryGapless(track, saved, startNative)) startNative();
+  };
+
+  const updateListeningHistory = (position: number) => {
+    const track = currentTrack();
+    const csrf = auth.csrfToken();
+    if (historyRecorded || !track || !csrf || !isPlaying()) return;
+    const difference = lastListeningPosition === undefined ? 0 : position - lastListeningPosition;
+    lastListeningPosition = position;
+    if (difference > 0 && difference <= 2) listenedSeconds += difference;
+    const minimum = Math.min(10, (duration() || track.duration_sec || 30) * 0.5);
+    if (listenedSeconds < minimum) return;
+    historyRecorded = true;
+    void recordPlay({
+      track_id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      album_id: track.album_id,
+      cover_art_id: track.cover_art_id,
+      duration_sec: track.duration_sec,
+    }, csrf).catch(() => { /* History remains optional during playback. */ });
+  };
+
+  createEffect(() => {
+    const revision = gaplessRevision();
+    const index = nextQueueIndex();
+    const track = queue()[index];
+    const rate = playbackRate();
+    const compact = network().compact;
+    const saving = dataSaver();
+    const canAdvance = sleepTimerMode() !== 'track' && playRequested();
+    const engine = gapless;
+    const current = engine?.buffer();
+    if (!revision || !engine || !current || !track || !canAdvance || saving) return;
+    if (decodedNext?.id !== track.id) decodedNext = undefined;
+    const controller = new AbortController();
+    onCleanup(() => {
+      controller.abort();
+      engine.cancelNext();
+    });
+    const prepare = async () => {
+      const source = track.id === untrack(currentTrack)?.id ? current : decodedNext?.buffer;
+      const buffer = source ?? (canDecodeGapless(track.duration_sec, engine.context.sampleRate, compact)
+        ? await decodeGapless(engine.context, track.id, controller.signal, compact) : undefined);
+      if (!buffer || controller.signal.aborted) return;
+      decodedNext = { id: track.id, buffer };
+      engine.prepareNext(buffer, rate, () => batch(() => {
+        decodedNext = undefined;
+        syncPosition(true);
+        setCurrentIndex(index);
+        showTrack(track, engine.position(), true);
+        setDuration(buffer.duration);
+        setBufferedTime(buffer.duration);
+        setGaplessRevision((value) => value + 1);
+        saveState(true);
+      }));
+    };
+    void prepare().catch(() => {
+      // A slow, unsupported or oversized next track falls back to streaming at the boundary.
+    });
+  });
+
+  const playTrack = (track: PlayableTrack, newQueue?: PlayableTrack[], fromSeconds = 0) => {
     if (newQueue && newQueue.length > 0) {
       const orig = [...newQueue];
       setOriginalQueue(orig);
@@ -473,100 +865,120 @@ export function PlayerProvider(props: { children: JSX.Element }) {
         const shuffled = [track, ...fisherYatesShuffle(rest)];
         setQueue(shuffled);
         setCurrentIndex(0);
-        startTrack(track);
+        startTrack(track, fromSeconds);
         return;
       }
       const idx = orig.findIndex((t) => t.id === track.id);
       setQueue(orig);
       const targetIdx = idx >= 0 ? idx : 0;
       setCurrentIndex(targetIdx);
-      startTrack(orig[targetIdx] ?? track);
+      startTrack(orig[targetIdx] ?? track, fromSeconds);
       return;
     }
     const existingIdx = queue().findIndex((t) => t.id === track.id);
     if (existingIdx >= 0) {
       setCurrentIndex(existingIdx);
-      startTrack(track);
+      startTrack(track, fromSeconds);
       return;
     }
     setOriginalQueue([track]);
     setQueue([track]);
     setCurrentIndex(0);
-    startTrack(track);
+    startTrack(track, fromSeconds);
   };
 
-  const playQueueAt = (index: number) => {
+  const playQueueAt = (index: number, skipGapless = false) => {
     const q = queue();
     const target = q[index];
     if (!target) return;
     setCurrentIndex(index);
-    startTrack(target);
+    startTrack(target, 0, false, 0, skipGapless);
+  };
+
+  const pauseGapless = () => {
+    const buffer = gapless?.buffer();
+    const track = currentTrack();
+    if (buffer && track && gapless) {
+      pausedBuffer = { id: track.id, buffer };
+      setCurrentTime(gapless.position());
+    }
+    stopGapless();
+  };
+
+  const pausePlayback = () => {
+    playSeq++;
+    stopOverlap();
+    if (audio) audio.volume = muted() ? 0 : volume();
+    setPlayRequested(false);
+    clearRecovery();
+    if (network().compact || dataSaver()) clearPreloader();
+    pauseGapless();
+    audio?.pause();
+    setIsPlaying(false);
+    setIsBuffering(false);
+    syncPosition(true);
+    saveState(true);
+  };
+
+  const resumePlayback = () => {
+    const track = currentTrack();
+    if (!track || !audio || playRequested()) return;
+    pausedBySleep = false;
+    retryCount = 0;
+    if (pausedBuffer?.id === track.id) {
+      startTrack(track, currentTime());
+      return;
+    }
+    if (!audio.getAttribute('src') || audio.error || playbackError() || pendingSeek !== undefined) {
+      startTrack(track, currentTime(), Boolean(audio.error || playbackError()));
+      return;
+    }
+    setPlayRequested(true);
+    if (!navigator.onLine && !offlineSource && audio.readyState < 3) {
+      waitForConnection();
+      return;
+    }
+    resumeEqContext();
+    requestPlay();
   };
 
   const togglePlayPause = () => {
-    const track = currentTrack();
-    if (!track || !audio) return;
-    if (audio.paused) {
-      if (!audio.src) {
-        startTrack(track, currentTime());
-        return;
-      }
-      setPlaybackError(null);
-      resumeEqContext();
-      const p = audio.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {
-          setPlaybackError('Unable to resume playback.');
-        });
-      }
-    } else {
-      audio.pause();
-      saveState(true);
-    }
+    if (playRequested()) pausePlayback();
+    else resumePlayback();
   };
 
   const retryPlayback = () => {
     const track = currentTrack();
     if (!track) return;
-    startTrack(track, currentTime(), false);
+    pausedBySleep = false;
+    retryCount = 0;
+    setRecovery(null);
+    startTrack(track, currentTime(), true);
   };
 
   const clearPlaybackError = () => setPlaybackError(null);
 
-  const next = () => {
-    const q = queue();
-    if (q.length === 0) return;
-    if (sleepTimerMode() === 'track') {
-      clearSleepTimer(true);
-      if (audio) audio.pause();
-      setIsPlaying(false);
-      toast.showToast('Sleep timer paused after track');
+  const advanceQueue = (skipGapless = false) => {
+    if (!queue().length) return;
+    const index = nextQueueIndex();
+    if (index >= 0) {
+      playQueueAt(index, skipGapless);
       return;
     }
-    const idx = currentIndex();
-    if (repeat() === 'one') {
-      playQueueAt(idx >= 0 ? idx : 0);
-      return;
-    }
-    if (idx + 1 < q.length) {
-      playQueueAt(idx + 1);
-      return;
-    }
-    if (repeat() === 'all') {
-      playQueueAt(0);
-      return;
-    }
+    setPlayRequested(false);
+    clearRecovery();
+    setIsBuffering(false);
     setIsPlaying(false);
     setCurrentTime(0);
     saveState(true);
   };
+  const next = () => advanceQueue();
 
   const previous = () => {
     const q = queue();
     if (q.length === 0) return;
-    if (audio && audio.currentTime > 3) {
-      audio.currentTime = 0;
-      setCurrentTime(0);
+    if (currentTime() > 3) {
+      seek(0);
       return;
     }
     const idx = currentIndex();
@@ -574,39 +986,40 @@ export function PlayerProvider(props: { children: JSX.Element }) {
       playQueueAt(idx - 1);
     } else if (repeat() === 'all') {
       playQueueAt(q.length - 1);
-    } else if (audio) {
-      audio.currentTime = 0;
-      setCurrentTime(0);
+    } else {
+      seek(0);
     }
   };
 
   const seek = (seconds: number) => {
     if (!audio) return;
     const clamped = Math.max(0, Math.min(seconds, duration() || seconds));
-    if (audio.src) {
-      try {
-        audio.currentTime = clamped;
-      } catch {
-        // Ignore seek on unloaded element.
-      }
+    lastListeningPosition = undefined;
+    const buffer = gapless?.buffer();
+    if (buffer) {
+      startDecoded(buffer, clamped);
+      syncPosition(true);
+      return;
     }
+    pendingSeek = clamped;
+    if (!recovery() && audio.getAttribute('src')) applyPendingSeek();
     setCurrentTime(clamped);
+    syncPosition(true);
     saveState(true);
   };
 
   const setVolume = (vol: number) => {
     const clamped = Math.max(0, Math.min(1, vol));
     setVolumeSignal(clamped);
-    sleepPreFadeVolume = clamped;
     if (clamped > 0 && muted()) setMuted(false);
-    if (audio) audio.volume = clamped;
+    applyVolume(clamped);
     saveState(true);
   };
 
   const toggleMute = () => {
     const nextMuted = !muted();
     setMuted(nextMuted);
-    if (audio) audio.volume = nextMuted ? 0 : volume();
+    applyVolume(nextMuted ? 0 : volume());
     saveState(true);
   };
 
@@ -629,7 +1042,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
       }
       clearPreloader();
     }
-    toast.showToast(nextOn ? 'Shuffle on' : 'Shuffle off');
+    toast.showToast(nextOn ? translate('uiShuffleOn') : translate('uiShuffleOff'));
     saveState(true);
   };
 
@@ -638,10 +1051,10 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     setRepeat(nextMode);
     toast.showToast(
       nextMode === 'off'
-        ? 'Repeat off'
+        ? translate('uiRepeatOff')
         : nextMode === 'all'
-          ? 'Repeat queue'
-          : 'Repeat current track',
+          ? translate('uiRepeatQueue')
+          : translate('uiRepeatCurrentTrack'),
     );
     saveState(true);
   };
@@ -650,50 +1063,104 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     const clamped = Math.max(0.5, Math.min(2, rate));
     setPlaybackRateSignal(clamped);
     if (audio) audio.playbackRate = clamped;
+    const buffer = gapless?.buffer();
+    if (gapless && buffer) startDecoded(buffer, gapless.position());
     saveState(true);
   };
 
   const setEqPreset = (preset: EqPreset) => {
     setEqPresetSignal(preset);
-    applyEqPreset(audio, preset);
+    applyEqPreset(gapless?.buffer() || gaplessStartup ? undefined : audio, preset);
     saveState(true);
   };
 
+  const switchToStreaming = () => {
+    const track = currentTrack();
+    if (track && (gaplessStartup || gapless?.buffer())) {
+      decodedNext = undefined;
+      startTrack(track, gapless?.buffer() ? gapless.position() : currentTime(), false, 0, true);
+    } else if (streamingDecode) {
+      streamingDecode.controller.abort();
+      streamingDecode = undefined;
+      decodedNext = undefined;
+    }
+  };
+
+  createEffect((previous?: { quality: StreamQuality; compact: boolean }) => {
+    const quality = streamingQuality();
+    const compact = network().compact;
+    if (previous && (previous.quality !== quality || previous.compact !== compact)) {
+      untrack(() => {
+        warmup.clear();
+        if (quality === 'saver' && previous.quality !== quality) {
+          const track = currentTrack();
+          if (track && playRequested() && !recovery() && navigator.onLine && !offlineSource &&
+              !saverFallback && !gapless?.buffer() && !gaplessStartup && activeStreamQuality === 'original') {
+            startTrack(track, pendingSeek ?? audio?.currentTime ?? currentTime(), true);
+          } else {
+            switchToStreaming();
+          }
+        }
+        maybePreloadNext();
+      });
+    }
+    return { quality, compact };
+  });
+
   const setCrossfadeSec = (sec: CrossfadeSeconds) => {
+    if (sec === 0 && outgoing) {
+      stopOverlap();
+      if (audio) audio.volume = muted() ? 0 : volume();
+    }
     setCrossfadeSecSignal(sec);
+    if (sec > 0) switchToStreaming();
     saveState(true);
-    toast.showToast(sec === 0 ? 'Crossfade off' : `Crossfade set to ${sec}s`);
+    toast.showToast(sec === 0 ? translate('uiCrossfadeOff') : translate('uiCrossfadeSetToS', [sec]));
+  };
+
+  const pauseForSleep = (message: string) => {
+    pausedBySleep = true;
+    playSeq++;
+    setPlayRequested(false);
+    clearRecovery();
+    stopOverlap();
+    pauseGapless();
+    audio?.pause();
+    clearSleepTimer(true);
+    setIsPlaying(false);
+    setIsBuffering(false);
+    saveState(true);
+    toast.showToast(message);
+  };
+
+  const updateSleepCountdown = () => {
+    if (!sleepDeadline) return;
+    const remainingMs = sleepDeadline - Date.now();
+    if (remainingMs <= 0) {
+      pauseForSleep('Sleep timer paused playback');
+      return;
+    }
+    setSleepTimerRemainingSec(Math.ceil(remainingMs / 1000));
+    if (remainingMs <= 5000 && !muted()) {
+      applyVolume(volume() * (remainingMs / 5000));
+    }
   };
 
   const setSleepTimer = (mode: SleepTimerMode) => {
+    if (typeof mode === 'number' && (!Number.isInteger(mode) || mode < 1 || mode > MAX_SLEEP_MINUTES)) return;
     clearSleepTimer(true);
     setSleepTimerMode(mode);
     if (mode === 'off') {
-      toast.showToast('Sleep timer turned off');
-      return;
+      toast.showToast(translate('uiSleepTimerTurnedOff'));
+    } else if (mode === 'track') {
+      toast.showToast(translate('uiSleepTimerSetEndOfTrack'));
+    } else {
+      sleepDeadline = Date.now() + mode * 60_000;
+      updateSleepCountdown();
+      sleepInterval = window.setInterval(updateSleepCountdown, 1000);
+      sleepTimeout = window.setTimeout(updateSleepCountdown, mode * 60_000);
+      toast.showToast(translate('uiSleepTimerSetForMin', [mode]));
     }
-    if (mode === 'track') {
-      toast.showToast('Sleep timer set: end of track');
-      return;
-    }
-    sleepPreFadeVolume = volume();
-    let remaining = Math.max(1, Math.round(mode * 60));
-    setSleepTimerRemainingSec(remaining);
-    toast.showToast(`Sleep timer set for ${mode} min`);
-
-    sleepInterval = window.setInterval(() => {
-      remaining -= 1;
-      setSleepTimerRemainingSec(Math.max(0, remaining));
-      if (remaining > 0 && remaining <= 5 && audio && !muted()) {
-        audio.volume = sleepPreFadeVolume * (remaining / 5);
-      }
-      if (remaining <= 0) {
-        clearSleepTimer(true);
-        if (audio) audio.pause();
-        setIsPlaying(false);
-        toast.showToast('Sleep timer paused playback');
-      }
-    }, 1000);
   };
 
   const addToQueue = (track: PlayableTrack) => {
@@ -731,27 +1198,56 @@ export function PlayerProvider(props: { children: JSX.Element }) {
   const removeFromQueue = (index: number) => {
     const q = queue();
     if (index < 0 || index >= q.length) return;
-    const removed = q[index];
+    const removed = q[index]!;
     const copy = q.filter((_, i) => i !== index);
     const cur = currentIndex();
+    const original = originalQueue();
     if (copy.length === 0) {
       resetPlayer(true);
       return;
     }
     setQueue(copy);
-    if (removed) {
-      setOriginalQueue((prev) => prev.filter((t) => t.id !== removed.id || prev.indexOf(t) !== index));
-    }
+    const originalIndex = original.indexOf(removed);
+    const remainingOriginal = original.filter((_, i) => i !== originalIndex);
+    setOriginalQueue(remainingOriginal);
     if (index < cur) {
       setCurrentIndex(cur - 1);
     } else if (index === cur) {
       const nextIdx = Math.min(cur, copy.length - 1);
       setCurrentIndex(nextIdx);
       const target = copy[nextIdx];
-      if (target && isPlaying()) startTrack(target);
+      if (target && playRequested()) startTrack(target);
+      else {
+        pausedBuffer = undefined;
+        pendingSeek = undefined;
+        if (audio) releaseAudio(audio);
+        setCurrentTime(0);
+        setBufferedTime(0);
+        setDuration(target?.duration_sec ?? 0);
+      }
     }
     clearPreloader();
     saveState(true);
+    if (index > cur) {
+      toast.showToast({
+        message: t('removedFromQueue'),
+        actionLabel: t('undo'),
+        onAction: () => {
+          if (queue() !== copy || originalQueue() !== remainingOriginal) {
+            toast.showToast(t('queueChanged'));
+            return;
+          }
+          const insertAt = Math.max(index, currentIndex() + 1);
+          const restored = [...copy];
+          restored.splice(insertAt, 0, removed);
+          setQueue(restored);
+          setOriginalQueue(original);
+          clearPreloader();
+          maybePreloadNext();
+          saveState(true);
+        },
+      });
+    }
   };
 
   const moveQueueItem = (fromIndex: number, toIndex: number) => {
@@ -785,7 +1281,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
 
   const clearQueue = () => {
     resetPlayer(true);
-    toast.showToast('Queue cleared');
+    toast.showToast(translate('uiQueueCleared'));
   };
 
   const dismissPlayer = () => {
@@ -821,108 +1317,226 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     saveState(true);
   };
 
+  const remote = createRemoteReceiver(auth, currentTrack, playRequested, (action, signal) => {
+    switch (action.command) {
+      case 'play': resumePlayback(); break;
+      case 'pause': pausePlayback(); break;
+      case 'next': next(); break;
+      case 'previous': previous(); break;
+      case 'handoff': {
+        const { track_id, position_sec } = action;
+        void fetchTrack(track_id, signal).then((track) => {
+          if (signal.aborted) return;
+          toast.showToast({
+            message: `${t('remoteHandoffReady')} · ${track.title}`,
+            actionLabel: t('playTrack'),
+            durationMs: 15000,
+            onAction: () => {
+              if (!signal.aborted) playTrack(track, [track], position_sec);
+            },
+          });
+        }).catch(() => {
+          if (!signal.aborted) toast.showToast({ message: t('remoteError'), tone: 'error' });
+        });
+        break;
+      }
+    }
+  });
+
+  const cast = async () => {
+    switchToStreaming();
+    const client = (audio as (HTMLAudioElement & { remote?: { prompt(): Promise<void> } }) | undefined)?.remote;
+    if (!client || !audio?.getAttribute('src')) throw new Error('CAST_UNAVAILABLE');
+    await client.prompt();
+  };
+
   const toggleNowPlaying = () => setNowPlayingOpen((prev) => !prev);
 
   onMount(() => {
+    const mobile = window.matchMedia?.('(pointer: coarse)');
+    const standalone = window.matchMedia?.('(display-mode: standalone)');
+    const connection = playbackConnection();
+    const updateNetwork = () => setNetwork(playbackNetwork(connection, mobile?.matches ?? false,
+      Boolean(standalone?.matches || (navigator as Navigator & { standalone?: boolean }).standalone)));
+    updateNetwork();
+    connection?.addEventListener?.('change', updateNetwork);
+    mobile?.addEventListener?.('change', updateNetwork);
+    standalone?.addEventListener?.('change', updateNetwork);
     audio = new Audio();
     audio.preload = 'metadata';
     audio.volume = volume();
 
-    preloadAudio = new Audio();
-    preloadAudio.preload = 'auto';
-    preloadAudio.muted = true;
-
     const updateBuffered = () => {
-      if (!audio || audio.buffered.length === 0) return;
-      try {
-        const end = audio.buffered.end(audio.buffered.length - 1);
-        if (Number.isFinite(end)) setBufferedTime(end);
-      } catch {
-        // Ignore empty range error.
+      if (!audio) return;
+      const position = audio.currentTime;
+      const ranges = audio.buffered;
+      for (let index = 0; index < ranges.length; index++) {
+        if (ranges.start(index) <= position && position <= ranges.end(index)) {
+          setBufferedTime(ranges.end(index));
+          return;
+        }
       }
+      setBufferedTime(position);
     };
 
-    const onPlay = () => {
+    const onPlaying = () => {
+      if (gaplessStartup || gapless?.buffer()) return;
+      updateSleepCountdown();
+      if (!playRequested()) {
+        audio?.pause();
+        return;
+      }
+      fadeOverlap();
+      retryCount = 0;
+      clearRecovery();
+      setPlaybackError(null);
       setIsPlaying(true);
-      setIsBuffering(false);
-    };
-    const onPause = () => setIsPlaying(false);
-    const onWaiting = () => setIsBuffering(true);
-    const onCanPlay = () => {
-      setIsBuffering(false);
-      updateBuffered();
-    };
-    const onCanPlayThrough = () => {
       setIsBuffering(false);
       updateBuffered();
       maybePreloadNext();
     };
-    const onProgress = () => updateBuffered();
-    const onTimeUpdate = () => {
-      if (!audio) return;
-      setCurrentTime(audio.currentTime);
+    const onPause = () => {
+      if (!gapless?.buffer()) setIsPlaying(false);
+    };
+    const onWaiting = () => {
+      if (!gaplessStartup && !gapless?.buffer()) watchBuffer();
+    };
+    const onStalled = () => {
+      if (audio && audio.readyState < 3) onWaiting();
+    };
+    const onCanPlay = () => {
+      applyPendingSeek();
       updateBuffered();
+    };
+    const onProgress = () => {
+      updateBuffered();
+      if (network().compact || dataSaver()) maybePreloadNext();
+    };
+    const onTimeUpdate = () => {
+      updateSleepCountdown();
+      if (!audio || gaplessStartup || gapless?.buffer() || pausedBySleep ||
+          pendingSeek !== undefined || recovery() || audio.seeking) return;
+      if (!Number.isFinite(audio.currentTime)) return;
+      setCurrentTime(audio.currentTime);
+      updateListeningHistory(audio.currentTime);
+      updateBuffered();
+      syncPosition();
+      updateNormalization();
       saveState(false);
       const rem = (duration() || 0) - audio.currentTime;
-      if (rem > 0 && rem <= 15) {
-        maybePreloadNext();
-      }
-      // Gentle crossfade volume ramp-down over final crossfadeSec seconds when another track follows
+      maybePreloadNext();
+      if (rem > 0 && rem <= 15) prepareGaplessFromStream();
       const fadeSec = crossfadeSec();
-      if (
-        fadeSec > 0 &&
-        sleepTimerMode() === 'off' &&
-        !muted() &&
-        nextUpTrack() &&
-        duration() > fadeSec + 4 &&
-        rem > 0 &&
-        rem <= fadeSec
-      ) {
-        audio.volume = Math.max(0.05 * volume(), volume() * (rem / fadeSec));
+      const nextTrack = nextUpTrack();
+      if (!outgoing && !offlineSource && navigator.onLine && isPlaying() && nextTrack && nextQueueIndex() !== currentIndex()
+        && fadeSec > 0 && rem > 0 && rem <= fadeSec && duration() > fadeSec + 4 && sleepTimerMode() === 'off') {
+        const index = currentIndex() + 1;
+        syncPosition(true);
+        setCurrentIndex(index < queue().length ? index : 0);
+        startTrack(nextTrack, 0, false, rem);
       }
     };
     const onLoadedMeta = () => {
+      if (gaplessStartup || gapless?.buffer()) return;
+      applyPendingSeek();
       if (audio && Number.isFinite(audio.duration) && audio.duration > 0) {
         setDuration(audio.duration);
       }
     };
-    const onEnded = () => next();
-    const onError = () => {
-      const seq = playSeq;
-      const track = currentTrack();
-      if (!audio || !audio.getAttribute('src') || !track) return;
-      if (retryCount < MAX_RETRY_ATTEMPTS) {
-        retryCount += 1;
-        const delayMs = retryCount === 1 ? 800 : 2000;
-        const resumeAt = currentTime();
-        setIsBuffering(true);
-        clearRetryTimer();
-        retryTimer = window.setTimeout(() => {
-          if (seq !== playSeq || !currentTrack()) return;
-          startTrack(track, resumeAt, true);
-        }, delayMs);
+    const handleEnded = (decoded = false) => {
+      updateSleepCountdown();
+      if (!playRequested() || recovery()) return;
+      if (sleepTimerMode() === 'track') {
+        pauseForSleep('Sleep timer paused after track');
         return;
       }
-      setIsBuffering(false);
-      setIsPlaying(false);
-      setPlaybackError('Audio stream failed to load. Check connection and retry.');
+      const track = currentTrack();
+      if (autoplay() && track && repeat() === 'off' && currentIndex() === queue().length - 1) {
+        const endedQueue = queue();
+        const seq = playSeq;
+        setIsPlaying(false);
+        void relatedTracks(track, endedQueue.map((entry) => entry.id)).catch(() => []).then((suggestions) => {
+          if (seq !== playSeq || currentTrack() !== track || queue() !== endedQueue || !playRequested()) return;
+          if (!decoded && !audio?.ended) return;
+          const first = suggestions[0];
+          if (autoplay() && first && sleepTimerMode() !== 'track') playTrack(first, suggestions);
+          else advanceQueue(true);
+        });
+        return;
+      }
+      advanceQueue(true);
+    };
+    const onEnded = () => handleEnded();
+    onDecodedEnd = () => {
+      setGaplessRevision(0);
+      setCurrentTime(duration());
+      syncPosition(true);
+      handleEnded(true);
+    };
+    const decodedTicker = window.setInterval(() => {
+      if (!gapless?.buffer()) return;
+      updateSleepCountdown();
+      if (!gapless.buffer()) return;
+      const position = gapless.position();
+      setCurrentTime(position);
+      updateListeningHistory(position);
+      syncPosition();
+      updateNormalization();
+      saveState();
+    }, 200);
+    const onError = () => {
+      const track = currentTrack();
+      if (track && activeStreamQuality === 'saver' && !saverFallback && !offlineSource && playRequested()) {
+        saverFallback = true;
+        startTrack(track, currentTime(), true);
+      } else if (audio?.getAttribute('src')) scheduleRetry();
+    };
+    const onOffline = () => {
+      if (playRequested() && (isBuffering() || recovery())) waitForConnection();
+    };
+    const onOnline = () => {
+      const track = currentTrack();
+      if (!track || !playRequested() || !recovery()) return;
+      retryCount = 0;
+      setRecovery('retrying');
+      startTrack(track, currentTime(), true);
     };
 
-    audio.addEventListener('play', onPlay);
-    audio.addEventListener('pause', onPause);
-    audio.addEventListener('waiting', onWaiting);
-    audio.addEventListener('canplay', onCanPlay);
-    audio.addEventListener('canplaythrough', onCanPlayThrough);
-    audio.addEventListener('progress', onProgress);
-    audio.addEventListener('timeupdate', onTimeUpdate);
-    audio.addEventListener('loadedmetadata', onLoadedMeta);
-    audio.addEventListener('ended', onEnded);
-    audio.addEventListener('error', onError);
+    bindAudioEvents = (element) => {
+      element.addEventListener('playing', onPlaying);
+      element.addEventListener('pause', onPause);
+      element.addEventListener('waiting', onWaiting);
+      element.addEventListener('canplay', onCanPlay);
+      element.addEventListener('stalled', onStalled);
+      element.addEventListener('progress', onProgress);
+      element.addEventListener('timeupdate', onTimeUpdate);
+      element.addEventListener('loadedmetadata', onLoadedMeta);
+      element.addEventListener('ended', onEnded);
+      element.addEventListener('error', onError);
+      return () => {
+        element.removeEventListener('playing', onPlaying);
+        element.removeEventListener('pause', onPause);
+        element.removeEventListener('waiting', onWaiting);
+        element.removeEventListener('canplay', onCanPlay);
+        element.removeEventListener('stalled', onStalled);
+        element.removeEventListener('progress', onProgress);
+        element.removeEventListener('timeupdate', onTimeUpdate);
+        element.removeEventListener('loadedmetadata', onLoadedMeta);
+        element.removeEventListener('ended', onEnded);
+        element.removeEventListener('error', onError);
+      };
+    };
+    unbindAudioEvents = bindAudioEvents(audio);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', warmup.pump);
+    document.addEventListener('visibilitychange', updateSleepCountdown);
+    window.addEventListener('pageshow', updateSleepCountdown);
 
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
       try {
-        navigator.mediaSession.setActionHandler('play', () => togglePlayPause());
-        navigator.mediaSession.setActionHandler('pause', () => togglePlayPause());
+        navigator.mediaSession.setActionHandler('play', resumePlayback);
+        navigator.mediaSession.setActionHandler('pause', pausePlayback);
         navigator.mediaSession.setActionHandler('nexttrack', () => next());
         navigator.mediaSession.setActionHandler('previoustrack', () => previous());
         navigator.mediaSession.setActionHandler('seekto', (details) => {
@@ -1014,26 +1628,27 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     window.addEventListener('keydown', onKeyDown);
 
     onCleanup(() => {
+      connection?.removeEventListener?.('change', updateNetwork);
+      mobile?.removeEventListener?.('change', updateNetwork);
+      standalone?.removeEventListener?.('change', updateNetwork);
+      window.clearInterval(decodedTicker);
+      stopGapless();
+      pausedBuffer = undefined;
+      stopOverlap();
+      releaseOfflineSource();
       window.removeEventListener('keydown', onKeyDown);
-      clearRetryTimer();
-      if (fadeInTimer !== undefined) window.clearInterval(fadeInTimer);
+      setPlayRequested(false);
+      clearRecovery();
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
       clearSleepTimer(false);
-      clearPreloader();
+      warmup.clear();
+      document.removeEventListener('visibilitychange', warmup.pump);
+      document.removeEventListener('visibilitychange', updateSleepCountdown);
+      window.removeEventListener('pageshow', updateSleepCountdown);
       clearAmbientTint();
-      if (audio) {
-        audio.removeEventListener('play', onPlay);
-        audio.removeEventListener('pause', onPause);
-        audio.removeEventListener('waiting', onWaiting);
-        audio.removeEventListener('canplay', onCanPlay);
-        audio.removeEventListener('canplaythrough', onCanPlayThrough);
-        audio.removeEventListener('progress', onProgress);
-        audio.removeEventListener('timeupdate', onTimeUpdate);
-        audio.removeEventListener('loadedmetadata', onLoadedMeta);
-        audio.removeEventListener('ended', onEnded);
-        audio.removeEventListener('error', onError);
-        audio.pause();
-        audio.removeAttribute('src');
-      }
+      unbindAudioEvents?.();
+      if (audio) releaseAudio(audio);
     });
   });
 
@@ -1045,6 +1660,8 @@ export function PlayerProvider(props: { children: JSX.Element }) {
         currentTrack,
         isPlaying,
         isBuffering,
+        playRequested,
+        playbackStatus,
         currentTime,
         bufferedTime,
         duration,
@@ -1067,6 +1684,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
         setRightSidebarTab,
         setCommandPaletteOpen,
         setShortcutsOpen,
+        warmCollection: (ids) => untrack(() => network().compact || dataSaver() ? () => {} : warmup.prepare(ids)),
         playTrack,
         playQueueAt,
         togglePlayPause,
@@ -1080,6 +1698,25 @@ export function PlayerProvider(props: { children: JSX.Element }) {
         setPlaybackRate,
         setEqPreset,
         setCrossfadeSec,
+        autoplay,
+        remoteEnabled: remote.enabled,
+        setRemoteEnabled: remote.setEnabled,
+        remoteId: remote.id,
+        remoteError: remote.error,
+        cast,
+        streamingPreference,
+        streamingQuality,
+        normalizeAudio,
+        setStreamingPreference: (preference) => {
+          updateStreamingPreference(preference);
+          saveState(true);
+        },
+        setNormalizeAudio: (enabled) => {
+          updateNormalizeAudio(enabled);
+          setNormalization(gapless?.buffer() || gaplessStartup ? undefined : audio, enabled);
+          saveState(true);
+        },
+        setAutoplay: (enabled) => { updateAutoplay(enabled); saveState(true); },
         setSleepTimer,
         retryPlayback,
         clearPlaybackError,
@@ -1098,9 +1735,13 @@ export function PlayerProvider(props: { children: JSX.Element }) {
 }
 
 export function usePlayer(): PlayerContextValue {
-  const ctx = useContext(PlayerContext);
+  const ctx = useOptionalPlayer();
   if (!ctx) {
     throw new Error('usePlayer must be used inside <PlayerProvider>.');
   }
   return ctx;
+}
+
+export function useOptionalPlayer(): PlayerContextValue | undefined {
+  return useContext(PlayerContext);
 }

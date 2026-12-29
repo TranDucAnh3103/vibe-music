@@ -46,6 +46,7 @@ type Principal struct {
 // User represents a persisted account record including its Argon2id password hash.
 // Never serialize User directly to HTTP responses; use SafeUser.
 type User struct {
+	AuthEmail    string
 	ID           string
 	Username     string
 	PasswordHash string
@@ -57,6 +58,7 @@ type User struct {
 
 // SafeUser is the JSON-safe projection returned to API callers.
 type SafeUser struct {
+	AuthEmail string    `json:"auth_email,omitempty"`
 	ID        string    `json:"id"`
 	Username  string    `json:"username"`
 	Role      Role      `json:"role"`

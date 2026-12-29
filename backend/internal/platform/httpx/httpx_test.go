@@ -409,7 +409,7 @@ func TestAuthHandlersAndSameOriginPreAuthCSRF(t *testing.T) {
 		t.Fatalf("BootstrapAdmin: %v", err)
 	}
 
-	ah := NewAuthHandlers(svc, true, time.Hour, nil)
+	ah := NewAuthHandlers(svc, true, time.Hour, nil, identity.NewEmailAuth(svc, store, nil, ""))
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/auth/login", ah.HandleLogin)
 	mux.Handle("GET /api/v1/auth/me", RequireSession(store, true, time.Hour, nil)(http.HandlerFunc(ah.HandleMe)))
@@ -505,4 +505,22 @@ func extractJSONString(t *testing.T, body, key string) string {
 		return ""
 	}
 	return rest[:end]
+}
+
+func (m *memHandlerStore) CreatePasswordSession(ctx context.Context, rec identity.SessionRecord, _ time.Time) error {
+	user, err := m.FindUserByID(ctx, rec.UserID)
+	if err != nil {
+		return err
+	}
+	rec.Username, rec.Role = user.Username, user.Role
+	return m.CreateSession(ctx, rec)
+}
+func (m *memHandlerStore) IssueEmailCode(context.Context, identity.EmailCode) error {
+	return identity.ErrMailUnavailable
+}
+func (m *memHandlerStore) ConsumeEmailCode(context.Context, identity.EmailCodeCheck) (*identity.User, error) {
+	return nil, identity.ErrMailUnavailable
+}
+func (m *memHandlerStore) SetAuthEmail(context.Context, string, string, time.Time) error {
+	return identity.ErrMailUnavailable
 }

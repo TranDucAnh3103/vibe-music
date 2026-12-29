@@ -1,3 +1,4 @@
+import { t } from '../../lib/i18n';
 import {
   createContext,
   createEffect,
@@ -82,7 +83,7 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
     if (isFavorite(track.track_id)) {
       const next = favorites().filter((f) => f.track_id !== track.track_id);
       syncFavorites(next);
-      toast.showToast(`Removed "${track.title}" from Favorites`);
+      toast.showToast(t('uiRemovedFromFavorites', [track.title]));
       try {
         await removeFavorite(track.track_id, csrf);
       } catch {
@@ -92,7 +93,7 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
     } else {
       const optimistic: FavoriteTrack = { ...track, created_at: new Date().toISOString() };
       syncFavorites([optimistic, ...favorites()]);
-      toast.showToast(`Saved "${track.title}" to Favorites`);
+      toast.showToast(t('uiSavedToFavorites', [track.title]));
       try {
         await addFavorite(track, csrf);
       } catch {

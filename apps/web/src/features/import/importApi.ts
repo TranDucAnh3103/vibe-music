@@ -34,6 +34,8 @@ export interface ImportQueueSummary {
   active: number;
   completed: number;
   failed: number;
+  queue_limit?: number;
+  queue_used?: number;
 }
 
 export interface ImportCapabilities {

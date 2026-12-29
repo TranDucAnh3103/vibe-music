@@ -1,7 +1,10 @@
-import { For, Show, createMemo, createSignal, onMount } from 'solid-js';
+import { t, t as translate } from '../../lib/i18n';
+import { VirtualCollection } from '../../components/VirtualCollection';
+import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import { Button } from '../../components/Button';
 import { StateView } from '../../components/StateView';
 import { ClockIcon, HeartFilledIcon, PlayIcon, SearchIcon, ShuffleIcon } from '../../components/Icons';
+import { warmTrackCount } from '../player/audioWarmup';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 import { useMusicData } from '../library/musicDataContext';
@@ -17,8 +20,9 @@ export function FavoritesPage() {
   const [filterText, setFilterText] = createSignal('');
   const [sortBy, setSortBy] = createSignal<FavSort>('recent');
 
+  createEffect(() => { document.title = `${t('uiFavorites')} | Vibe Music`; });
+
   onMount(() => {
-    document.title = 'Favorites | Vibe Music';
     void musicData.refreshFavorites();
   });
 
@@ -55,6 +59,20 @@ export function FavoritesPage() {
     }
   });
 
+  const warmIds = createMemo(
+    () => {
+      const saved = musicData.favorites();
+      return saved.slice(0, warmTrackCount(saved.length)).map((track) => track.track_id);
+    },
+    [],
+    { equals: (before, after) =>
+      before.length === after.length && before.every((id, index) => id === after[index]) },
+  );
+  createEffect(() => {
+    const ids = warmIds();
+    if (ids.length) onCleanup(player.warmCollection(ids));
+  });
+
   const handlePlayAll = () => {
     const list = playableTracks();
     const first = list[0];
@@ -80,27 +98,27 @@ export function FavoritesPage() {
           <HeartFilledIcon class="h-16 w-16" />
         </span>
         <div class="flex min-w-0 flex-1 flex-col gap-1.5">
-          <p class="text-xs font-medium text-[var(--color-text-muted)]">Collection</p>
+          <p class="text-xs font-medium text-[var(--color-text-muted)]">{translate('uiCollection')}</p>
           <h1
             id="main-heading"
             tabindex="-1"
             class="text-3xl font-bold tracking-tight text-[var(--color-text)] sm:text-5xl"
           >
-            Favorites
+            {t('uiFavorites')}
           </h1>
           <p class="tabular-nums mt-1 text-sm text-[var(--color-text-muted)]">
-            {musicData.favorites().length} saved{' '}
-            {musicData.favorites().length === 1 ? 'track' : 'tracks'}
+            {musicData.favorites().length} {translate('uiSaved')}{' '}
+            {musicData.favorites().length === 1 ? translate('uiTrack') : translate('uiTracks2')}
           </p>
         </div>
       </section>
 
       <Show when={musicData.favorites().length > 0}>
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex items-center gap-3">
+        <div class="flex min-w-0 flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-3">
+          <div class="mobile-control-row flex items-center gap-3">
             <button
               type="button"
-              aria-label="Play all"
+              aria-label={t('playAll')}
               onClick={handlePlayAll}
               class="touch-target pressable inline-flex h-13 w-13 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[inset_0_1px_0_oklch(100%_0_0/0.32),0_8px_20px_oklch(20%_0.06_200/0.28)] hover:opacity-92"
             >
@@ -108,33 +126,33 @@ export function FavoritesPage() {
             </button>
             <Button variant="secondary" onClick={handleShuffle}>
               <ShuffleIcon class="h-4 w-4" />
-              <span>Shuffle</span>
+              <span>{t('uiShuffle')}</span>
             </Button>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="mobile-control-row flex flex-wrap items-center gap-2">
             <div class="relative">
               <SearchIcon class="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[var(--color-text-muted)]" />
               <input
                 type="search"
-                aria-label="Filter favorite tracks"
+                aria-label={translate('uiFilterFavoriteTracks')}
                 value={filterText()}
                 onInput={(e) => setFilterText(e.currentTarget.value)}
-                placeholder="Filter tracks…"
+                placeholder={translate('uiFilterTracks')}
                 class="glass-pill h-9 w-44 rounded-full pr-3 pl-8 text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] sm:w-52"
               />
             </div>
 
             <select
-              aria-label="Sort favorites"
+              aria-label={translate('uiSortFavorites')}
               value={sortBy()}
               onChange={(e) => setSortBy(e.currentTarget.value as FavSort)}
               class="glass-pill h-9 cursor-pointer rounded-full px-3 text-xs font-medium text-[var(--color-text)]"
             >
-              <option value="recent">Recently saved</option>
-              <option value="title">Title (A–Z)</option>
-              <option value="artist">Artist (A–Z)</option>
-              <option value="duration">Duration</option>
+              <option value="recent">{translate('uiRecentlySaved')}</option>
+              <option value="title">{t('uiTitleAZ')}</option>
+              <option value="artist">{translate('uiArtistAZ')}</option>
+              <option value="duration">{t('uiDuration')}</option>
             </select>
           </div>
         </div>
@@ -145,8 +163,8 @@ export function FavoritesPage() {
         fallback={
           <StateView
             kind="empty"
-            title="No favorites yet"
-            description="Tap the heart icon on any track to save it here."
+            title={translate('uiNoFavoritesYet')}
+            description={translate('uiTapTheHeartIconOnAnyTrack')}
           />
         }
       >
@@ -155,8 +173,8 @@ export function FavoritesPage() {
           fallback={
             <StateView
               kind="empty"
-              title="No matching favorites"
-              description={`No favorite tracks matched "${filterText().trim()}".`}
+              title={translate('uiNoMatchingFavorites')}
+              description={translate('uiNoFavoriteTracksMatched', [filterText().trim()])}
             />
           }
         >
@@ -166,27 +184,25 @@ export function FavoritesPage() {
               class="hidden grid-cols-[2.5rem_minmax(0,2fr)_minmax(0,1.2fr)_auto] items-center gap-3 border-b border-[var(--color-glass-border)]/60 px-2 pb-2 text-xs font-medium text-[var(--color-text-muted)] md:grid"
             >
               <span class="text-center">#</span>
-              <span>Title</span>
-              <span>Album</span>
+              <span>{t('uiTitle')}</span>
+              <span>{t('uiAlbum')}</span>
               <span class="flex w-44 items-center justify-end pr-16">
                 <ClockIcon class="h-3.5 w-3.5" />
               </span>
             </div>
 
-            <ol class="mt-1 flex flex-col gap-0.5">
-              <For each={playableTracks()}>
-                {(tr, idx) => (
-                  <TrackRow
-                    track={tr}
-                    index={idx()}
-                    showCover
-                    showAlbumCol
-                    queueContext={playableTracks()}
-                    onAddToPlaylist={(t) => setPlaylistTarget(t)}
-                  />
-                )}
-              </For>
-            </ol>
+            <VirtualCollection as="ol" items={playableTracks()} class="mt-1 flex flex-col gap-0.5">
+              {(tr, idx) => (
+                <TrackRow
+                  track={tr}
+                  index={idx()}
+                  showCover
+                  showAlbumCol
+                  queueContext={playableTracks()}
+                  onAddToPlaylist={(t) => setPlaylistTarget(t)}
+                />
+              )}
+            </VirtualCollection>
           </div>
         </Show>
       </Show>
