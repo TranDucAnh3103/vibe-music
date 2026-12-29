@@ -223,7 +223,7 @@ func TestGmailAppPasswordStripsSpacesAndNonGmailPreserves(t *testing.T) {
 
 func TestSendCodeChecksStartTLSAndWrapsAuthError(t *testing.T) {
 	// 1. Non-465 server without STARTTLS must fail cleanly at stage=starttls.
-	ln1, err := net.Listen("tcp", "127.0.0.1:0")
+	ln1, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -85,7 +85,7 @@ func (m *Manager) BrowseFiles(ctx context.Context, query ports.StorageBrowseQuer
 		if search != "" && !strings.Contains(strings.ToLower(relative), search) {
 			return nil
 		}
-		if query.Kind != "" && query.Kind != kind && !(query.Kind == "mp3" && ext == ".mp3") {
+		if query.Kind != "" && query.Kind != kind && (query.Kind != "mp3" || ext != ".mp3") {
 			return nil
 		}
 		if out.Total < query.Offset || len(out.Entries) >= storageBrowsePageSize {
