@@ -10,6 +10,9 @@ import (
 // MaxPendingImports bounds the shared queue, including jobs already running.
 const MaxPendingImports = 50
 
+// MaxCoverUploadBytes caps optional uploaded cover artwork (4 MiB).
+const MaxCoverUploadBytes int64 = 4 << 20
+
 var ErrImportQueueFull = errors.New("import queue capacity exceeded")
 
 // ImportSourceType identifies how a track entered the import pipeline.
@@ -42,7 +45,13 @@ type ImportJob struct {
 	SourceURL    string           `json:"source_url,omitempty"`
 	Title        string           `json:"title"`
 	Artist       string           `json:"artist,omitempty"`
+	AlbumArtist  string           `json:"album_artist,omitempty"`
 	Album        string           `json:"album,omitempty"`
+	Genre        string           `json:"genre,omitempty"`
+	Year         int              `json:"year,omitempty"`
+	TrackNumber  int              `json:"track_number,omitempty"`
+	CoverPath    string           `json:"-"`
+	HasCover     bool             `json:"has_cover"`
 	TargetFolder string           `json:"target_folder,omitempty"`
 	Status       ImportStatus     `json:"status"`
 	Progress     int              `json:"progress"`
@@ -50,6 +59,21 @@ type ImportJob struct {
 	ErrorMessage string           `json:"error_message,omitempty"`
 	CreatedAt    time.Time        `json:"created_at"`
 	UpdatedAt    time.Time        `json:"updated_at"`
+}
+
+// ImportJobMetaUpdate carries optional metadata fields to update on an import job.
+type ImportJobMetaUpdate struct {
+	Title        string
+	Artist       string
+	AlbumArtist  string
+	Album        string
+	Genre        string
+	Year         int
+	TrackNumber  int
+	TargetFolder string
+	CoverPath    string
+	HasCover     bool
+	UpdateCover  bool
 }
 
 // ImportQueueSummary summarizes job counts for a user's queue view.
@@ -76,23 +100,58 @@ type ImportCapabilities struct {
 	VPSRootPath           string `json:"vps_root_path,omitempty"`
 }
 
-// ImportUploadRequest carries a single streamed audio file upload.
+// ImportUploadRequest carries a single streamed audio file upload and optional metadata/cover.
 type ImportUploadRequest struct {
-	UserID       string
-	BatchID      string
-	Filename     string
-	RelativePath string
-	Folder       string
-	ConvertMP3   bool
-	Body         io.Reader
+	UserID           string
+	BatchID          string
+	Filename         string
+	RelativePath     string
+	Folder           string
+	ConvertMP3       bool
+	Title            string
+	Artist           string
+	AlbumArtist      string
+	Album            string
+	Genre            string
+	Year             int
+	TrackNumber      int
+	Organize         bool
+	Body             io.Reader
+	CoverBody        io.Reader
+	CoverContentType string
+	CoverFilename    string
+	CoverSize        int64
 }
 
 // ImportYouTubeRequest queues one or more YouTube video/playlist URLs.
 type ImportYouTubeRequest struct {
-	UserID  string
-	URLs    []string
-	Folder  string
-	BatchID string
+	UserID        string
+	URLs          []string
+	Folder        string
+	BatchID       string
+	Title         string
+	Artist        string
+	AlbumArtist   string
+	Album         string
+	Genre         string
+	Year          int
+	TrackNumber   int
+	Organize      *bool
+	FetchMetadata *bool
+}
+
+// YouTubeProbeResult summarizes metadata extracted from a YouTube URL without downloading media.
+type YouTubeProbeResult struct {
+	Title        string `json:"title"`
+	Artist       string `json:"artist"`
+	Album        string `json:"album"`
+	AlbumArtist  string `json:"album_artist"`
+	Genre        string `json:"genre"`
+	Year         int    `json:"year"`
+	DurationSec  int    `json:"duration_sec"`
+	ThumbnailURL string `json:"thumbnail_url"`
+	IsPlaylist   bool   `json:"is_playlist"`
+	EntryCount   int    `json:"entry_count"`
 }
 
 // ImportStore persists import jobs with strict user_id ownership on user-facing methods.
@@ -105,6 +164,7 @@ type ImportStore interface {
 	NextQueuedJob(ctx context.Context) (*ImportJob, error)
 	UpdateJobProgress(ctx context.Context, id string, status ImportStatus, progress int, outputPath, errMsg string) error
 	UpdateJobMeta(ctx context.Context, id, title, artist, album string) error
+	UpdateJobMetadata(ctx context.Context, id string, meta ImportJobMetaUpdate) error
 	ResetStaleActiveJobs(ctx context.Context, errMsg string) error
 	CancelJob(ctx context.Context, userID, id string) error
 	RetryJob(ctx context.Context, userID, id string) (*ImportJob, error)
@@ -117,6 +177,7 @@ type ImportService interface {
 	ListJobs(ctx context.Context, userID string, limit int) ([]ImportJob, ImportQueueSummary, error)
 	ImportUpload(ctx context.Context, req ImportUploadRequest) (*ImportJob, error)
 	EnqueueYouTube(ctx context.Context, req ImportYouTubeRequest) ([]ImportJob, int, error)
+	ProbeYouTube(ctx context.Context, rawURL string) (*YouTubeProbeResult, error)
 	CancelJob(ctx context.Context, userID, id string) error
 	RetryJob(ctx context.Context, userID, id string) (*ImportJob, error)
 	ClearCompleted(ctx context.Context, userID string) (int64, error)

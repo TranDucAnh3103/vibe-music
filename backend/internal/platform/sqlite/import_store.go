@@ -25,10 +25,23 @@ func NewImportStore(db *DB) *ImportStore {
 	}
 }
 
-const countPendingImportsSQL = `
-	SELECT COUNT(*) FROM import_jobs
-	WHERE status IN ('queued', 'downloading', 'converting', 'scanning')
-`
+const (
+	importJobColumns = `id, user_id, batch_id, source_type, source_url, title, artist, album_artist, album,
+		       genre, year, track_number, cover_path, has_cover,
+		       target_folder, status, progress, output_path, error_message, created_at, updated_at`
+
+	countPendingImportsSQL = `
+		SELECT COUNT(*) FROM import_jobs
+		WHERE status IN ('queued', 'downloading', 'converting', 'scanning')
+	`
+)
+
+func boolToInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
 
 func (s *ImportStore) CountPendingJobs(ctx context.Context) (int, error) {
 	var count int
@@ -84,10 +97,11 @@ func (s *ImportStore) CreateJobs(ctx context.Context, jobs []*ports.ImportJob) e
 
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO import_jobs (
-			id, user_id, batch_id, source_type, source_url, title, artist, album,
+			id, user_id, batch_id, source_type, source_url, title, artist, album_artist, album,
+			genre, year, track_number, cover_path, has_cover,
 			target_folder, status, progress, output_path, error_message, created_at, updated_at
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		return fmt.Errorf("prepare create import jobs: %w", err)
@@ -104,7 +118,9 @@ func (s *ImportStore) CreateJobs(ctx context.Context, jobs []*ports.ImportJob) e
 		}
 		if _, err := stmt.ExecContext(ctx,
 			job.ID, job.UserID, job.BatchID, string(job.SourceType), job.SourceURL,
-			job.Title, job.Artist, job.Album, job.TargetFolder, string(job.Status),
+			job.Title, job.Artist, job.AlbumArtist, job.Album,
+			job.Genre, job.Year, job.TrackNumber, job.CoverPath, boolToInt(job.HasCover),
+			job.TargetFolder, string(job.Status),
 			job.Progress, job.OutputPath, job.ErrorMessage,
 			formatTS(job.CreatedAt), formatTS(job.UpdatedAt),
 		); err != nil {
@@ -121,19 +137,23 @@ func scanImportJob(scanner interface{ Scan(dest ...any) error }) (*ports.ImportJ
 	var (
 		j          ports.ImportJob
 		sourceType string
+		hasCover   int
 		status     string
 		created    string
 		updated    string
 	)
 	if err := scanner.Scan(
 		&j.ID, &j.UserID, &j.BatchID, &sourceType, &j.SourceURL,
-		&j.Title, &j.Artist, &j.Album, &j.TargetFolder, &status,
+		&j.Title, &j.Artist, &j.AlbumArtist, &j.Album,
+		&j.Genre, &j.Year, &j.TrackNumber, &j.CoverPath, &hasCover,
+		&j.TargetFolder, &status,
 		&j.Progress, &j.OutputPath, &j.ErrorMessage, &created, &updated,
 	); err != nil {
 		return nil, err
 	}
 	j.SourceType = ports.ImportSourceType(sourceType)
 	j.Status = ports.ImportStatus(status)
+	j.HasCover = hasCover != 0
 	var err error
 	if j.CreatedAt, err = parseTS(created); err != nil {
 		return nil, fmt.Errorf("parse import job created_at: %w", err)
@@ -147,8 +167,7 @@ func scanImportJob(scanner interface{ Scan(dest ...any) error }) (*ports.ImportJ
 // GetJob returns a single import job strictly if owned by userID.
 func (s *ImportStore) GetJob(ctx context.Context, userID, id string) (*ports.ImportJob, error) {
 	row := s.db.Reader.QueryRowContext(ctx, `
-		SELECT id, user_id, batch_id, source_type, source_url, title, artist, album,
-		       target_folder, status, progress, output_path, error_message, created_at, updated_at
+		SELECT `+importJobColumns+`
 		FROM import_jobs
 		WHERE id = ? AND user_id = ?
 		LIMIT 1
@@ -169,8 +188,7 @@ func (s *ImportStore) ListJobs(ctx context.Context, userID string, limit int) ([
 		limit = 100
 	}
 	rows, err := s.db.Reader.QueryContext(ctx, `
-		SELECT id, user_id, batch_id, source_type, source_url, title, artist, album,
-		       target_folder, status, progress, output_path, error_message, created_at, updated_at
+		SELECT `+importJobColumns+`
 		FROM import_jobs
 		WHERE user_id = ?
 		ORDER BY (status IN ('queued', 'downloading', 'converting', 'scanning')) DESC, created_at DESC, rowid DESC
@@ -198,8 +216,7 @@ func (s *ImportStore) ListJobs(ctx context.Context, userID string, limit int) ([
 // NextQueuedJob returns the oldest queued YouTube import job for the background worker.
 func (s *ImportStore) NextQueuedJob(ctx context.Context) (*ports.ImportJob, error) {
 	row := s.db.Reader.QueryRowContext(ctx, `
-		SELECT id, user_id, batch_id, source_type, source_url, title, artist, album,
-		       target_folder, status, progress, output_path, error_message, created_at, updated_at
+		SELECT `+importJobColumns+`
 		FROM import_jobs
 		WHERE source_type = 'youtube' AND status = 'queued'
 		ORDER BY created_at ASC, rowid ASC
@@ -246,16 +263,44 @@ func (s *ImportStore) UpdateJobProgress(ctx context.Context, id string, status p
 
 // UpdateJobMeta updates display metadata for a job.
 func (s *ImportStore) UpdateJobMeta(ctx context.Context, id, title, artist, album string) error {
+	return s.UpdateJobMetadata(ctx, id, ports.ImportJobMetaUpdate{
+		Title:  title,
+		Artist: artist,
+		Album:  album,
+	})
+}
+
+// UpdateJobMetadata updates extended display/tag metadata and cover state for a job.
+func (s *ImportStore) UpdateJobMetadata(ctx context.Context, id string, meta ports.ImportJobMetaUpdate) error {
 	_, err := s.db.Writer.ExecContext(ctx, `
 		UPDATE import_jobs
 		SET title = CASE WHEN ? <> '' THEN ? ELSE title END,
 		    artist = CASE WHEN ? <> '' THEN ? ELSE artist END,
+		    album_artist = CASE WHEN ? <> '' THEN ? ELSE album_artist END,
 		    album = CASE WHEN ? <> '' THEN ? ELSE album END,
+		    genre = CASE WHEN ? <> '' THEN ? ELSE genre END,
+		    year = CASE WHEN ? > 0 THEN ? ELSE year END,
+		    track_number = CASE WHEN ? > 0 THEN ? ELSE track_number END,
+		    target_folder = CASE WHEN ? <> '' THEN ? ELSE target_folder END,
+		    cover_path = CASE WHEN ? = 1 THEN ? ELSE cover_path END,
+		    has_cover = CASE WHEN ? = 1 THEN ? ELSE has_cover END,
 		    updated_at = ?
 		WHERE id = ?
-	`, title, title, artist, artist, album, album, formatTS(s.now()), id)
+	`,
+		meta.Title, meta.Title,
+		meta.Artist, meta.Artist,
+		meta.AlbumArtist, meta.AlbumArtist,
+		meta.Album, meta.Album,
+		meta.Genre, meta.Genre,
+		meta.Year, meta.Year,
+		meta.TrackNumber, meta.TrackNumber,
+		meta.TargetFolder, meta.TargetFolder,
+		boolToInt(meta.UpdateCover), meta.CoverPath,
+		boolToInt(meta.UpdateCover), boolToInt(meta.HasCover),
+		formatTS(s.now()), id,
+	)
 	if err != nil {
-		return fmt.Errorf("update import job meta: %w", err)
+		return fmt.Errorf("update import job metadata: %w", err)
 	}
 	return nil
 }

@@ -58,6 +58,7 @@ services:
       BACKUPS_DIR: ${BACKUPS_DIR:-/backups}
       STORAGE_QUOTA_BYTES: ${STORAGE_QUOTA_BYTES:-10737418240}
       IMPORT_MAX_UPLOAD_BYTES: ${IMPORT_MAX_UPLOAD_BYTES:-67108864}
+      TMPDIR: /tmp
       SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
       GOMEMLIMIT: ${GOMEMLIMIT:-360MiB}
     volumes:
@@ -100,6 +101,9 @@ services:
       GONIC_CACHE_PATH: /cache
       GONIC_DB_PATH: /data/gonic.db
       GONIC_SCAN_AT_START_ENABLED: "false"
+      GONIC_SCAN_WATCHER_ENABLED: "true"
+      GONIC_SCAN_INTERVAL: "5"
+      GONIC_SCAN_EMBEDDED_COVER_ENABLED: "true"
       GONIC_MULTI_VALUE_GENRE: "multi"
     volumes:
       - ${MUSIC_HOST_PATH:-./music}:/music:ro

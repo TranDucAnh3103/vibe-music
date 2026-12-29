@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/mypop-music/mypop-music/backend/internal/ports"
 )
@@ -70,7 +71,7 @@ type UnavailableError struct {
 
 func (e UnavailableError) Error() string { return e.Message }
 
-// CommandRunner abstracts external CLI execution (yt-dlp / ffmpeg) for clean testing.
+// CommandRunner abstracts external CLI execution (yt-dlp / ffmpeg / ffprobe) for clean testing.
 type CommandRunner interface {
 	LookPath(name string) (string, error)
 	Output(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -83,27 +84,46 @@ func (execCommandRunner) LookPath(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
-func (execCommandRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+func (r execCommandRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return r.OutputInDir(ctx, os.TempDir(), name, args...)
+}
+
+func (execCommandRunner) OutputInDir(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	if strings.TrimSpace(dir) != "" {
+		cmd.Dir = dir
+	} else {
+		cmd.Dir = os.TempDir()
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
+		msg := scrubControlChars(stderr.String())
 		if msg == "" {
-			msg = err.Error()
+			msg = scrubControlChars(err.Error())
 		}
-		if len(msg) > 240 {
-			msg = msg[:240]
+		if utf8.RuneCountInString(msg) > errRingMaxChars {
+			runes := []rune(msg)
+			msg = string(runes[len(runes)-errRingMaxChars:])
 		}
 		return nil, fmt.Errorf("%s failed: %s", name, msg)
 	}
 	return stdout.Bytes(), nil
 }
 
-func (execCommandRunner) Stream(ctx context.Context, name string, args []string, onLine func(string)) error {
+func (r execCommandRunner) Stream(ctx context.Context, name string, args []string, onLine func(string)) error {
+	return r.StreamInDir(ctx, os.TempDir(), name, args, onLine)
+}
+
+func (execCommandRunner) StreamInDir(ctx context.Context, dir, name string, args []string, onLine func(string)) error {
 	cmd := exec.CommandContext(ctx, name, args...)
+	if strings.TrimSpace(dir) != "" {
+		cmd.Dir = dir
+	} else {
+		cmd.Dir = os.TempDir()
+	}
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
 	cmd.Stderr = pw
@@ -114,11 +134,8 @@ func (execCommandRunner) Stream(ctx context.Context, name string, args []string,
 		return err
 	}
 
-	var (
-		scanWG   sync.WaitGroup
-		lastLine string
-		lineMu   sync.Mutex
-	)
+	var scanWG sync.WaitGroup
+	errBuf := newLineRingBuffer(errRingMaxLines, errRingMaxChars)
 	scanWG.Add(1)
 	go func() {
 		defer scanWG.Done()
@@ -129,9 +146,7 @@ func (execCommandRunner) Stream(ctx context.Context, name string, args []string,
 			if line == "" {
 				continue
 			}
-			lineMu.Lock()
-			lastLine = line
-			lineMu.Unlock()
+			errBuf.Add(line)
 			if onLine != nil {
 				onLine(line)
 			}
@@ -147,18 +162,19 @@ func (execCommandRunner) Stream(ctx context.Context, name string, args []string,
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		lineMu.Lock()
-		tail := lastLine
-		lineMu.Unlock()
-		if tail != "" {
-			if len(tail) > 240 {
-				tail = tail[:240]
-			}
+		if tail := errBuf.String(); tail != "" {
 			return fmt.Errorf("%s failed: %s", name, tail)
 		}
 		return waitErr
 	}
 	return nil
+}
+
+type youtubeJobOpts struct {
+	organize       bool
+	fetchMetadata  bool
+	explicitFolder bool
+	userMeta       audioMeta
 }
 
 // ManagerConfig configures the music import manager.
@@ -186,6 +202,7 @@ type Manager struct {
 
 	mu           sync.Mutex
 	activeCancel map[string]context.CancelFunc
+	jobOpts      map[string]youtubeJobOpts
 	scanTimer    *time.Timer
 }
 
@@ -209,6 +226,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		runner:         runner,
 		wakeCh:         make(chan struct{}, 1),
 		activeCancel:   make(map[string]context.CancelFunc),
+		jobOpts:        make(map[string]youtubeJobOpts),
 	}
 }
 
@@ -310,7 +328,11 @@ func (m *Manager) scheduleScan() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if _, err := m.catalog.StartScan(ctx); err != nil && m.log != nil {
-			m.log.Warn("auto library scan after import failed", slog.String("error", err.Error()))
+			if isScanAuthError(err) {
+				m.log.Info("gonic automatic scan watcher will index imported track")
+			} else {
+				m.log.Warn("auto library scan after import failed", slog.String("error", err.Error()))
+			}
 		}
 	})
 }
@@ -372,7 +394,9 @@ func isPlaylistCandidate(rawURL string) bool {
 	return strings.Contains(strings.ToLower(u.Path), "/playlist") || u.Query().Get("list") != ""
 }
 
-// ImportUpload saves a streamed audio file into the configured import directory (optionally converting to MP3).
+// ImportUpload saves a streamed audio file into the configured import directory,
+// optionally converts to MP3, embeds ID3v2.3 metadata + cover art, writes cover.jpg,
+// and ensures 0o755/0o644 permissions for Gonic UID 1000.
 func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadRequest) (*ports.ImportJob, error) {
 	importDir := m.effectiveImportDir(ctx)
 	if importDir == "" {
@@ -384,58 +408,80 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 			return nil, err
 		}
 	}
+	if err := validateMetaFields(req.Year, req.TrackNumber); err != nil {
+		return nil, err
+	}
 	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(req.Filename)))
 	if _, ok := allowedAudioExts[ext]; !ok {
 		return nil, ValidationError{Message: fmt.Sprintf("unsupported audio format %q (allowed: mp3, flac, m4a, ogg, opus, wav, aac)", ext)}
 	}
 
-	destFolder := buildSafeRelativeFolder(req.Folder, req.RelativePath)
-	destDir := importDir
-	if destFolder != "" {
-		destDir = filepath.Join(importDir, filepath.FromSlash(destFolder))
+	var (
+		coverExt  string
+		coverData []byte
+	)
+	if req.CoverBody != nil {
+		var cErr error
+		coverExt, coverData, cErr = validateCoverImage(req.CoverBody, req.CoverContentType, ports.MaxCoverUploadBytes)
+		if cErr != nil {
+			return nil, cErr
+		}
 	}
-	if err := ensureInsideRoot(importDir, destDir); err != nil {
-		return nil, ValidationError{Message: "invalid destination folder path"}
-	}
-	if err := os.MkdirAll(destDir, 0o750); err != nil {
+
+	if err := mkdirAllPublic(importDir, importDir); err != nil {
 		return nil, fmt.Errorf("create import directory: %w", err)
 	}
 
-	baseTitle := strings.TrimSuffix(filepath.Base(req.Filename), filepath.Ext(req.Filename))
-	safeStem := sanitizeSegment(baseTitle)
-	if safeStem == "" {
-		safeStem = "imported-track"
-	}
+	userMeta := cleanAudioMeta(audioMeta{
+		Title:       req.Title,
+		Artist:      req.Artist,
+		AlbumArtist: req.AlbumArtist,
+		Album:       req.Album,
+		Genre:       req.Genre,
+		Year:        req.Year,
+		TrackNumber: req.TrackNumber,
+	})
 
+	baseTitle := strings.TrimSuffix(filepath.Base(req.Filename), filepath.Ext(req.Filename))
 	finalExt := ext
-	convertToMP3 := req.ConvertMP3 && ext != ".mp3"
+	_, ffErr := m.runner.LookPath("ffmpeg")
+	ffmpegAvailable := ffErr == nil
+	convertToMP3 := req.ConvertMP3 && ext != ".mp3" && ffmpegAvailable
 	if convertToMP3 {
-		if _, err := m.runner.LookPath("ffmpeg"); err != nil {
-			convertToMP3 = false
-		} else {
-			finalExt = ".mp3"
-		}
+		finalExt = ".mp3"
 	}
 
 	id, err := randomHexID()
 	if err != nil {
 		return nil, err
 	}
+
+	initialTitle := userMeta.Title
+	if initialTitle == "" {
+		initialTitle = strings.TrimSpace(baseTitle)
+	}
+	if initialTitle == "" {
+		initialTitle = "imported-track"
+	}
+	initialFolder := resolveUploadFolder(req, userMeta, userMeta)
 	now := time.Now().UTC()
 	job := &ports.ImportJob{
 		ID:           id,
 		UserID:       req.UserID,
 		BatchID:      sanitizeSegment(req.BatchID),
 		SourceType:   ports.ImportSourceUpload,
-		Title:        strings.TrimSpace(baseTitle),
-		TargetFolder: destFolder,
+		Title:        initialTitle,
+		Artist:       userMeta.Artist,
+		AlbumArtist:  userMeta.AlbumArtist,
+		Album:        userMeta.Album,
+		Genre:        userMeta.Genre,
+		Year:         userMeta.Year,
+		TrackNumber:  userMeta.TrackNumber,
+		TargetFolder: initialFolder,
 		Status:       ports.ImportStatusDownloading,
 		Progress:     15,
 		CreatedAt:    now,
 		UpdatedAt:    now,
-	}
-	if job.Title == "" {
-		job.Title = safeStem
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	m.mu.Lock()
@@ -451,10 +497,11 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		return nil, err
 	}
 
-	tmpPath := filepath.Join(destDir, "."+id+".upload"+ext)
+	// Stage inside importDir so final os.Rename is always on the same filesystem.
+	tmpPath := filepath.Join(importDir, "."+id+".upload"+ext)
 	defer func() { _ = os.Remove(tmpPath) }()
 
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
 		return nil, fmt.Errorf("create temp upload file: %w", err)
@@ -468,6 +515,7 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
 		return nil, fmt.Errorf("close upload file: %w", err)
 	}
+	_ = chmodPublicFile(tmpPath)
 
 	if fi, statErr := os.Stat(tmpPath); statErr == nil && fi.Size() > maxUploadBytes {
 		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", "file exceeds maximum upload size")
@@ -480,17 +528,124 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		}
 	}
 
+	// Best-effort read existing tags so Artist/Album organization and job metadata populate when fields are blank.
+	var existingTags audioMeta
+	if !userMeta.TitleIsComplete() {
+		existingTags = probeAudioTags(ctx, m.runner, tmpPath)
+	}
+	effectiveMeta := mergeAudioMeta(userMeta, existingTags)
+	if effectiveMeta.Title == "" {
+		effectiveMeta.Title = initialTitle
+	}
+
+	destFolder := resolveUploadFolder(req, userMeta, effectiveMeta)
+	destDir := importDir
+	if destFolder != "" {
+		destDir = filepath.Join(importDir, filepath.FromSlash(destFolder))
+	}
+	if err := ensureInsideRoot(importDir, destDir); err != nil {
+		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", "invalid destination folder path")
+		return nil, ValidationError{Message: "invalid destination folder path"}
+	}
+	if err := mkdirAllPublic(importDir, destDir); err != nil {
+		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
+		return nil, fmt.Errorf("create import directory: %w", err)
+	}
+
+	stemBase := userMeta.Title
+	if stemBase == "" {
+		stemBase = baseTitle
+	}
+	safeStem := sanitizeSegment(stemBase)
+	if safeStem == "" {
+		safeStem = "imported-track"
+	}
+	safeStem = formatTrackStem(safeStem, effectiveMeta.TrackNumber)
+	if safeStem == "" {
+		safeStem = "imported-track"
+	}
+
+	var (
+		coverJPGPath   string
+		extractedCover string
+		coverCleanup   = func() {}
+	)
+	if len(coverData) > 0 {
+		var cErr error
+		coverJPGPath, coverCleanup, cErr = writeCoverTempJPEG(ctx, m.runner, os.TempDir(), id, coverExt, coverData)
+		if cErr != nil {
+			_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", cErr.Error())
+			return nil, cErr
+		}
+		defer coverCleanup()
+	} else if convertToMP3 && ffmpegAvailable {
+		// Extract embedded artwork BEFORE non-MP3 -vn conversion strips it.
+		tmpCover := filepath.Join(os.TempDir(), "."+id+".extracted.jpg")
+		if extractEmbeddedCover(ctx, m.runner, destDir, tmpPath, tmpCover) {
+			extractedCover = tmpCover
+			defer func() { _ = os.Remove(tmpCover) }()
+		}
+	}
+
+	embedCoverPath := coverJPGPath
+	if embedCoverPath == "" {
+		embedCoverPath = extractedCover
+	}
+
 	stagedPath := tmpPath
-	if convertToMP3 {
+	needMetadataPass := finalExt == ".mp3" && ffmpegAvailable && (userMeta.hasAny() || embedCoverPath != "")
+	if convertToMP3 || needMetadataPass {
 		if err := m.store.UpdateJobProgress(ctx, id, ports.ImportStatusConverting, 70, "", ""); err != nil {
 			_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
 			return nil, err
 		}
-		stagedPath = filepath.Join(destDir, "."+id+".converted.mp3")
+		stagedPath = filepath.Join(destDir, "."+id+".processed.mp3")
 		defer func() { _ = os.Remove(stagedPath) }()
-		if _, err := m.runner.Output(ctx, "ffmpeg", "-y", "-i", tmpPath, "-vn", "-codec:a", "libmp3lame", "-qscale:a", "2", stagedPath); err != nil {
+		ffArgs := buildFFmpegMetadataArgs(tmpPath, embedCoverPath, stagedPath, convertToMP3, userMeta)
+		if _, err := runOutputInDir(ctx, m.runner, destDir, "ffmpeg", ffArgs...); err != nil {
 			_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
-			return nil, fmt.Errorf("convert to mp3: %w", err)
+			return nil, fmt.Errorf("process audio with ffmpeg: %w", err)
+		}
+		_ = chmodPublicFile(stagedPath)
+	}
+
+	var (
+		relCover string
+		hasCover bool
+	)
+	if coverJPGPath != "" {
+		if writtenPath, _, cErr := writeCoverFileAtomic(destDir, coverJPGPath, true); cErr == nil {
+			if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
+				relCover = filepath.ToSlash(r)
+				hasCover = true
+			}
+		}
+	} else {
+		existingCover := filepath.Join(destDir, "cover.jpg")
+		if fi, statErr := os.Stat(existingCover); statErr == nil && fi.Size() > 0 {
+			_ = chmodPublicFile(existingCover)
+			if r, rErr := filepath.Rel(importDir, existingCover); rErr == nil && !strings.HasPrefix(r, "..") {
+				relCover = filepath.ToSlash(r)
+				hasCover = true
+			}
+		} else if extractedCover != "" {
+			if writtenPath, _, cErr := writeCoverFileAtomic(destDir, extractedCover, false); cErr == nil {
+				if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
+					relCover = filepath.ToSlash(r)
+					hasCover = true
+				}
+			}
+		} else if ffmpegAvailable {
+			tmpCover := filepath.Join(os.TempDir(), "."+id+".extracted.jpg")
+			if extractEmbeddedCover(ctx, m.runner, destDir, stagedPath, tmpCover) {
+				defer func() { _ = os.Remove(tmpCover) }()
+				if writtenPath, _, cErr := writeCoverFileAtomic(destDir, tmpCover, false); cErr == nil {
+					if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
+						relCover = filepath.ToSlash(r)
+						hasCover = true
+					}
+				}
+			}
 		}
 	}
 
@@ -507,9 +662,26 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		if err != nil {
 			return err
 		}
+		_ = chmodPublicFile(stagedPath)
 		if err := os.Rename(stagedPath, finalPath); err != nil {
 			return fmt.Errorf("finalize uploaded file: %w", err)
 		}
+		if err := chmodPublicFile(finalPath); err != nil {
+			return fmt.Errorf("chmod uploaded file: %w", err)
+		}
+		_ = m.store.UpdateJobMetadata(context.WithoutCancel(ctx), id, ports.ImportJobMetaUpdate{
+			Title:        effectiveMeta.Title,
+			Artist:       effectiveMeta.Artist,
+			AlbumArtist:  effectiveMeta.AlbumArtist,
+			Album:        effectiveMeta.Album,
+			Genre:        effectiveMeta.Genre,
+			Year:         effectiveMeta.Year,
+			TrackNumber:  effectiveMeta.TrackNumber,
+			TargetFolder: destFolder,
+			CoverPath:    relCover,
+			HasCover:     hasCover,
+			UpdateCover:  hasCover,
+		})
 		return m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusCompleted, 100, filepath.ToSlash(relOut), "")
 	}()
 	if finalizeErr != nil {
@@ -521,6 +693,11 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 	return m.store.GetJob(ctx, req.UserID, id)
 }
 
+func (m audioMeta) TitleIsComplete() bool {
+	return m.Title != "" && m.Artist != "" && m.AlbumArtist != "" &&
+		m.Album != "" && m.Genre != "" && m.Year > 0 && m.TrackNumber > 0
+}
+
 type ytPlaylistJSON struct {
 	Title   string `json:"title"`
 	Entries []struct {
@@ -529,6 +706,41 @@ type ytPlaylistJSON struct {
 		URL      string `json:"url"`
 		Uploader string `json:"uploader"`
 	} `json:"entries"`
+}
+
+// ProbeYouTube fetches metadata for a YouTube video or playlist URL without downloading media.
+func (m *Manager) ProbeYouTube(ctx context.Context, rawURL string) (*ports.YouTubeProbeResult, error) {
+	validURL, err := ValidateYouTubeURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := m.runner.LookPath("yt-dlp"); err != nil {
+		return nil, UnavailableError{Message: "yt-dlp is not available in this server environment"}
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+
+	args := []string{
+		"--dump-single-json",
+		"--no-download",
+		"--no-cache-dir",
+		"--no-warnings",
+	}
+	if rt := detectJSRuntime(m.runner); rt != "" {
+		args = append(args, "--js-runtimes", rt)
+	}
+	isPl := isPlaylistCandidate(validURL)
+	if isPl {
+		args = append(args, "--flat-playlist", "--playlist-end", strconv.Itoa(maxPlaylistExpand))
+	}
+	args = append(args, "--", validURL)
+
+	out, err := runOutputInDir(probeCtx, m.runner, os.TempDir(), "yt-dlp", args...)
+	if err != nil {
+		return nil, err
+	}
+	return parseProbeJSON(out, isPl)
 }
 
 // EnqueueYouTube validates URLs, expands YouTube playlists via yt-dlp when available,
@@ -544,6 +756,9 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 	}
 	if _, err := m.runner.LookPath("yt-dlp"); err != nil {
 		return nil, 0, UnavailableError{Message: "yt-dlp is not available in this server environment"}
+	}
+	if err := validateMetaFields(req.Year, req.TrackNumber); err != nil {
+		return nil, 0, err
 	}
 	if len(req.URLs) == 0 {
 		return nil, 0, ValidationError{Message: "provide at least one YouTube URL"}
@@ -569,9 +784,29 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 		}
 	}
 	safeFolder := buildSafeRelativeFolder(req.Folder, "")
+	organize := true
+	if req.Organize != nil {
+		organize = *req.Organize
+	}
+	fetchMeta := true
+	if req.FetchMetadata != nil {
+		fetchMeta = *req.FetchMetadata
+	}
+	userMeta := cleanAudioMeta(audioMeta{
+		Title:       req.Title,
+		Artist:      req.Artist,
+		AlbumArtist: req.AlbumArtist,
+		Album:       req.Album,
+		Genre:       req.Genre,
+		Year:        req.Year,
+		TrackNumber: req.TrackNumber,
+	})
+	singleURL := len(req.URLs) == 1
+	jsRT := detectJSRuntime(m.runner)
 
 	var (
 		jobs          []*ports.ImportJob
+		optsByJob     = make(map[string]youtubeJobOpts)
 		expandedCount int
 	)
 
@@ -584,16 +819,17 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 		// Expand playlist links so the user sees every track individually in the queue.
 		if isPlaylistCandidate(validURL) {
 			expandCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			out, expErr := m.runner.Output(expandCtx, "yt-dlp", "--flat-playlist", "--dump-single-json", "--no-warnings", "--playlist-end", strconv.Itoa(maxPlaylistExpand), "--", validURL)
+			expArgs := []string{"--flat-playlist", "--dump-single-json", "--no-cache-dir", "--no-warnings", "--playlist-end", strconv.Itoa(maxPlaylistExpand)}
+			if jsRT != "" {
+				expArgs = append(expArgs, "--js-runtimes", jsRT)
+			}
+			expArgs = append(expArgs, "--", validURL)
+			out, expErr := runOutputInDir(expandCtx, m.runner, os.TempDir(), "yt-dlp", expArgs...)
 			cancel()
 			if expErr == nil && len(out) > 0 {
 				var parsed ytPlaylistJSON
 				if jErr := json.Unmarshal(out, &parsed); jErr == nil && len(parsed.Entries) > 0 {
-					plFolder := safeFolder
-					if plFolder == "" && parsed.Title != "" {
-						plFolder = sanitizeSegment(parsed.Title)
-					}
-					for _, ent := range parsed.Entries {
+					for i, ent := range parsed.Entries {
 						entryURL := strings.TrimSpace(ent.URL)
 						if entryURL == "" && ent.ID != "" {
 							entryURL = "https://www.youtube.com/watch?v=" + ent.ID
@@ -611,6 +847,32 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 						if title == "" {
 							title = entryURL
 						}
+						entryMeta := mergeAudioMeta(audioMeta{
+							Artist:      userMeta.Artist,
+							AlbumArtist: userMeta.AlbumArtist,
+							Album:       userMeta.Album,
+							Genre:       userMeta.Genre,
+							Year:        userMeta.Year,
+						}, audioMeta{
+							Artist: strings.TrimSpace(ent.Uploader),
+							Album:  strings.TrimSpace(parsed.Title),
+						})
+						plFolder := safeFolder
+						if plFolder == "" && organize {
+							if entryMeta.hasOrgFields() {
+								plFolder = buildArtistAlbumFolder(entryMeta)
+							} else if parsed.Title != "" {
+								plFolder = sanitizeSegment(parsed.Title)
+							}
+						}
+						jobOverride := userMeta
+						jobOverride.Title = ""
+						jobOverride.TrackNumber = 0
+						if userMeta.TrackNumber > 0 && len(parsed.Entries) == 1 {
+							jobOverride.TrackNumber = userMeta.TrackNumber
+						} else if parsed.Title != "" {
+							entryMeta.TrackNumber = i + 1
+						}
 						jobs = append(jobs, &ports.ImportJob{
 							ID:           id,
 							UserID:       req.UserID,
@@ -618,12 +880,22 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 							SourceType:   ports.ImportSourceYouTube,
 							SourceURL:    entryURL,
 							Title:        title,
-							Artist:       strings.TrimSpace(ent.Uploader),
-							Album:        strings.TrimSpace(parsed.Title),
+							Artist:       entryMeta.Artist,
+							AlbumArtist:  entryMeta.AlbumArtist,
+							Album:        entryMeta.Album,
+							Genre:        entryMeta.Genre,
+							Year:         entryMeta.Year,
+							TrackNumber:  entryMeta.TrackNumber,
 							TargetFolder: plFolder,
 							Status:       ports.ImportStatusQueued,
 							Progress:     0,
 						})
+						optsByJob[id] = youtubeJobOpts{
+							organize:       organize,
+							fetchMetadata:  fetchMeta,
+							explicitFolder: safeFolder != "",
+							userMeta:       jobOverride,
+						}
 						if len(jobs) > ports.MaxPendingImports {
 							return nil, 0, ports.ErrImportQueueFull
 						}
@@ -638,17 +910,41 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 		if idErr != nil {
 			return nil, 0, idErr
 		}
+		jobOverride := userMeta
+		if !singleURL {
+			jobOverride.Title = ""
+		}
+		title := validURL
+		if jobOverride.Title != "" {
+			title = jobOverride.Title
+		}
+		targetFolder := safeFolder
+		if targetFolder == "" && organize && jobOverride.hasOrgFields() {
+			targetFolder = buildArtistAlbumFolder(jobOverride)
+		}
 		jobs = append(jobs, &ports.ImportJob{
 			ID:           id,
 			UserID:       req.UserID,
 			BatchID:      batchID,
 			SourceType:   ports.ImportSourceYouTube,
 			SourceURL:    validURL,
-			Title:        validURL,
-			TargetFolder: safeFolder,
+			Title:        title,
+			Artist:       jobOverride.Artist,
+			AlbumArtist:  jobOverride.AlbumArtist,
+			Album:        jobOverride.Album,
+			Genre:        jobOverride.Genre,
+			Year:         jobOverride.Year,
+			TrackNumber:  jobOverride.TrackNumber,
+			TargetFolder: targetFolder,
 			Status:       ports.ImportStatusQueued,
 			Progress:     0,
 		})
+		optsByJob[id] = youtubeJobOpts{
+			organize:       organize,
+			fetchMetadata:  fetchMeta,
+			explicitFolder: safeFolder != "",
+			userMeta:       jobOverride,
+		}
 	}
 
 	if len(jobs) == 0 {
@@ -657,6 +953,11 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 	if err := m.store.CreateJobs(ctx, jobs); err != nil {
 		return nil, 0, err
 	}
+	m.mu.Lock()
+	for id, opts := range optsByJob {
+		m.jobOpts[id] = opts
+	}
+	m.mu.Unlock()
 	m.notifyWorker()
 
 	out := make([]ports.ImportJob, len(jobs))
@@ -673,6 +974,7 @@ func (m *Manager) CancelJob(ctx context.Context, userID, id string) error {
 	if err := m.store.CancelJob(ctx, userID, id); err != nil {
 		return err
 	}
+	delete(m.jobOpts, id)
 	if cancel, ok := m.activeCancel[id]; ok {
 		cancel()
 	}
@@ -694,6 +996,40 @@ func (m *Manager) ClearCompleted(ctx context.Context, userID string) (int64, err
 	return m.store.DeleteCompletedJobs(ctx, userID)
 }
 
+func (m *Manager) popJobOpts(job *ports.ImportJob) youtubeJobOpts {
+	m.mu.Lock()
+	opts, ok := m.jobOpts[job.ID]
+	if ok {
+		delete(m.jobOpts, job.ID)
+	}
+	m.mu.Unlock()
+	if ok {
+		return opts
+	}
+	// Defaults after process restart (recover metadata overrides already stored on the job row).
+	return youtubeJobOpts{
+		organize:       true,
+		fetchMetadata:  true,
+		explicitFolder: false,
+		userMeta: audioMeta{
+			Title:       nonURLTitle(job.Title),
+			Artist:      job.Artist,
+			AlbumArtist: job.AlbumArtist,
+			Album:       job.Album,
+			Genre:       job.Genre,
+			Year:        job.Year,
+			TrackNumber: job.TrackNumber,
+		},
+	}
+}
+
+func nonURLTitle(title string) string {
+	if strings.HasPrefix(title, "http://") || strings.HasPrefix(title, "https://") {
+		return ""
+	}
+	return title
+}
+
 func (m *Manager) processOne(parentCtx context.Context) bool {
 	job, err := m.store.NextQueuedJob(parentCtx)
 	if err != nil {
@@ -702,6 +1038,7 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 		}
 		return false
 	}
+	opts := m.popJobOpts(job)
 
 	jobCtx, cancel := context.WithTimeout(parentCtx, 15*time.Minute)
 	m.mu.Lock()
@@ -734,31 +1071,44 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 		_ = m.store.UpdateJobProgress(context.Background(), job.ID, ports.ImportStatusFailed, 0, "", "invalid destination folder")
 		return true
 	}
-	if err := os.MkdirAll(destDir, 0o750); err != nil {
+	if err := mkdirAllPublic(importDir, destDir); err != nil {
 		_ = m.store.UpdateJobProgress(context.Background(), job.ID, ports.ImportStatusFailed, 0, "", err.Error())
 		return true
 	}
 
-	outTemplate := filepath.Join(destDir, "%(title).100s [%(id)s].%(ext)s")
 	args := []string{
+		"--no-cache-dir",
 		"--no-playlist",
 		"-x",
 		"--audio-format", "mp3",
 		"--audio-quality", "0",
+		"--convert-thumbnails", "jpg",
 		"--embed-thumbnail",
-		"--add-metadata",
+		"-P", "home:" + destDir,
+		"-P", "temp:" + ytDlpTempDir(),
+		"--postprocessor-args", "ExtractAudio+ffmpeg_o:-id3v2_version 3",
+		"--no-quiet",
 		"--newline",
 		"--progress",
-		"--restrict-filenames",
-		"-o", outTemplate,
-		"--", job.SourceURL,
+		"--print", "after_move:filepath",
 	}
+	if opts.fetchMetadata {
+		args = append(args,
+			"--embed-metadata",
+			"--postprocessor-args", "Metadata+ffmpeg_o:-id3v2_version 3",
+		)
+	}
+	if rt := detectJSRuntime(m.runner); rt != "" {
+		args = append(args, "--js-runtimes", rt)
+	}
+	args = append(args, "-o", "%(title).100s [%(id)s].%(ext)s", "--", job.SourceURL)
 
 	var (
-		lastPct  int
-		lastDest string
+		lastPct     int
+		lastDest    string
+		printedDest string
 	)
-	runErr := m.runner.Stream(jobCtx, "yt-dlp", args, func(line string) {
+	runErr := runStreamInDir(jobCtx, m.runner, destDir, "yt-dlp", args, func(line string) {
 		if match := ytProgressRe.FindStringSubmatch(line); len(match) == 2 {
 			if pctF, pErr := strconv.ParseFloat(match[1], 64); pErr == nil {
 				pct := int(pctF * 0.85)
@@ -777,6 +1127,10 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 			lastDest = strings.TrimSpace(dm[1])
 		} else if am := ytAlreadyRe.FindStringSubmatch(line); len(am) == 2 {
 			lastDest = strings.TrimSpace(am[1])
+		} else if !strings.HasPrefix(line, "[") && !strings.HasPrefix(line, "WARNING:") && !strings.HasPrefix(line, "ERROR:") {
+			if _, ok := allowedAudioExts[strings.ToLower(filepath.Ext(line))]; ok {
+				printedDest = strings.TrimSpace(line)
+			}
 		}
 	})
 
@@ -793,16 +1147,143 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 		return true
 	}
 
-	relOut := ""
+	if printedDest != "" {
+		lastDest = printedDest
+	}
+
+	var (
+		relOut         string
+		resolvedFolder string
+		relCover       string
+		hasCover       bool
+	)
+	metaUpdate := mergeAudioMeta(opts.userMeta, audioMeta{
+		Title:       nonURLTitle(job.Title),
+		Artist:      job.Artist,
+		AlbumArtist: job.AlbumArtist,
+		Album:       job.Album,
+		Genre:       job.Genre,
+		Year:        job.Year,
+		TrackNumber: job.TrackNumber,
+	})
+
 	if lastDest != "" {
-		if r, rErr := filepath.Rel(importDir, lastDest); rErr == nil && !strings.HasPrefix(r, "..") {
-			relOut = filepath.ToSlash(r)
+		finalPath := lastDest
+		if !filepath.IsAbs(finalPath) {
+			finalPath = filepath.Join(destDir, finalPath)
 		}
-		title := strings.TrimSuffix(filepath.Base(lastDest), filepath.Ext(lastDest))
-		if strings.HasPrefix(job.Title, "http") && title != "" {
-			_ = m.store.UpdateJobMeta(context.Background(), job.ID, strings.ReplaceAll(title, "_", " "), "", "")
+		inside := ensureInsideRoot(importDir, finalPath) == nil
+		fileExists := false
+		if inside {
+			if fi, statErr := os.Stat(finalPath); statErr == nil && !fi.IsDir() {
+				fileExists = true
+				_ = chmodPublicFile(finalPath)
+			}
+		}
+
+		// Read tags embedded by yt-dlp when metadata fetching is enabled.
+		if fileExists && opts.fetchMetadata {
+			probed := probeAudioTags(jobCtx, m.runner, finalPath)
+			metaUpdate = mergeAudioMeta(opts.userMeta, mergeAudioMeta(probed, metaUpdate))
+		}
+
+		// Re-tag audio cleanly via stream-copy if user provided metadata overrides.
+		_, ffErr := m.runner.LookPath("ffmpeg")
+		ffmpegAvailable := ffErr == nil
+		if fileExists && ffmpegAvailable && opts.userMeta.hasAny() && strings.EqualFold(filepath.Ext(finalPath), ".mp3") {
+			taggedPath := filepath.Join(filepath.Dir(finalPath), "."+job.ID+".retag.mp3")
+			ffArgs := buildFFmpegMetadataArgs(finalPath, "", taggedPath, false, opts.userMeta)
+			if _, tagErr := runOutputInDir(jobCtx, m.runner, filepath.Dir(finalPath), "ffmpeg", ffArgs...); tagErr == nil {
+				_ = chmodPublicFile(taggedPath)
+				if rErr := os.Rename(taggedPath, finalPath); rErr == nil {
+					_ = chmodPublicFile(finalPath)
+				} else {
+					_ = os.Remove(taggedPath)
+				}
+			} else {
+				_ = os.Remove(taggedPath)
+			}
+		}
+
+		// Move into Artist/Album/ when organize is enabled and user did not specify a custom folder.
+		targetDir := filepath.Dir(finalPath)
+		if fileExists && opts.organize && !opts.explicitFolder && job.TargetFolder == "" && metaUpdate.hasOrgFields() {
+			orgFolder := buildArtistAlbumFolder(metaUpdate)
+			if orgFolder != "" {
+				orgDir := filepath.Join(importDir, filepath.FromSlash(orgFolder))
+				if ensureInsideRoot(importDir, orgDir) == nil {
+					if mErr := mkdirAllPublic(importDir, orgDir); mErr == nil {
+						ext := filepath.Ext(finalPath)
+						stem := strings.TrimSuffix(filepath.Base(finalPath), ext)
+						if opts.userMeta.Title != "" {
+							stem = opts.userMeta.Title
+						}
+						safeStem := sanitizeSegment(stem)
+						if safeStem == "" {
+							safeStem = "imported-track"
+						}
+						safeStem = formatTrackStem(safeStem, metaUpdate.TrackNumber)
+						movedPath := uniqueDestPath(orgDir, safeStem, ext)
+						if rErr := os.Rename(finalPath, movedPath); rErr == nil {
+							_ = chmodPublicFile(movedPath)
+							finalPath = movedPath
+							targetDir = orgDir
+						}
+					}
+				}
+			}
+		}
+
+		// Extract embedded artwork into <albumDir>/cover.jpg (0o644) if missing.
+		if fileExists && inside {
+			existingCover := filepath.Join(targetDir, "cover.jpg")
+			if fi, statErr := os.Stat(existingCover); statErr == nil && fi.Size() > 0 {
+				_ = chmodPublicFile(existingCover)
+				if r, rErr := filepath.Rel(importDir, existingCover); rErr == nil && !strings.HasPrefix(r, "..") {
+					relCover = filepath.ToSlash(r)
+					hasCover = true
+				}
+			} else if ffmpegAvailable {
+				tmpCover := filepath.Join(os.TempDir(), "."+job.ID+".ytcover.jpg")
+				if extractEmbeddedCover(jobCtx, m.runner, targetDir, finalPath, tmpCover) {
+					defer func() { _ = os.Remove(tmpCover) }()
+					if writtenPath, _, cErr := writeCoverFileAtomic(targetDir, tmpCover, false); cErr == nil {
+						if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
+							relCover = filepath.ToSlash(r)
+							hasCover = true
+						}
+					}
+				}
+			}
+		}
+
+		if inside {
+			if r, rErr := filepath.Rel(importDir, finalPath); rErr == nil && !strings.HasPrefix(r, "..") {
+				relOut = filepath.ToSlash(r)
+				if dirRel := filepath.ToSlash(filepath.Dir(r)); dirRel != "." && dirRel != "/" {
+					resolvedFolder = dirRel
+				}
+			}
+		}
+		if metaUpdate.Title == "" {
+			title := strings.TrimSuffix(filepath.Base(finalPath), filepath.Ext(finalPath))
+			metaUpdate.Title = strings.TrimSpace(title)
 		}
 	}
+
+	_ = m.store.UpdateJobMetadata(context.Background(), job.ID, ports.ImportJobMetaUpdate{
+		Title:        metaUpdate.Title,
+		Artist:       metaUpdate.Artist,
+		AlbumArtist:  metaUpdate.AlbumArtist,
+		Album:        metaUpdate.Album,
+		Genre:        metaUpdate.Genre,
+		Year:         metaUpdate.Year,
+		TrackNumber:  metaUpdate.TrackNumber,
+		TargetFolder: resolvedFolder,
+		CoverPath:    relCover,
+		HasCover:     hasCover,
+		UpdateCover:  hasCover,
+	})
 
 	_ = m.store.UpdateJobProgress(context.Background(), job.ID, ports.ImportStatusScanning, 98, relOut, "")
 	m.scheduleScan()
@@ -833,6 +1314,9 @@ func buildSafeRelativeFolder(explicitFolder, relativePath string) string {
 	return strings.Join(parts, "/")
 }
 
+// sanitizeSegment preserves Unicode letters (including Vietnamese diacritics),
+// digits, spaces, '-', '_', '.', '()', and '&', while stripping traversal,
+// separators, control characters, and reserved filesystem characters.
 func sanitizeSegment(raw string) string {
 	s := strings.TrimSpace(raw)
 	s = strings.ReplaceAll(s, "..", "")
@@ -851,8 +1335,9 @@ func sanitizeSegment(raw string) string {
 		}
 	}
 	out := strings.Trim(strings.Join(strings.Fields(b.String()), " "), ". ")
-	if len(out) > 96 {
-		out = strings.TrimSpace(out[:96])
+	if utf8.RuneCountInString(out) > 96 {
+		runes := []rune(out)
+		out = strings.TrimSpace(string(runes[:96]))
 	}
 	return out
 }

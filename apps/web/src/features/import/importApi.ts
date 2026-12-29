@@ -18,7 +18,12 @@ export interface ImportJob {
   source_url?: string;
   title: string;
   artist?: string;
+  album_artist?: string;
   album?: string;
+  genre?: string;
+  year?: number;
+  track_number?: number;
+  has_cover?: boolean;
   target_folder?: string;
   status: ImportStatus;
   progress: number;
@@ -26,6 +31,30 @@ export interface ImportJob {
   error_message?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface ImportMetadataOptions {
+  title?: string | undefined;
+  artist?: string | undefined;
+  album_artist?: string | undefined;
+  album?: string | undefined;
+  genre?: string | undefined;
+  year?: number | undefined;
+  track_number?: number | undefined;
+  organize?: boolean | undefined;
+}
+
+export interface YouTubeProbeResult {
+  title: string;
+  artist: string;
+  album: string;
+  album_artist: string;
+  genre: string;
+  year: number;
+  duration_sec: number;
+  thumbnail_url: string;
+  is_playlist: boolean;
+  entry_count: number;
 }
 
 export interface ImportQueueSummary {
@@ -60,14 +89,50 @@ export async function fetchImports(limit = 100): Promise<ImportsResponse> {
   return apiJson<ImportsResponse>(`/api/v1/imports?limit=${encodeURIComponent(String(limit))}`);
 }
 
+export async function probeYouTubeUrl(
+  url: string,
+  csrfToken: string,
+  signal?: AbortSignal,
+): Promise<YouTubeProbeResult> {
+  return apiJson<YouTubeProbeResult>('/api/v1/imports/youtube/probe', {
+    method: 'POST',
+    body: { url },
+    csrfToken,
+    signal,
+  });
+}
+
 export async function enqueueYouTubeUrls(
   urls: string[],
   folder: string,
   csrfToken: string,
+  metadata?: ImportMetadataOptions & { batch_id?: string | undefined; fetch_metadata?: boolean | undefined },
 ): Promise<{ jobs: ImportJob[]; expanded_count: number }> {
+  const body: Record<string, unknown> = { urls, folder };
+  if (metadata) {
+    if (metadata.batch_id) body.batch_id = metadata.batch_id;
+    if (metadata.title?.trim()) body.title = metadata.title.trim();
+    if (metadata.artist?.trim()) body.artist = metadata.artist.trim();
+    if (metadata.album_artist?.trim()) body.album_artist = metadata.album_artist.trim();
+    if (metadata.album?.trim()) body.album = metadata.album.trim();
+    if (metadata.genre?.trim()) body.genre = metadata.genre.trim();
+    if (metadata.year !== undefined && Number.isInteger(metadata.year) && metadata.year >= 1900 && metadata.year <= 2100) {
+      body.year = metadata.year;
+    }
+    if (
+      metadata.track_number !== undefined &&
+      Number.isInteger(metadata.track_number) &&
+      metadata.track_number >= 1 &&
+      metadata.track_number <= 999
+    ) {
+      body.track_number = metadata.track_number;
+    }
+    if (metadata.organize !== undefined) body.organize = metadata.organize;
+    if (metadata.fetch_metadata !== undefined) body.fetch_metadata = metadata.fetch_metadata;
+  }
   return apiJson<{ jobs: ImportJob[]; expanded_count: number }>('/api/v1/imports/youtube', {
     method: 'POST',
-    body: { urls, folder },
+    body,
     csrfToken,
   });
 }
@@ -107,6 +172,15 @@ export function uploadAudioFile(options: {
   batchId: string;
   convertMp3: boolean;
   csrfToken: string;
+  title?: string | undefined;
+  artist?: string | undefined;
+  albumArtist?: string | undefined;
+  album?: string | undefined;
+  genre?: string | undefined;
+  year?: number | undefined;
+  trackNumber?: number | undefined;
+  organize?: boolean | undefined;
+  cover?: File | undefined;
   onProgress?: ((pct: number) => void) | undefined;
 }): Promise<ImportJob> {
   return new Promise((resolve, reject) => {
@@ -116,6 +190,28 @@ export function uploadAudioFile(options: {
     if (options.folder) fd.append('folder', options.folder);
     if (options.batchId) fd.append('batch_id', options.batchId);
     fd.append('convert_mp3', options.convertMp3 ? 'true' : 'false');
+    if (options.title?.trim()) fd.append('title', options.title.trim());
+    if (options.artist?.trim()) fd.append('artist', options.artist.trim());
+    if (options.albumArtist?.trim()) fd.append('album_artist', options.albumArtist.trim());
+    if (options.album?.trim()) fd.append('album', options.album.trim());
+    if (options.genre?.trim()) fd.append('genre', options.genre.trim());
+    if (options.year !== undefined && Number.isInteger(options.year) && options.year >= 1900 && options.year <= 2100) {
+      fd.append('year', String(options.year));
+    }
+    if (
+      options.trackNumber !== undefined &&
+      Number.isInteger(options.trackNumber) &&
+      options.trackNumber >= 1 &&
+      options.trackNumber <= 999
+    ) {
+      fd.append('track_number', String(options.trackNumber));
+    }
+    if (options.organize !== undefined) {
+      fd.append('organize', options.organize ? 'true' : 'false');
+    }
+    if (options.cover) {
+      fd.append('cover', options.cover, options.cover.name);
+    }
 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/v1/imports/upload');

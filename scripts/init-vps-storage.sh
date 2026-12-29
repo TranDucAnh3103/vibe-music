@@ -30,7 +30,8 @@ mkdir -p \
 chown -R "$BACKEND_UID:$BACKEND_GID" "$ROOT/data" "$ROOT/backups" "$ROOT/music"
 chown -R "$PUID:$PGID" "$ROOT/gonic"
 chown -R "$CADDY_UID:$CADDY_GID" "$ROOT/caddy"
-chmod 750 "$ROOT/data" "$ROOT/backups" "$ROOT/music" "$ROOT/music/imports" "$ROOT/gonic" "$ROOT/gonic/data" "$ROOT/gonic/cache" "$ROOT/caddy" "$ROOT/caddy/data" "$ROOT/caddy/config" "$ROOT/secrets"
+chmod 755 "$ROOT/music" "$ROOT/music/imports"
+chmod 750 "$ROOT/data" "$ROOT/backups" "$ROOT/gonic" "$ROOT/gonic/data" "$ROOT/gonic/cache" "$ROOT/caddy" "$ROOT/caddy/data" "$ROOT/caddy/config" "$ROOT/secrets"
 
 SECRET_FILE="$ROOT/secrets/gonic_password"
 if [[ ! -f "$SECRET_FILE" ]]; then

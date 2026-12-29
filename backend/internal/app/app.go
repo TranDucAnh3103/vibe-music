@@ -332,6 +332,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("GET /api/v1/imports", authRead(importHandlers.HandleListImports))
 	mux.Handle("POST /api/v1/imports/upload", authMut(importHandlers.HandleUpload))
 	mux.Handle("POST /api/v1/imports/youtube", authMut(importHandlers.HandleEnqueueYouTube))
+	mux.Handle("POST /api/v1/imports/youtube/probe", authMut(importHandlers.HandleProbeYouTube))
 	mux.Handle("POST /api/v1/imports/{id}/cancel", authMut(importHandlers.HandleCancelImport))
 	mux.Handle("POST /api/v1/imports/{id}/retry", authMut(importHandlers.HandleRetryImport))
 	mux.Handle("DELETE /api/v1/imports/completed", authMut(importHandlers.HandleClearCompleted))

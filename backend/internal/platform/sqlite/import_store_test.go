@@ -34,16 +34,47 @@ func TestImportStoreLifecycleAndIDOR(t *testing.T) {
 
 	store := NewImportStore(db)
 	j1 := &ports.ImportJob{
-		ID:         "job-1",
-		UserID:     "u1",
-		SourceType: ports.ImportSourceYouTube,
-		SourceURL:  "https://www.youtube.com/watch?v=abc123",
-		Title:      "Song 1",
-		Status:     ports.ImportStatusQueued,
-		Progress:   0,
+		ID:          "job-1",
+		UserID:      "u1",
+		SourceType:  ports.ImportSourceYouTube,
+		SourceURL:   "https://www.youtube.com/watch?v=abc123",
+		Title:       "Song 1",
+		Artist:      "Artist 1",
+		AlbumArtist: "Album Artist 1",
+		Album:       "Album 1",
+		Genre:       "Pop",
+		Year:        2025,
+		TrackNumber: 4,
+		CoverPath:   "Artist 1/Album 1/cover.jpg",
+		HasCover:    true,
+		Status:      ports.ImportStatusQueued,
+		Progress:    0,
 	}
 	if err := store.CreateJob(ctx, j1); err != nil {
 		t.Fatalf("CreateJob: %v", err)
+	}
+	loaded, err := store.GetJob(ctx, "u1", "job-1")
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	if loaded.AlbumArtist != "Album Artist 1" || loaded.Genre != "Pop" || loaded.Year != 2025 ||
+		loaded.TrackNumber != 4 || loaded.CoverPath != "Artist 1/Album 1/cover.jpg" || !loaded.HasCover {
+		t.Fatalf("metadata round-trip mismatch: %+v", loaded)
+	}
+	if err := store.UpdateJobMetadata(ctx, "job-1", ports.ImportJobMetaUpdate{
+		Genre:        "Indie",
+		Year:         2026,
+		TrackNumber:  7,
+		TargetFolder: "New/Album",
+		CoverPath:    "New/cover.jpg",
+		HasCover:     true,
+		UpdateCover:  true,
+	}); err != nil {
+		t.Fatalf("UpdateJobMetadata: %v", err)
+	}
+	loaded, err = store.GetJob(ctx, "u1", "job-1")
+	if err != nil || loaded.Genre != "Indie" || loaded.Year != 2026 || loaded.TrackNumber != 7 || loaded.TargetFolder != "New/Album" || loaded.CoverPath != "New/cover.jpg" || !loaded.HasCover {
+		t.Fatalf("metadata update mismatch: %+v err=%v", loaded, err)
 	}
 
 	// IDOR: u2 cannot view, cancel, or retry u1's job.

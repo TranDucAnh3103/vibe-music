@@ -36,3 +36,25 @@ Once Phase 3 Auth schema/endpoints are active, create the initial `admin` user i
 ```bash
 docker exec -it --user 65532:65532 mypop-backend /app/server bootstrap-admin
 ```
+
+## 5. Music Import & Automatic Gonic Indexing
+
+- **Shared music permissions (`chmod 755`):** `backend` writes uploaded and YouTube-imported audio as UID `65532:65532`, while `gonic` mounts `/music:ro` as UID `1000:1000`. `scripts/init-vps-storage.sh` keeps `data`, `backups`, `gonic`, `caddy`, and `secrets` at `750`, and sets `$VPS_STORAGE_ROOT/music` and `$VPS_STORAGE_ROOT/music/imports` to **`755`** so Gonic can traverse and read imported files. On an already-bootstrapped VPS with older `750`/`640` imported folders, normalize once:
+  ```bash
+  sudo find /srv/vibe-music/music -type d -exec chmod 755 {} +
+  sudo find /srv/vibe-music/music -type f -exec chmod 644 {} +
+  ```
+- **Gonic server-side scanning (non-admin `mypop-service`):** `sentriz/gonic` v0.23.0 restricts `/rest/startScan` to admin users. Rather than granting admin privileges (`ADR-0001`), both Compose files configure automatic indexing inside Gonic:
+  - `GONIC_SCAN_WATCHER_ENABLED: "true"` — immediate incremental scan via filesystem watch after atomic import moves.
+  - `GONIC_SCAN_INTERVAL: "5"` — 5-minute periodic fallback scan if a watcher event is missed.
+  - `GONIC_SCAN_EMBEDDED_COVER_ENABLED: "true"` — indexes embedded ID3v2.3 artwork alongside `cover.jpg`.
+- **YouTube / tagging runtime:** `infra/docker/backend.Dockerfile` uses `alpine:3.23` with `ffmpeg`, `python3`, `py3-mutagen`, `py3-pillow`, `nodejs` (for `yt-dlp --js-runtimes node`), and latest `yt-dlp[default]` (includes `yt-dlp-ejs`). `TMPDIR=/tmp`, `HOME=/tmp`, and `XDG_CACHE_HOME=/tmp/.cache` are set so imports operate cleanly under `read_only: true`.
+- **Reverse proxy upload route (Nginx):** Match **`location /api/v1/imports/` (plural)** — not `/api/v1/import/` (singular), which misses upload/YouTube endpoints and falls through to the generic `/` block's tighter timeout and buffering defaults. Configure:
+  ```nginx
+  location /api/v1/imports/ {
+      client_max_body_size 100m;
+      proxy_read_timeout 300s;
+      proxy_request_buffering off;
+      proxy_pass http://127.0.0.1:8094;
+  }
+  ```
