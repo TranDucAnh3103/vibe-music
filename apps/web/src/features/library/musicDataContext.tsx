@@ -10,6 +10,8 @@ import {
 } from 'solid-js';
 import { useAuth } from '../auth/authContext';
 import { useToast } from '../../components/ToastContext';
+import type { ImportJob } from '../import/importApi';
+import { createImportCatalogSync } from './importCatalogSync';
 import {
   addFavorite,
   createPlaylist,
@@ -26,6 +28,9 @@ export interface MusicDataContextValue {
   playlists: Accessor<Playlist[]>;
   libraryVersion: Accessor<number>;
   bumpLibraryVersion: () => void;
+  refreshAfterLibraryMutation: () => void;
+  observeImportJobs: (jobs: readonly ImportJob[], submitted?: boolean) => void;
+  markTracksDeleted: (trackIds: readonly string[]) => void;
   isFavorite: (trackId: string) => boolean;
   isTrackDeleted: (trackId: string, albumId?: string | undefined) => boolean;
   isAlbumDeleted: (albumId: string) => boolean;
@@ -58,6 +63,8 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
   });
 
   const bumpLibraryVersion = () => setLibraryVersion((v) => v + 1);
+  const importSync = createImportCatalogSync(bumpLibraryVersion);
+  onCleanup(importSync.reset);
 
   const clearDailyMixCache = () => {
     const uid = auth.user()?.id;
@@ -78,6 +85,11 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
     }, 5500);
   };
 
+  const refreshAfterLibraryMutation = () => {
+    bumpLibraryVersion();
+    scheduleSettledResync();
+  };
+
   const syncFavorites = (items: FavoriteTrack[]) => {
     setFavorites(items);
     setFavSet(new Set(items.map((f) => f.track_id)));
@@ -89,17 +101,20 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
   const isAlbumDeleted = (albumId: string) => deletedAlbumIds().has(albumId);
   const isArtistDeleted = (artistId: string) => deletedArtistIds().has(artistId);
 
-  const markTrackDeleted = (trackId: string) => {
+  const markTracksDeleted = (trackIds: readonly string[]) => {
+    if (trackIds.length === 0) return;
+    const removed = new Set(trackIds);
     setDeletedTrackIds((prev) => {
       const next = new Set(prev);
-      next.add(trackId);
+      for (const id of removed) next.add(id);
       return next;
     });
-    syncFavorites(favorites().filter((f) => f.track_id !== trackId));
+    syncFavorites(favorites().filter((f) => !removed.has(f.track_id)));
     clearDailyMixCache();
     bumpLibraryVersion();
     scheduleSettledResync();
   };
+  const markTrackDeleted = (trackId: string) => markTracksDeleted([trackId]);
 
   const markAlbumDeleted = (albumId: string, trackIds: readonly string[] = []) => {
     setDeletedAlbumIds((prev) => {
@@ -179,6 +194,7 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
       void refreshFavorites();
       void refreshPlaylists();
     } else if (st === 'unauthenticated') {
+      importSync.reset();
       syncFavorites([]);
       setPlaylists([]);
       setDeletedTrackIds(new Set<string>());
@@ -236,6 +252,9 @@ export function MusicDataProvider(props: { children: JSX.Element }) {
         playlists,
         libraryVersion,
         bumpLibraryVersion,
+        refreshAfterLibraryMutation,
+        observeImportJobs: importSync.observe,
+        markTracksDeleted,
         isFavorite,
         isTrackDeleted,
         isAlbumDeleted,

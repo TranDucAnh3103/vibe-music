@@ -694,6 +694,14 @@ select:is(.form-input, .glass-pill) option {
   color: var(--color-text);
 }
 
+.form-input.single-line-select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding-inline-end: 2rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .language-select {
   position: relative;
   display: inline-flex;
@@ -752,12 +760,12 @@ select:is(.form-input, .glass-pill) option {
 }
 
 @supports (appearance: base-select) and selector(::picker(select)) {
-  select:is(.form-input, .glass-pill):not([multiple]),
-  select:is(.form-input, .glass-pill)::picker(select) {
+  select:is(.form-input, .glass-pill):not([multiple], .single-line-select),
+  select:is(.form-input, .glass-pill):not(.single-line-select)::picker(select) {
     appearance: base-select;
   }
 
-  select:is(.form-input, .glass-pill):not([multiple]) {
+  select:is(.form-input, .glass-pill):not([multiple], .single-line-select) {
     align-items: center;
     gap: 0.75rem;
     padding-inline-end: 0.85rem;
@@ -1082,12 +1090,46 @@ dialog[open]::backdrop {
 }
 
 .no-scrollbar,
-.mobile-control-row {
+.mobile-control-row,
+.compact-action-row {
   scrollbar-width: none;
 }
 .no-scrollbar::-webkit-scrollbar,
-.mobile-control-row::-webkit-scrollbar {
+.mobile-control-row::-webkit-scrollbar,
+.compact-action-row::-webkit-scrollbar {
   display: none;
+}
+
+.compact-action-row {
+  flex-wrap: nowrap;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 0.1875rem;
+  white-space: nowrap;
+}
+
+.compact-action-row > * {
+  flex-shrink: 0;
+}
+
+.compact-action-row > button {
+  min-block-size: 2.75rem;
+}
+
+.compact-action-row :is(button, a):focus-visible {
+  outline-offset: -2px;
+}
+
+.compact-action-row > button > span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.form-input.storage-search-field {
+  padding-inline-start: 2.4rem;
 }
 
 .toast-viewport {

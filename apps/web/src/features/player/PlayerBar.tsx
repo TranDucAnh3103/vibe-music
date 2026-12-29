@@ -28,7 +28,7 @@ import {
   VolumeMuteIcon,
   XIcon,
 } from '../../components/Icons';
-import { coverArtUrl } from '../library/libraryApi';
+import { albumLinkId, coverArtUrl } from '../library/libraryApi';
 import { useMusicData } from '../library/musicDataContext';
 import { NowPlayingSheet } from './NowPlayingSheet';
 import { usePlayer } from './playerContext';
@@ -333,7 +333,7 @@ export function PlayerBar() {
                     />
                     <div class="min-w-0">
                       <Show
-                        when={track().album_id}
+                        when={albumLinkId(track())}
                         fallback={
                           <p class="truncate text-sm font-semibold text-[var(--color-text)]">
                             {track().title}

@@ -1,6 +1,6 @@
 import { localizeError, t } from '../../lib/i18n';
 import { createLongPress } from '../../lib/longPress';
-import { createEffect, For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { createEffect, For, Show, createMemo, createSignal, onCleanup, onMount, untrack } from 'solid-js';
 import { A } from '@solidjs/router';
 import { ApiError } from '../../lib/http';
 import { Button } from '../../components/Button';
@@ -33,6 +33,7 @@ import {
 } from '../../components/Icons';
 import { useAuth } from '../auth/authContext';
 import { ConfirmDeleteDialog } from '../library/LibraryCrudDialogs';
+import { useMusicData } from '../library/musicDataContext';
 import { useTrackMenu, type CustomMenuAction } from '../library/TrackContextMenu';
 import { startLibraryScan } from '../settings/settingsApi';
 import {
@@ -71,6 +72,7 @@ import {
 } from './youtubeBatch';
 
 const MAX_IMPORT_QUEUE = 50;
+const YOUTUBE_PREVIEW_ROWS = 5;
 const MAX_COVER_BYTES = 4 * 1024 * 1024;
 const ALLOWED_EXTS = new Set(['.mp3', '.flac', '.m4a', '.ogg', '.opus', '.wav', '.aac']);
 const ALLOWED_COVER_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -224,6 +226,7 @@ function formatDuration(seconds: number): string {
 }
 
 function formatImportError(raw: string): string {
+  if (raw === 'this audio is already queued or in the library') return t('importDuplicateAudio');
   if (!raw) return t('importJobError');
   const localized = localizeError(raw, 'importJobError');
   if (localized === t('importJobError') && raw !== t('importJobError')) {
@@ -291,6 +294,7 @@ function jobTone(status: ImportJob['status']): 'ok' | 'warn' | 'error' {
 }
 
 export function ImportPage() {
+  const musicData = useMusicData();
   const auth = useAuth();
   const toast = useToast();
   const trackMenu = useTrackMenu();
@@ -361,6 +365,7 @@ export function ImportPage() {
   const [probeResult, setProbeResult] = createSignal<YouTubeProbeResult | null>(null);
   const [probedUrl, setProbedUrl] = createSignal<string | null>(null);
   const [probeThumbFailed, setProbeThumbFailed] = createSignal(false);
+  const [showAllProbeEntries, setShowAllProbeEntries] = createSignal(false);
   const [batchPlan, setBatchPlan] = createSignal<YouTubeBatchPlan | null>(null);
   const [batchDispatching, setBatchDispatching] = createSignal(false);
 
@@ -370,6 +375,7 @@ export function ImportPage() {
   let ytTxtInputRef: HTMLInputElement | undefined;
   let selectAllRef: HTMLInputElement | undefined;
   let pollTimer: number | undefined;
+  let queueRequest = 0;
   let probeController: AbortController | undefined;
   let disposed = false;
 
@@ -500,18 +506,53 @@ export function ImportPage() {
     setCoverErr(null);
   };
 
+  const clearYoutubeMetadata = () => {
+    setYtTitle('');
+    setYtArtist('');
+    setYtAlbumArtist('');
+    setYtAlbum('');
+    setYtGenre('');
+    setYtYear('');
+    setYtFolder('');
+  };
+
+  const applyQueueChanges = (upsert: readonly ImportJob[] = [], removedIDs: readonly string[] = []) => {
+    queueRequest++;
+    const changedIDs = new Set([...removedIDs, ...upsert.map((job) => job.id)]);
+    const next = [...upsert, ...jobs().filter((job) => !changedIDs.has(job.id))]
+      .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
+      .slice(0, 100);
+    const queued = next.filter((job) => job.status === 'queued').length;
+    const active = next.filter((job) => job.status === 'downloading' || job.status === 'converting' || job.status === 'scanning').length;
+    setJobs(next);
+    if (removedIDs.length) {
+      const removed = new Set(removedIDs);
+      setSelectedJobIds((previous) => new Set([...previous].filter((id) => !removed.has(id))));
+    }
+    setSummary((previous) => ({
+      ...previous, total: next.length, queued, active,
+      completed: next.filter((job) => job.status === 'completed').length,
+      failed: next.filter((job) => job.status === 'failed' || job.status === 'cancelled').length,
+      queue_used: Math.max(0, (previous.queue_used ?? previous.queued + previous.active) - previous.queued - previous.active + queued + active),
+    }));
+    if (upsert.length) musicData.observeImportJobs(upsert, true);
+  };
+
   const loadQueue = async (silent = false) => {
+    const request = ++queueRequest;
     if (!silent) setLoading(true);
     setLoadErr(null);
     try {
       const data = await fetchImports(100);
+      if (disposed || request !== queueRequest) return;
       setCapabilities(data.capabilities);
       setSummary(data.summary);
       setJobs(data.jobs);
+      musicData.observeImportJobs(data.jobs);
     } catch (err) {
-      if (!silent) setLoadErr(err instanceof Error ? err.message : t('uiFailedToLoadImportQueue'));
+      if (!disposed && request === queueRequest && !silent) setLoadErr(err instanceof Error ? err.message : t('uiFailedToLoadImportQueue'));
     } finally {
-      if (!silent) setLoading(false);
+      if (!disposed && request === queueRequest) setLoading(false);
     }
   };
 
@@ -532,7 +573,7 @@ export function ImportPage() {
           return undefined;
         })
         .then(() => schedulePoll());
-    }, 2000);
+    }, 1000);
   };
 
   const persistBatch = (next: YouTubeBatchPlan | null) => {
@@ -595,6 +636,12 @@ export function ImportPage() {
           chunkChanged = true;
         }
         if (matched.status === 'completed') {
+          if (!completedSet.has(u)) {
+            completedSet.add(u);
+            failedSet.delete(u);
+            chunkChanged = true;
+          }
+        } else if (matched.status === 'failed' && matched.error_message === 'this audio is already queued or in the library') {
           if (!completedSet.has(u)) {
             completedSet.add(u);
             failedSet.delete(u);
@@ -680,7 +727,7 @@ export function ImportPage() {
 
     setBatchDispatching(true);
     try {
-      await enqueueYouTubeUrls(toSend, workingPlan.meta.folder, csrf, {
+      const result = await enqueueYouTubeUrls(toSend, workingPlan.meta.folder, csrf, {
         batch_id: workingPlan.batchId,
         artist: workingPlan.meta.artist,
         album_artist: workingPlan.meta.album_artist,
@@ -690,6 +737,9 @@ export function ImportPage() {
         organize: workingPlan.meta.organize,
         fetch_metadata: workingPlan.meta.fetch_metadata,
       });
+      const accepted = new Set(result.jobs.map((job) => youtubeDedupeKey(job.source_url ?? '')));
+      const skipped = result.jobs.length < toSend.length ? toSend.filter((url) => !accepted.has(youtubeDedupeKey(url))) : [];
+      applyQueueChanges(result.jobs);
       const updatedChunks = workingPlan.chunks.map((ch) => {
         if (ch.index !== targetChunk.index) return ch;
         const attemptsByUrl = { ...ch.attemptsByUrl };
@@ -699,14 +749,27 @@ export function ImportPage() {
         return {
           ...ch,
           queuedUrls: [...ch.queuedUrls, ...toSend],
+          completedUrls: [...new Set([...ch.completedUrls, ...skipped])],
           attemptsByUrl,
           status: 'active' as const,
           error: undefined,
         };
       });
       persistBatch({ ...workingPlan, chunks: updatedChunks });
+      if (skipped.length) toast.showToast(t('importSkippedDuplicates', [skipped.length]));
       await loadQueue(true);
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'IMPORT_DUPLICATE') {
+        const updatedChunks = workingPlan.chunks.map((ch) => {
+          if (ch.index !== targetChunk.index) return ch;
+          const queuedUrls = [...new Set([...ch.queuedUrls, ...toSend])];
+          const completedUrls = [...new Set([...ch.completedUrls, ...toSend])];
+          return { ...ch, queuedUrls, completedUrls, status: completedUrls.length === ch.urls.length ? 'done' as const : 'active' as const };
+        });
+        persistBatch({ ...workingPlan, chunks: updatedChunks });
+        toast.showToast(t('importSkippedDuplicates', [toSend.length]));
+        return;
+      }
       const msg = err instanceof Error ? formatImportError(err.message) : t('uiFailedToQueueYoutubeUrls');
       const updatedChunks = workingPlan.chunks.map((ch) =>
         ch.index === targetChunk.index ? { ...ch, error: msg } : ch,
@@ -793,6 +856,16 @@ export function ImportPage() {
     const probed = probedUrl();
     if (urls.length !== 1 || (probed !== null && urls[0] !== probed)) {
       probeController?.abort();
+      untrack(() => {
+        const prior = probeResult();
+        if (!prior) return;
+        if (!prior.is_playlist && ytTitle() === prior.title) setYtTitle('');
+        if (!prior.is_playlist && ytArtist() === prior.artist) setYtArtist('');
+        if (prior.is_playlist && ytAlbum() === prior.album) setYtAlbum('');
+        if (prior.is_playlist && ytAlbumArtist() === prior.album_artist) setYtAlbumArtist('');
+        if (ytGenre() === prior.genre) setYtGenre('');
+        if (ytYear() === String(prior.year)) setYtYear('');
+      });
       setProbeResult(null);
       setProbeErr(null);
       setProbeThumbFailed(false);
@@ -1008,7 +1081,7 @@ export function ImportPage() {
         const resolvedTitle = item.titleEdited ? item.title.trim() || undefined : undefined;
         const resolvedTrack = item.trackEdited ? parseOptionalTrack(item.trackNumber) : undefined;
         try {
-          await uploadAudioFile({
+          const uploaded = await uploadAudioFile({
             file: item.file,
             relativePath: item.relativePath,
             folder: uploadFolder().trim(),
@@ -1030,6 +1103,7 @@ export function ImportPage() {
               );
             },
           });
+          applyQueueChanges([uploaded]);
           okCount += 1;
           setStaged((prev) =>
             prev.map((s) => (s.id === item.id ? { ...s, state: 'done', progress: 100 } : s)),
@@ -1081,6 +1155,7 @@ export function ImportPage() {
     setProbing(true);
     setProbeErr(null);
     setProbeThumbFailed(false);
+    setShowAllProbeEntries(false);
     setProbedUrl(url);
     try {
       const info = await probeYouTubeUrl(url, csrf, controller.signal);
@@ -1095,8 +1170,10 @@ export function ImportPage() {
         if (info.title) setYtTitle(info.title);
         if (info.artist) setYtArtist(info.artist);
       }
-      if (info.album_artist) setYtAlbumArtist(info.album_artist);
-      if (info.album) setYtAlbum(info.album);
+      if (info.is_playlist && info.entry_count > 1) {
+        if (info.album_artist) setYtAlbumArtist((previous) => previous || info.album_artist);
+        if (info.album) setYtAlbum((previous) => previous || info.album);
+      }
       if (info.genre) setYtGenre(info.genre);
       if (info.year >= 1900 && info.year <= 2100) setYtYear(String(info.year));
     } catch (err) {
@@ -1133,7 +1210,7 @@ export function ImportPage() {
         sharedAlbum = sharedAlbum || existingProbe.album || existingProbe.title;
         sharedAlbumArtist = sharedAlbumArtist || existingProbe.album_artist || 'Various Artists';
         batchTitle = existingProbe.title || sharedAlbum;
-        isExpandedPlaylist = true;
+        isExpandedPlaylist = targetUrls.length > 1;
       } else if (urls.length === 1 && isYouTubePlaylistUrl(urls[0]!)) {
         try {
           const info = await probeYouTubeUrl(urls[0]!, csrf);
@@ -1143,7 +1220,7 @@ export function ImportPage() {
             sharedAlbum = sharedAlbum || info.album || info.title;
             sharedAlbumArtist = sharedAlbumArtist || info.album_artist || 'Various Artists';
             batchTitle = info.title || sharedAlbum;
-            isExpandedPlaylist = true;
+            isExpandedPlaylist = targetUrls.length > 1;
           }
         } catch {
           // Graceful fallback: let backend expand the playlist directly.
@@ -1156,7 +1233,7 @@ export function ImportPage() {
 
       // Use the chunked orchestrator when there are > 50 links OR more links than currently free queue slots.
       const shouldChunk = targetUrls.length > YOUTUBE_CHUNK_SIZE || targetUrls.length > queueRemaining();
-      if (shouldChunk && (isExpandedPlaylist || targetUrls.length > 1 || !isYouTubePlaylistUrl(targetUrls[0]!))) {
+      if (shouldChunk && (isExpandedPlaylist || targetUrls.length > 1)) {
         const albumName = sharedAlbum || ytFolder().trim() || defaultBatchAlbumName();
         const albumArtistName = sharedAlbumArtist || 'Various Artists';
         const plan = createYouTubeBatchPlan({
@@ -1178,8 +1255,7 @@ export function ImportPage() {
         setProbeResult(null);
         setProbeErr(null);
         setProbedUrl(null);
-        setYtTitle('');
-        setYtArtist('');
+        clearYoutubeMetadata();
         toast.showToast(t('ytBatchStartedToast', [plan.chunks.length, plan.totalUrls, albumName]));
         if (!queuePaused()) {
           await advanceBatchPlan();
@@ -1191,7 +1267,6 @@ export function ImportPage() {
       const singleVideo =
         targetUrls.length === 1 &&
         !isExpandedPlaylist &&
-        !existingProbe?.is_playlist &&
         !isYouTubePlaylistUrl(targetUrls[0]!);
       const effectiveBatchAlbum =
         isExpandedPlaylist || targetUrls.length > 1
@@ -1212,20 +1287,25 @@ export function ImportPage() {
         organize: ytOrganize(),
         fetch_metadata: ytFetchMeta(),
       });
+      applyQueueChanges(res.jobs);
       setYtText('');
       setProbeResult(null);
       setProbeErr(null);
       setProbedUrl(null);
-      setYtTitle('');
+      clearYoutubeMetadata();
+      const skipped = targetUrls.every((url) => !isYouTubePlaylistUrl(url)) ? targetUrls.length - res.jobs.length : 0;
       toast.showToast(
-        res.expanded_count > 0 || isExpandedPlaylist
+        skipped > 0
+          ? t('importQueuedWithDuplicates', [res.jobs.length, skipped])
+          : res.expanded_count > 0 || isExpandedPlaylist
           ? t('uiQueuedTracksFromPlaylist', [res.jobs.length])
           : t('uiQueuedYoutube', [res.jobs.length, res.jobs.length === 1 ? t('uiTrack') : t('uiTracks2')]),
       );
       await loadQueue(true);
       schedulePoll();
     } catch (err) {
-      setYtErr(err instanceof Error ? formatImportError(err.message) : t('uiFailedToQueueYoutubeUrls'));
+      setYtErr(err instanceof ApiError && err.code === 'IMPORT_DUPLICATE'
+        ? t('importDuplicateAudio') : err instanceof Error ? formatImportError(err.message) : t('uiFailedToQueueYoutubeUrls'));
       if (err instanceof ApiError && err.code === 'IMPORT_QUEUE_FULL') {
         await loadQueue(true);
         schedulePoll();
@@ -1239,6 +1319,10 @@ export function ImportPage() {
     const csrf = auth.csrfToken();
     if (!csrf) return;
     await cancelImportJob(id, csrf);
+    const item = jobs().find((job) => job.id === id);
+    if (item && (item.status === 'queued' || item.status === 'downloading' || item.status === 'converting' || item.status === 'scanning')) {
+      applyQueueChanges([{ ...item, status: 'cancelled' }]);
+    }
     await loadQueue(true);
     schedulePoll();
   };
@@ -1301,6 +1385,7 @@ export function ImportPage() {
     setDeleteJobBusy(true);
     try {
       await deleteImportJob(target.id, csrf);
+      applyQueueChanges([], [target.id]);
       setDeleteJobTarget(null);
       toast.showToast(t('uiRemoved', [target.title]));
       await loadQueue(true);
@@ -1358,6 +1443,7 @@ export function ImportPage() {
     const csrf = auth.csrfToken();
     if (!csrf) return;
     const removed = await clearCompletedImports(csrf);
+    applyQueueChanges([], jobs().filter((job) => job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled').map((job) => job.id));
     toast.showToast(t('uiClearedFinished', [removed, removed === 1 ? 'job' : 'jobs']));
     await loadQueue(true);
   };
@@ -1466,10 +1552,12 @@ export function ImportPage() {
       } else if (action === 'deleteSelected') {
         const ids = Array.from(selectedJobIds());
         const removed = await bulkDeleteImports({ ids }, csrf);
+        applyQueueChanges([], ids);
         setSelectedJobIds(new Set<string>());
         toast.showToast(t('importBulkDeletedToast', [removed]));
       } else if (action === 'deleteAll') {
         const removed = await bulkDeleteImports({ all: true }, csrf);
+        applyQueueChanges([], jobs().map((job) => job.id));
         setSelectedJobIds(new Set<string>());
         persistBatch(null);
         toast.showToast(t('importBulkDeletedToast', [removed]));
@@ -1504,7 +1592,7 @@ export function ImportPage() {
   const readyCount = () => staged().filter((s) => s.state === 'ready' || s.state === 'error').length;
 
   return (
-    <div class="motion-stage-in flex flex-col gap-6">
+    <div class="motion-stage-in flex min-w-0 flex-col gap-5 sm:gap-6">
       <div class="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1
@@ -1519,32 +1607,32 @@ export function ImportPage() {
           </p>
         </div>
 
-        <div class="glass-pill flex items-center gap-1 rounded-full p-1">
+        <div class="glass-pill grid w-72 max-w-full grid-cols-2 items-center gap-1 rounded-full p-1">
           <button
             type="button"
             aria-pressed={tab() === 'files'}
             onClick={() => setTab('files')}
-            class={`pressable inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold ${
+            class={`pressable inline-flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-2 text-xs font-semibold ${
               tab() === 'files'
                 ? 'bg-[var(--color-accent)] text-[var(--color-accent-contrast)]'
                 : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
             }`}
           >
-            <UploadIcon class="h-3.5 w-3.5" />
-            <span>{t('uiFilesFolder')}</span>
+            <UploadIcon class="h-3.5 w-3.5 shrink-0" />
+            <span class="min-w-0 truncate">{t('uiFilesFolder')}</span>
           </button>
           <button
             type="button"
             aria-pressed={tab() === 'youtube'}
             onClick={() => setTab('youtube')}
-            class={`pressable inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold ${
+            class={`pressable inline-flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-2 text-xs font-semibold ${
               tab() === 'youtube'
                 ? 'bg-[var(--color-accent)] text-[var(--color-accent-contrast)]'
                 : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
             }`}
           >
-            <LinkIcon class="h-3.5 w-3.5" />
-            <span>{t('uiYoutubePlaylist')}</span>
+            <LinkIcon class="h-3.5 w-3.5 shrink-0" />
+            <span class="min-w-0 truncate">{t('uiYoutubePlaylist')}</span>
           </button>
         </div>
       </div>
@@ -1706,16 +1794,16 @@ export function ImportPage() {
               onClick={() => setMetaOpen((open) => !open)}
               class="pressable flex w-full cursor-pointer items-center justify-between gap-2 rounded-2xl px-4 py-3 text-left"
             >
-              <div class="flex min-w-0 flex-wrap items-center gap-2">
+              <div class="flex min-w-0 items-center gap-2">
                 <DiscIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />
-                <span class="text-xs font-semibold text-[var(--color-text)]">
+                <span class="min-w-0 text-xs font-semibold text-[var(--color-text)]">
                   {t('uiMetadataCoverArt')}
                 </span>
                 <Show when={coverFile()}>
                   <StatusBadge tone="ok" label={t('uiCoverAttached')} />
                 </Show>
                 <Show when={filledFileMetaCount() > 0}>
-                  <span class="glass-pill tabular-nums rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
+                  <span class="glass-pill shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap tabular-nums text-[var(--color-text-muted)]">
                     {t('uiTagsCount', [filledFileMetaCount()])}
                   </span>
                 </Show>
@@ -2126,7 +2214,7 @@ export function ImportPage() {
       <Show when={tab() === 'youtube'}>
         <form
           onSubmit={(e) => void handleEnqueueYouTube(e)}
-          class="glass-card flex flex-col gap-4 rounded-3xl p-5 sm:p-6"
+          class="glass-card @container flex min-w-0 flex-col gap-4 rounded-3xl p-4 sm:p-6"
         >
           <Show when={ytErr()}>
             {(msg) => (
@@ -2139,12 +2227,12 @@ export function ImportPage() {
             )}
           </Show>
 
-          <div class="flex flex-col gap-1.5">
-            <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex min-w-0 flex-col gap-2">
+            <div class="flex min-w-0 flex-col items-start gap-1 @min-[34rem]:flex-row @min-[34rem]:items-center @min-[34rem]:justify-between">
               <label for="yt-urls-input" class="text-sm font-semibold text-[var(--color-text)]">
                 {t('uiYoutubeVideoOrPlaylistLinks')}
               </label>
-              <div class="mobile-control-row flex flex-wrap items-center gap-2">
+              <div class="compact-action-row flex items-center gap-2">
                 <span class="glass-pill tabular-nums rounded-full px-2.5 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
                   {t(parsedUrls().length === 1 ? 'oneLink' : 'manyLinks', [parsedUrls().length])}
                 </span>
@@ -2156,18 +2244,19 @@ export function ImportPage() {
                   class="hidden"
                   onChange={(e) => void handleLoadYtTxtFile(e)}
                 />
-                <Button variant="ghost" size="sm" onClick={() => ytTxtInputRef?.click()}>
-                  <UploadIcon class="h-3.5 w-3.5" />
+                <Button variant="ghost" size="sm" class="max-sm:px-2" onClick={() => ytTxtInputRef?.click()}>
+                  <UploadIcon class="h-3.5 w-3.5 shrink-0" />
                   <span>{t('ytLoadTxtFile')}</span>
                 </Button>
                 <Button
                   variant="secondary"
                   size="sm"
+                  class="max-sm:px-2"
                   disabled={!canProbe() || probing()}
                   onClick={() => void handleProbeYouTube()}
                 >
-                  <SearchIcon class="h-3.5 w-3.5" />
-                  <span>{probing() ? t('uiFetchingInfo') : t('uiFetchInfo')}</span>
+                  <SearchIcon class="h-3.5 w-3.5 shrink-0" />
+                  <span aria-live="polite">{probing() ? t('uiFetchingInfo') : t('uiFetchInfo')}</span>
                 </Button>
               </div>
             </div>
@@ -2179,31 +2268,33 @@ export function ImportPage() {
               placeholder={`${t('importLinksHint')}\nhttps://www.youtube.com/watch?v=...\nhttps://www.youtube.com/playlist?list=...`}
               class="form-input min-h-28 rounded-2xl text-sm"
             />
-            <div class="flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-              <span>
+            <div class="grid min-w-0 gap-1.5 text-xs text-[var(--color-text-muted)]">
+              <p>
                 {canProbe()
                   ? t('uiPlaylistLinksAreAutomaticallyExpandedIntoIndividual')
                   : t('uiFetchInfoHint')}
-              </span>
-              <Show when={singleMixCandidate()}>
-                <StatusBadge tone="warn" label={t('ytMixCapBadge', [MAX_MIX_VIDEOS])} />
-              </Show>
-              <Show when={singlePlaylistCandidate()}>
-                <StatusBadge tone="ok" label={t('ytPlaylistChunkBadge')} />
-              </Show>
-              <Show when={plannedChunkCount() > 1}>
-                <StatusBadge tone="ok" label={t('ytChunkPlanPreview', [plannedChunkCount()])} />
-              </Show>
-              <Show when={parsedLinkInfo().duplicateCount > 0}>
-                <span class="glass-pill tabular-nums rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
-                  {t('ytDupesSkipped', [parsedLinkInfo().duplicateCount])}
-                </span>
-              </Show>
-              <Show when={parsedLinkInfo().invalidCount > 0}>
-                <span class="glass-pill tabular-nums rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--color-status-warn-fg)]">
-                  {t('ytInvalidSkipped', [parsedLinkInfo().invalidCount])}
-                </span>
-              </Show>
+              </p>
+              <div class="compact-action-row flex items-center gap-1.5 empty:hidden">
+                <Show when={singleMixCandidate()}>
+                  <StatusBadge tone="warn" label={t('ytMixCapBadge', [MAX_MIX_VIDEOS])} />
+                </Show>
+                <Show when={singlePlaylistCandidate()}>
+                  <StatusBadge tone="ok" label={t('ytPlaylistChunkBadge')} />
+                </Show>
+                <Show when={plannedChunkCount() > 1}>
+                  <StatusBadge tone="ok" label={t('ytChunkPlanPreview', [plannedChunkCount()])} />
+                </Show>
+                <Show when={parsedLinkInfo().duplicateCount > 0}>
+                  <span class="glass-pill tabular-nums rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
+                    {t('ytDupesSkipped', [parsedLinkInfo().duplicateCount])}
+                  </span>
+                </Show>
+                <Show when={parsedLinkInfo().invalidCount > 0}>
+                  <span class="glass-pill tabular-nums rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--color-status-warn-fg)]">
+                    {t('ytInvalidSkipped', [parsedLinkInfo().invalidCount])}
+                  </span>
+                </Show>
+              </div>
             </div>
           </div>
 
@@ -2221,131 +2312,136 @@ export function ImportPage() {
           {/* YouTube probe preview card */}
           <Show when={probeResult()}>
             {(info) => (
-              <div
+              <section
                 aria-label={t('uiYouTubePreview')}
-                class="glass-panel flex flex-wrap items-start gap-3 rounded-2xl p-3 sm:flex-nowrap"
+                class="glass-panel grid min-w-0 gap-3 rounded-2xl p-3 @min-[34rem]:p-4"
               >
-                <div class="glass-pill relative flex aspect-video w-32 shrink-0 items-center justify-center overflow-hidden rounded-xl sm:w-36">
-                  <Show
-                    when={info().thumbnail_url && isValidHttpUrl(info().thumbnail_url) && !probeThumbFailed()}
-                    fallback={<MusicNoteIcon class="h-6 w-6 text-[var(--color-text-muted)]" />}
-                  >
-                    <img
-                      src={info().thumbnail_url}
-                      alt={info().title}
-                      referrerpolicy="no-referrer"
-                      loading="lazy"
-                      onError={() => setProbeThumbFailed(true)}
-                      class="h-full w-full object-cover"
-                    />
-                  </Show>
-                </div>
-
-                <div class="min-w-0 flex-1 space-y-1.5">
-                  <div class="flex items-start justify-between gap-2">
-                    <p class="line-clamp-2 text-sm font-semibold text-[var(--color-text)]">
-                      {info().title}
-                    </p>
-                    <button
-                      type="button"
-                      aria-label={t('uiDismissPreview')}
-                      onClick={() => {
-                        setProbeResult(null);
-                        setProbedUrl(null);
-                      }}
-                      class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)]"
+                <div class="grid min-w-0 grid-cols-[4rem_minmax(0,1fr)_2.75rem] items-center gap-2 @min-[30rem]:grid-cols-[6.5rem_minmax(0,1fr)_2.75rem] @min-[30rem]:gap-3">
+                  <div class="glass-pill relative grid aspect-video w-full place-items-center overflow-hidden rounded-lg">
+                    <Show
+                      when={info().thumbnail_url && isValidHttpUrl(info().thumbnail_url) && !probeThumbFailed()}
+                      fallback={<MusicNoteIcon class="h-6 w-6 text-[var(--color-text-muted)]" />}
                     >
-                      <XIcon class="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <Show when={info().is_mix}>
-                      <StatusBadge tone="warn" label={t('ytMixCapBadge', [info().max_applied ?? MAX_MIX_VIDEOS])} />
-                    </Show>
-                    <Show when={info().is_playlist}>
-                      <StatusBadge
-                        tone="ok"
-                        label={t('uiPlaylistTrackCountBadge', [info().entry_count])}
+                      <img
+                        src={info().thumbnail_url}
+                        alt=""
+                        referrerpolicy="no-referrer"
+                        loading="lazy"
+                        onError={() => setProbeThumbFailed(true)}
+                        class="h-full w-full object-cover"
                       />
                     </Show>
-                    <Show when={info().duration_sec > 0}>
-                      <span class="glass-pill inline-flex items-center gap-1 rounded-full px-2 py-0.5 tabular-nums text-[var(--color-text-muted)]">
-                        <ClockIcon class="h-3 w-3" />
-                        <span>{formatDuration(info().duration_sec)}</span>
-                      </span>
-                    </Show>
-                    <Show when={info().artist}>
-                      <span class="glass-pill rounded-full px-2 py-0.5 text-[var(--color-text)]">
-                        {info().artist}
-                      </span>
-                    </Show>
-                    <Show when={info().album}>
-                      <span class="glass-pill rounded-full px-2 py-0.5 text-[var(--color-text-muted)]">
-                        {info().album}
-                      </span>
-                    </Show>
-                    <Show when={info().genre}>
-                      <span class="glass-pill rounded-full px-2 py-0.5 text-[var(--color-text-muted)]">
-                        {info().genre}
-                      </span>
-                    </Show>
-                    <Show when={info().year >= 1900}>
-                      <span class="glass-pill tabular-nums rounded-full px-2 py-0.5 text-[var(--color-text-muted)]">
-                        {info().year}
-                      </span>
-                    </Show>
                   </div>
-                  <Show when={info().entries && info().entries!.length > 0}>
-                    <div class="mt-2 flex flex-col gap-2 border-t border-[var(--color-glass-border)]/50 pt-2">
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        <span class="text-[11px] font-semibold text-[var(--color-text)]">
-                          {t('ytExtractedLinksTitle', [info().entries!.length])}
-                        </span>
-                        <div class="mobile-control-row flex items-center gap-1.5">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => void handleCopyExtractedLinks(info().entries!.map((e) => e.url))}
-                          >
-                            {t('ytCopyLinks')}
-                          </Button>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => {
-                              const snapshot = info();
-                              const entries = snapshot.entries ?? [];
-                              if (snapshot.album && !ytAlbum().trim()) setYtAlbum(snapshot.album);
-                              if (snapshot.album_artist && !ytAlbumArtist().trim()) setYtAlbumArtist(snapshot.album_artist);
-                              setYtText(entries.map((e) => e.url).join('\n'));
-                            }}
-                          >
-                            {t('ytFillLinksBox')}
-                          </Button>
-                        </div>
-                      </div>
-                      <ul class="flex max-h-36 flex-col gap-1 overflow-y-auto pr-1 text-[11px] text-[var(--color-text-muted)]">
-                        <For each={info().entries!.slice(0, 12)}>
-                          {(ent, idx) => (
-                            <li class="flex items-center gap-2 truncate">
-                              <span class="w-5 shrink-0 text-right tabular-nums opacity-70">{idx() + 1}.</span>
-                              <span class="min-w-0 flex-1 truncate text-[var(--color-text)]">{ent.title}</span>
-                              <Show when={ent.artist}>
-                                <span class="hidden shrink-0 truncate opacity-75 sm:inline">{ent.artist}</span>
-                              </Show>
-                            </li>
-                          )}
-                        </For>
-                        <Show when={info().entries!.length > 12}>
-                          <li class="pl-7 text-[10px] italic">
-                            +{info().entries!.length - 12}…
-                          </li>
-                        </Show>
-                      </ul>
-                    </div>
+
+                  <h2 title={info().title} class="line-clamp-2 min-w-0 text-sm leading-5 font-semibold [overflow-wrap:anywhere] text-[var(--color-text)]">
+                    {info().title}
+                  </h2>
+                  <button
+                    type="button"
+                    aria-label={t('uiDismissPreview')}
+                    onClick={() => {
+                      setProbeResult(null);
+                      setProbedUrl(null);
+                    }}
+                    class="grid size-11 cursor-pointer place-items-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-floating)]"
+                  >
+                    <XIcon class="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div class="compact-action-row flex items-center gap-1.5 text-xs empty:hidden">
+                  <Show when={info().is_mix}>
+                    <StatusBadge tone="warn" label={t('ytMixCapBadge', [info().max_applied ?? MAX_MIX_VIDEOS])} />
+                  </Show>
+                  <Show when={info().is_playlist}>
+                    <StatusBadge
+                      tone="ok"
+                      label={t('uiPlaylistTrackCountBadge', [info().entry_count])}
+                    />
+                  </Show>
+                  <Show when={info().duration_sec > 0}>
+                    <span class="glass-pill inline-flex items-center gap-1 rounded-full px-2 py-0.5 tabular-nums text-[var(--color-text-muted)]">
+                      <ClockIcon class="h-3 w-3" />
+                      <span>{formatDuration(info().duration_sec)}</span>
+                    </span>
+                  </Show>
+                  <Show when={info().artist}>
+                    <span title={info().artist} class="glass-pill max-w-48 truncate rounded-full px-2 py-0.5 text-[var(--color-text)]">
+                      {info().artist}
+                    </span>
+                  </Show>
+                  <Show when={info().album && info().album !== info().title}>
+                    <span title={info().album} class="glass-pill max-w-48 truncate rounded-full px-2 py-0.5 text-[var(--color-text-muted)]">
+                      {info().album}
+                    </span>
+                  </Show>
+                  <Show when={info().genre}>
+                    <span title={info().genre} class="glass-pill max-w-36 truncate rounded-full px-2 py-0.5 text-[var(--color-text-muted)]">
+                      {info().genre}
+                    </span>
+                  </Show>
+                  <Show when={info().year >= 1900}>
+                    <span class="glass-pill tabular-nums rounded-full px-2 py-0.5 text-[var(--color-text-muted)]">
+                      {info().year}
+                    </span>
                   </Show>
                 </div>
-              </div>
+                <Show when={info().entries && info().entries!.length > 0}>
+                  <div class="grid min-w-0 gap-2 border-t border-[var(--color-glass-border)]/50 pt-2">
+                    <div class="flex min-w-0 flex-col items-start gap-1 @min-[34rem]:flex-row @min-[34rem]:items-center @min-[34rem]:justify-between">
+                      <h3 id="youtube-preview-tracks-title" class="text-xs font-semibold text-[var(--color-text)]">
+                        {t('ytExtractedLinksTitle', [info().entries!.length])}
+                      </h3>
+                      <div class="compact-action-row flex items-center gap-1.5">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          class="w-27 max-sm:px-2 @min-[25rem]:w-28"
+                          onClick={() => void handleCopyExtractedLinks(info().entries!.map((e) => e.url))}
+                        >
+                          {t('ytCopyLinks')}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          class="w-27 max-sm:px-2 @min-[25rem]:w-32"
+                          onClick={() => {
+                            const snapshot = info();
+                            const entries = snapshot.entries ?? [];
+                            if (snapshot.album && !ytAlbum().trim()) setYtAlbum(snapshot.album);
+                            if (snapshot.album_artist && !ytAlbumArtist().trim()) setYtAlbumArtist(snapshot.album_artist);
+                            setProbeResult(null);
+                            setYtText(entries.map((e) => e.url).join('\n'));
+                          }}
+                        >
+                          {t('ytFillLinksBox')}
+                        </Button>
+                      </div>
+                    </div>
+                    <ol id="youtube-preview-tracks" aria-labelledby="youtube-preview-tracks-title"
+                      tabindex={showAllProbeEntries() ? 0 : undefined}
+                      class="max-h-72 min-w-0 divide-y divide-[var(--color-glass-border)]/60 overflow-y-auto rounded-xl border border-[var(--color-glass-border)] text-xs text-[var(--color-text-muted)]">
+                      <For each={showAllProbeEntries() ? info().entries! : info().entries!.slice(0, YOUTUBE_PREVIEW_ROWS)}>
+                        {(ent, idx) => (
+                          <li class="grid min-h-10 grid-cols-[1.25rem_minmax(0,1fr)] items-center gap-x-2 px-2 py-1.5 @min-[30rem]:grid-cols-[1.75rem_minmax(0,1fr)_minmax(0,10rem)]">
+                            <span aria-hidden="true" class="text-right tabular-nums opacity-70">{idx() + 1}.</span>
+                            <span title={ent.title} class="min-w-0 truncate leading-5 text-[var(--color-text)]">{ent.title}</span>
+                            <Show when={ent.artist}>
+                              <span title={ent.artist} class="col-start-2 min-w-0 truncate leading-4 opacity-80 @min-[30rem]:col-start-3">{ent.artist}</span>
+                            </Show>
+                          </li>
+                        )}
+                      </For>
+                    </ol>
+                    <Show when={info().entries!.length > YOUTUBE_PREVIEW_ROWS}>
+                      <Button size="sm" variant="ghost" class="min-h-11 justify-self-start"
+                        aria-controls="youtube-preview-tracks" aria-expanded={showAllProbeEntries()}
+                        onClick={() => setShowAllProbeEntries((expanded) => !expanded)}>
+                        {showAllProbeEntries() ? t('ytCollapsePreview') : t('ytViewAllPreview', [info().entries!.length])}
+                      </Button>
+                    </Show>
+                  </div>
+                </Show>
+              </section>
             )}
           </Show>
 
@@ -2376,10 +2472,10 @@ export function ImportPage() {
             </button>
 
             <Show when={ytMetaOpen()}>
-              <div class="flex flex-col gap-3 border-t border-[var(--color-glass-border)]/60 p-4">
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div class="grid min-w-0 gap-3 border-t border-[var(--color-glass-border)]/60 p-3 @min-[32rem]:p-4">
+                <div class="grid min-w-0 grid-cols-1 gap-3 @min-[32rem]:grid-cols-2 [&>div]:min-w-0">
                   <Show when={!isPlaylistOrBatchInput()}>
-                    <div class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
+                    <div class="flex flex-col gap-1 @min-[32rem]:col-span-2">
                       <label for="yt-title" class="text-xs font-medium text-[var(--color-text)]">
                         {t('uiTitle')}
                       </label>
@@ -2399,7 +2495,7 @@ export function ImportPage() {
                   <Show
                     when={!isPlaylistOrBatchInput()}
                     fallback={
-                      <p class="glass-pill flex items-center gap-2 rounded-xl px-3 py-2 text-xs text-[var(--color-text-muted)] sm:col-span-2 lg:col-span-3">
+                      <p class="glass-pill flex items-center gap-2 rounded-xl px-3 py-2 text-xs leading-5 text-[var(--color-text-muted)] @min-[32rem]:col-span-2">
                         <CheckCircleIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />
                         <span>{t('ytPerTrackArtistHint')}</span>
                       </p>
@@ -2421,7 +2517,7 @@ export function ImportPage() {
                   </Show>
                   <div class="flex flex-col gap-1">
                     <label for="yt-album-artist" class="text-xs font-medium text-[var(--color-text)]">
-                      {t('uiAlbumArtistOptional')}
+                      {t('ytAlbumArtist')}
                     </label>
                     <input
                       id="yt-album-artist"
@@ -2432,7 +2528,7 @@ export function ImportPage() {
                       class="form-input min-h-10 rounded-xl py-1.5 text-sm"
                     />
                   </div>
-                  <div class="flex flex-col gap-1">
+                  <div class="flex flex-col gap-1" classList={{ '@min-[32rem]:col-span-2': !isPlaylistOrBatchInput() }}>
                     <label for="yt-album" class="text-xs font-medium text-[var(--color-text)]">
                       {t('uiAlbum')}
                     </label>
@@ -2444,13 +2540,8 @@ export function ImportPage() {
                       placeholder={t('uiAlbumPlaceholder')}
                       class="form-input min-h-10 rounded-xl py-1.5 text-sm"
                     />
-                    <Show when={parsedUrls().length > 1 || singleMixCandidate() || singlePlaylistCandidate() || probeResult()?.is_playlist}>
-                      <span class="text-[11px] text-[var(--color-text-muted)]">
-                        {t('ytSharedAlbumHint')}
-                      </span>
-                    </Show>
                   </div>
-                  <div class="flex flex-col gap-1 sm:col-span-2 lg:col-span-2">
+                  <div class="flex flex-col gap-1">
                     <label for="yt-genre" class="text-xs font-medium text-[var(--color-text)]">
                       {t('uiGenre')}
                     </label>
@@ -2481,7 +2572,7 @@ export function ImportPage() {
                   </div>
                 </div>
 
-                <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                <div class="grid min-w-0 gap-2 @min-[32rem]:grid-cols-2">
                   <label class="glass-pill flex flex-1 cursor-pointer items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-medium text-[var(--color-text)]">
                     <input
                       id="yt-organize"
@@ -2507,8 +2598,8 @@ export function ImportPage() {
             </Show>
           </div>
 
-          <div class="flex flex-wrap items-end justify-between gap-3">
-            <div class="min-w-[200px] flex-1">
+          <div class="grid min-w-0 items-end gap-3 @min-[34rem]:grid-cols-[minmax(0,1fr)_16rem]">
+            <div class="min-w-0">
               <label for="yt-folder-input" class="text-xs font-medium text-[var(--color-text)]">
                 {t('uiFolderAlbumNameOptional')}
               </label>
@@ -2525,10 +2616,12 @@ export function ImportPage() {
             <Button
               type="submit"
               variant="primary"
+              class="min-h-12 w-full min-w-0"
+              aria-busy={ytBusy()}
               disabled={ytBusy() || !parsedUrls().length}
             >
-              <LinkIcon class="h-4 w-4" />
-              <span>{ytBusy() ? t('uiExpandingQueueing') : t('uiQueueMp3Download')}</span>
+              <LinkIcon class="h-4 w-4 shrink-0" />
+              <span class="min-w-0 truncate">{ytBusy() ? t('uiExpandingQueueing') : t('uiQueueMp3Download')}</span>
             </Button>
           </div>
         </form>

@@ -34,7 +34,7 @@ function SettingSelect(props: {
   return (
     <label class="flex min-w-0 flex-col gap-1.5 text-sm font-medium">
       {props.label}
-      <select class="form-input w-full min-w-0" value={props.value} onChange={(event) => props.onChange(event.currentTarget.value)}>
+      <select class="form-input single-line-select" value={props.value} onChange={(event) => props.onChange(event.currentTarget.value)}>
         {props.children}
       </select>
     </label>

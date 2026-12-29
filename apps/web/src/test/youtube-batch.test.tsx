@@ -123,6 +123,12 @@ describe('YouTube batching, Mix cap, and child-link extraction', () => {
   });
 
   it('auto-shows Mix cap badge and extracted child links after probing a Mix URL', async () => {
+    const entries = Array.from({ length: 8 }, (_, index) => ({
+      id: `m${index + 1}`,
+      url: `https://www.youtube.com/watch?v=m${index + 1}`,
+      title: `Mix Song ${index + 1}`,
+      artist: `Artist ${index + 1}`,
+    }));
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith('/api/v1/auth/me')) {
@@ -142,11 +148,8 @@ describe('YouTube batching, Mix cap, and child-link extraction', () => {
           is_mix: true,
           max_applied: 20,
           truncated: true,
-          entry_count: 2,
-          entries: [
-            { id: 'm1', url: 'https://www.youtube.com/watch?v=m1', title: 'Mix Song 1', artist: 'Artist A' },
-            { id: 'm2', url: 'https://www.youtube.com/watch?v=m2', title: 'Mix Song 2', artist: 'Artist B' },
-          ],
+          entry_count: entries.length,
+          entries,
         });
       }
       if (url.startsWith('/api/v1/imports')) {
@@ -175,13 +178,16 @@ describe('YouTube batching, Mix cap, and child-link extraction', () => {
     expect(screen.getByText('Mix · max 20 videos')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Fetch info/i }));
-    expect(await screen.findByText('Extracted 2 child link(s)')).toBeInTheDocument();
+    expect(await screen.findByText('8 extracted links')).toBeInTheDocument();
     expect(screen.getByText('Mix Song 1')).toBeInTheDocument();
+    expect(screen.queryByText('Mix Song 8')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 8 tracks' }));
+    expect(screen.getByText('Mix Song 8')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show fewer tracks' }));
+    expect(screen.queryByText('Mix Song 8')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Expand into box' }));
-    expect(textarea).toHaveValue(
-      'https://www.youtube.com/watch?v=m1\nhttps://www.youtube.com/watch?v=m2',
-    );
+    expect(textarea).toHaveValue(entries.map(({ url }) => url).join('\n'));
   });
 
   it('hides shared Artist override for playlists and supports queue pause, select-all, and bulk delete', async () => {
@@ -311,7 +317,7 @@ describe('YouTube batching, Mix cap, and child-link extraction', () => {
       target: { value: 'https://www.youtube.com/playlist?list=PLother' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Fetch info/i }));
-    expect(await screen.findByText('Each track automatically keeps its own YouTube channel name as artist (never synced across the album).')).toBeInTheDocument();
+    expect(await screen.findByText('Each track keeps its channel as artist. All tracks share one album.')).toBeInTheDocument();
     expect(screen.queryByLabelText('Artist')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Queue MP3 Download/i }));

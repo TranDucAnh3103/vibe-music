@@ -103,6 +103,10 @@ export async function fetchImports(limit = 100): Promise<ImportsResponse> {
   return apiJson<ImportsResponse>(`/api/v1/imports?limit=${encodeURIComponent(String(limit))}`);
 }
 
+export async function fetchImportProgress(signal: AbortSignal): Promise<Pick<ImportsResponse, 'jobs' | 'summary'>> {
+  return apiJson<Pick<ImportsResponse, 'jobs' | 'summary'>>('/api/v1/imports?limit=100&progress_only=1', { signal });
+}
+
 export async function probeYouTubeUrl(
   url: string,
   csrfToken: string,

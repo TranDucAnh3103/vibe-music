@@ -41,7 +41,7 @@ const storageKinds: { value: StorageBrowseKind; label: Message }[] = [
   { value: '', label: 'storageKindAll' },
   { value: 'audio', label: 'storageFileAudioBadge' },
   { value: 'mp3', label: 'storageKindMp3' },
-  { value: 'image', label: 'storageKindImage' },
+  { value: 'image', label: 'storageFilterImages' },
   { value: 'other', label: 'storageFileOtherBadge' },
 ];
 
@@ -274,7 +274,12 @@ export function StorageSettingsPanel() {
     setNotice(undefined);
     try {
       const res = await deleteAdminStorageFiles(paths, csrf);
-      if (res.deleted_track_ids?.length) player?.purgeTracks(res.deleted_track_ids);
+      if (res.deleted_track_ids?.length) {
+        player?.purgeTracks(res.deleted_track_ids);
+        musicData?.markTracksDeleted(res.deleted_track_ids);
+      } else if (res.deleted_files) {
+        musicData?.refreshAfterLibraryMutation();
+      }
       setDeleteDialogPaths(null);
       if (res.status) {
         setStorage(res.status);
@@ -317,6 +322,7 @@ export function StorageSettingsPanel() {
       setSelectedPaths(new Set<string>());
       await loadFiles();
       await refreshAppMediaState(true);
+      musicData?.refreshAfterLibraryMutation();
       setNotice({
         tone: 'ok',
         text: t('storagePurgeSuccess', [res.deleted_files, formatStorageSize(res.freed_bytes), res.cleaned_db_rows]),
@@ -495,7 +501,7 @@ export function StorageSettingsPanel() {
                 {/* VPS Storage File Manager & Force Cleanup */}
                 <section
                   aria-label={t('storageFilesTitle')}
-                  class="flex min-w-0 flex-col gap-3 rounded-xl border border-[var(--color-glass-border)] bg-[var(--color-glass-subtle)]/35 p-3.5"
+                  class="@container flex min-w-0 flex-col gap-3 rounded-xl border border-[var(--color-glass-border)] bg-[var(--color-glass-subtle)]/35 p-3.5"
                 >
                   <div class="flex flex-wrap items-start justify-between gap-2">
                     <div class="min-w-0">
@@ -508,7 +514,7 @@ export function StorageSettingsPanel() {
                     </Button>
                   </div>
 
-                  <nav aria-label={t('storageFolderLocation')} class="mobile-control-row flex min-w-0 items-center gap-1 overflow-x-auto">
+                  <nav aria-label={t('storageFolderLocation')} class="compact-action-row flex items-center gap-1">
                     <Button size="sm" variant="ghost" aria-current={browserQuery().folder ? undefined : 'location'} onClick={() => openFolder('')}>
                       <FolderIcon class="size-4 shrink-0" /> {t('storageFolderRoot')}
                     </Button>
@@ -526,12 +532,12 @@ export function StorageSettingsPanel() {
                     </For>
                   </nav>
 
-                  <form role="search" class="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center" onSubmit={(event) => {
+                  <form role="search" aria-label={t('storageFilesTitle')} class="grid min-w-0 grid-cols-[minmax(0,1fr)_6rem] items-center gap-2 @min-[32rem]:grid-cols-[minmax(0,1fr)_12rem_6.5rem]" onSubmit={(event) => {
                     event.preventDefault();
                     void loadFiles({ ...browserQuery(), search: fileFilter().trim(), offset: 0 });
                   }}>
-                    <div class="relative min-w-0 flex-1">
-                      <SearchIcon class="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-[var(--color-text-muted)]" />
+                    <div class="relative col-span-2 min-w-0 @min-[32rem]:col-span-1">
+                      <SearchIcon class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--color-text-muted)]" />
                       <input
                         type="search"
                         value={fileFilter()}
@@ -539,20 +545,18 @@ export function StorageSettingsPanel() {
                         placeholder={t('storageFilesFilterPlaceholder')}
                         aria-label={t('storageFilesFilterPlaceholder')}
                         maxLength={128}
-                        class="form-input h-9 w-full pl-8 text-xs"
+                        class="form-input storage-search-field min-w-0"
                       />
                     </div>
-                    <div class="mobile-control-row flex min-w-0 items-center gap-2">
-                      <select aria-label={t('storageFileType')} class="form-input max-w-36 text-sm" value={browserQuery().kind}
-                        onChange={(event) => void loadFiles({
-                          ...browserQuery(), kind: event.currentTarget.value as StorageBrowseKind, search: fileFilter().trim(), offset: 0,
-                        })}>
-                        <For each={storageKinds}>{(kind) => <option value={kind.value}>{t(kind.label)}</option>}</For>
-                      </select>
-                      <Button type="submit" size="sm">{t('uiSearch')}</Button>
-                    </div>
+                    <select aria-label={t('storageFileType')} class="form-input single-line-select h-12" value={browserQuery().kind}
+                      onChange={(event) => void loadFiles({
+                        ...browserQuery(), kind: event.currentTarget.value as StorageBrowseKind, search: fileFilter().trim(), offset: 0,
+                      })}>
+                      <For each={storageKinds}>{(kind) => <option value={kind.value}>{t(kind.label)}</option>}</For>
+                    </select>
+                    <Button type="submit" size="sm" class="min-h-12 w-full whitespace-nowrap">{t('uiSearch')}</Button>
                   </form>
-                  <div class="mobile-control-row flex items-center gap-2">
+                  <div class="compact-action-row flex items-center gap-2 empty:hidden">
                     <Show when={browserQuery().folder}>
                       <Button size="sm" variant="ghost" onClick={() => openFolder(parentFolder(browserQuery().folder))}>
                         {t('storageFolderUp')}
@@ -574,7 +578,9 @@ export function StorageSettingsPanel() {
                     when={fileList()?.entries.length}
                     fallback={
                       <p role="status" class="rounded-lg border border-dashed border-[var(--color-glass-border)] px-3 py-5 text-center text-xs text-[var(--color-text-muted)]">
-                        {filesLoading() ? t('uiLoadingStorageSettings') : browseError() ? t('storageFilesLoadFailed') : t('storageFilesEmpty')}
+                        {filesLoading() ? t('uiLoadingStorageSettings')
+                          : browseError() ? t('storageFilesLoadFailed')
+                            : browserQuery().search || browserQuery().kind ? t('storageNoMatchingFiles') : t('storageCurrentFolderEmpty')}
                       </p>
                     }
                   >

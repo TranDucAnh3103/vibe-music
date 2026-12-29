@@ -322,11 +322,13 @@ describe('ImportPage (Files/Folder & YouTube Queue)', () => {
     expect(within(preview).getByText('Hip-Hop')).toBeInTheDocument();
     expect(screen.getByLabelText('Title')).toHaveValue('Lối Nhỏ');
     expect(screen.getByLabelText('Artist')).toHaveValue('Đen');
-    expect(screen.getByLabelText('Album')).toHaveValue('Lối Nhỏ Single');
+    expect(screen.getByLabelText('Album')).toHaveValue('');
+    expect(screen.getByLabelText('Album artist')).toHaveValue('');
     expect(screen.getByLabelText('Genre')).toHaveValue('Hip-Hop');
     expect(screen.getByLabelText('Year')).toHaveValue(2019);
 
     fireEvent.input(screen.getByLabelText('Album'), { target: { value: 'Tuyển Tập Đen' } });
+    fireEvent.input(screen.getByLabelText('Album artist'), { target: { value: 'Đen' } });
     fireEvent.click(screen.getByRole('button', { name: /Queue MP3 Download/i }));
 
     await waitFor(() => {

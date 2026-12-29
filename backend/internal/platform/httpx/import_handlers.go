@@ -35,6 +35,10 @@ func NewImportHandlers(svc ports.ImportService, maxUploadBytes int64, log *slog.
 }
 
 func (h *ImportHandlers) mapErr(w http.ResponseWriter, r *http.Request, op string, err error) {
+	if errors.Is(err, ports.ErrImportDuplicate) {
+		WriteError(w, r, http.StatusConflict, "IMPORT_DUPLICATE", err.Error())
+		return
+	}
 	if errors.Is(err, ports.ErrNotFound) {
 		WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "import job not found")
 		return
@@ -116,6 +120,10 @@ func (h *ImportHandlers) HandleListImports(w http.ResponseWriter, r *http.Reques
 	jobs, summary, err := h.svc.ListJobs(r.Context(), principal.UserID, limit)
 	if err != nil {
 		h.mapErr(w, r, "list_imports", err)
+		return
+	}
+	if r.URL.Query().Get("progress_only") == "1" {
+		WriteJSON(w, http.StatusOK, map[string]any{"summary": summary, "jobs": jobs})
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{

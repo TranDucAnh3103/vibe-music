@@ -33,7 +33,7 @@ const (
 	maxPlaylistExpand            = ports.MaxPendingImports
 	maxMixExpand                 = 20
 	maxSavedPlaylistExpand       = 2000
-	scanDebounceDuration         = 2 * time.Second
+	scanDebounceDuration         = 250 * time.Millisecond
 )
 
 var allowedAudioExts = map[string]struct{}{
@@ -208,6 +208,7 @@ type Manager struct {
 	paused atomic.Bool
 
 	mu             sync.Mutex
+	identityMu     sync.Mutex
 	activeCancel   map[string]context.CancelFunc
 	pauseRequested map[string]bool
 	jobOpts        map[string]youtubeJobOpts
@@ -484,6 +485,10 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		Year:        req.Year,
 		TrackNumber: req.TrackNumber,
 	})
+	if userMeta.Album != "" && isSyntheticAlbumName(userMeta.Album) {
+		userMeta.Album = ""
+		userMeta.AlbumArtist = ""
+	}
 
 	baseTitle := strings.TrimSuffix(filepath.Base(req.Filename), filepath.Ext(req.Filename))
 	finalExt := ext
@@ -584,6 +589,14 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 	effectiveMeta := mergeAudioMeta(userMeta, existingTags)
 	if effectiveMeta.Title == "" {
 		effectiveMeta.Title = initialTitle
+	}
+	m.identityMu.Lock()
+	defer m.identityMu.Unlock()
+	if err := m.checkPublishedDuplicate(ctx, importDir, ports.ImportJob{
+		ID: id, UserID: req.UserID, Title: effectiveMeta.Title, Artist: effectiveMeta.Artist,
+	}); err != nil {
+		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
+		return nil, err
 	}
 
 	// Standalone single rule: if no explicit album/folder/folder-tree was supplied
@@ -955,10 +968,14 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 			if expErr == nil && len(out) > 0 {
 				var parsed ytPlaylistJSON
 				if jErr := json.Unmarshal(out, &parsed); jErr == nil && len(parsed.Entries) > 0 {
+					standaloneEntry := len(parsed.Entries) == 1 && userMeta.Album == "" && safeFolder == ""
 					plOwner := commonChannel(parsed.Entries)
 					sharedAlbum, sharedAlbumArtist := resolvePlaylistAlbumMeta(parsed.Title, plOwner, safeFolder, userMeta)
+					if standaloneEntry {
+						sharedAlbum, sharedAlbumArtist = "", ""
+					}
 					plFolder := safeFolder
-					if plFolder == "" && organize {
+					if plFolder == "" && organize && !standaloneEntry {
 						plFolder = buildArtistAlbumFolder(audioMeta{
 							AlbumArtist: sharedAlbumArtist,
 							Album:       sharedAlbum,
@@ -987,6 +1004,9 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 						// Never overwrite it with the playlist owner, album_artist, or a shared override.
 						entryArtist := cleanMetaText(firstNonEmpty(ent.Channel, ent.Uploader), 160)
 						trackNum := i + 1
+						if standaloneEntry {
+							trackNum = 0
+						}
 						jobOverride := userMeta
 						jobOverride.Title = ""
 						jobOverride.Artist = ""
@@ -1018,7 +1038,7 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 							organize:       organize,
 							fetchMetadata:  fetchMeta,
 							explicitFolder: safeFolder != "",
-							isPlaylist:     true,
+							isPlaylist:     !standaloneEntry,
 							userMeta:       jobOverride,
 						}
 						if len(jobs) > ports.MaxPendingImports {
@@ -1098,10 +1118,31 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 	if len(jobs) == 0 {
 		return nil, 0, ValidationError{Message: "no valid YouTube tracks found"}
 	}
-	if err := m.store.CreateJobs(ctx, jobs); err != nil {
+	m.identityMu.Lock()
+	defer m.identityMu.Unlock()
+	known, err := m.importIdentities(ctx, req.UserID)
+	if err != nil {
 		return nil, 0, err
 	}
+	importDir := m.effectiveImportDir(ctx)
+	unique := jobs[:0]
+	for _, job := range jobs {
+		if m.matchesStoredImport(importDir, known, *job, true) {
+			delete(optsByJob, job.ID)
+			continue
+		}
+		unique = append(unique, job)
+		known = append(known, *job)
+	}
+	if len(unique) == 0 {
+		return nil, 0, ports.ErrImportDuplicate
+	}
+	jobs = unique
 	m.mu.Lock()
+	if err := m.store.CreateJobs(ctx, jobs); err != nil {
+		m.mu.Unlock()
+		return nil, 0, err
+	}
 	for id, opts := range optsByJob {
 		m.jobOpts[id] = opts
 	}
@@ -1313,8 +1354,8 @@ func nonURLTitle(title string) string {
 // across both Gonic's catalog and recently completed import jobs (covering Gonic's
 // 5-second watcher indexing delay on back-to-back imports).
 func (m *Manager) findExistingArtistSingles(ctx context.Context, userID, artist, excludeJobID, excludeRelPath string) ([]ports.ImportJob, []string) {
-	normArtist := strings.ToLower(strings.TrimSpace(artist))
-	if normArtist == "" {
+	normArtist := normalizeImportText(artist)
+	if normArtist == "" || normArtist == "unknown artist" {
 		return nil, nil
 	}
 	importDir := m.effectiveImportDir(ctx)
@@ -1322,28 +1363,30 @@ func (m *Manager) findExistingArtistSingles(ctx context.Context, userID, artist,
 	seenPaths := make(map[string]struct{})
 
 	if m.store != nil && userID != "" {
-		if jobs, err := m.store.ListJobs(ctx, userID, 200); err == nil {
+		if jobs, err := m.importIdentities(ctx, userID); err == nil {
 			for _, j := range jobs {
 				if j.ID == excludeJobID || j.Status != ports.ImportStatusCompleted || j.OutputPath == "" {
 					continue
 				}
-				if strings.ToLower(strings.TrimSpace(j.Artist)) != normArtist {
+				if normalizeImportText(j.Artist) != normArtist {
 					continue
 				}
 				// Only group standalone singles (not tracks already placed in a named album/playlist).
 				if !isSyntheticAlbumName(j.Album) && !strings.EqualFold(strings.TrimSpace(j.Album), strings.TrimSpace(artist)) {
 					continue
 				}
-				if importDir != "" {
-					if _, statErr := os.Stat(filepath.Join(importDir, filepath.FromSlash(j.OutputPath))); statErr != nil {
-						continue
-					}
+				if !existingMediaFile(importDir, j.OutputPath) {
+					continue
 				}
 				cleanOut := filepath.ToSlash(j.OutputPath)
 				if cleanOut == excludeRelPath {
 					continue
 				}
-				seenPaths[cleanOut] = struct{}{}
+				fullPath := filepath.Join(importDir, filepath.FromSlash(cleanOut))
+				if _, seen := seenPaths[fullPath]; seen {
+					continue
+				}
+				seenPaths[fullPath] = struct{}{}
 				jobMatches = append(jobMatches, j)
 			}
 		}
@@ -1351,21 +1394,24 @@ func (m *Manager) findExistingArtistSingles(ctx context.Context, userID, artist,
 
 	var catalogPaths []string
 	if m.catalog != nil {
+		musicRoot := m.effectiveMusicRoot(ctx)
 		if sr, err := m.catalog.Search(ctx, ports.SearchQuery{Text: artist, Kind: "tracks", Limit: 50}); err == nil && sr != nil {
 			for _, tr := range sr.Tracks {
-				if strings.ToLower(strings.TrimSpace(tr.Artist)) != normArtist {
+				if normalizeImportText(tr.Artist) != normArtist {
 					continue
 				}
 				if !isSyntheticAlbumName(tr.Album) && !strings.EqualFold(strings.TrimSpace(tr.Album), strings.TrimSpace(artist)) {
 					continue
 				}
 				rel := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(tr.Path)), "/")
-				if rel == "" || rel == excludeRelPath {
+				if rel == "" || rel == excludeRelPath || !existingMediaFile(musicRoot, rel) {
 					continue
 				}
-				if _, seen := seenPaths[rel]; seen {
+				fullPath := filepath.Join(musicRoot, filepath.FromSlash(rel))
+				if _, seen := seenPaths[fullPath]; seen {
 					continue
 				}
+				seenPaths[fullPath] = struct{}{}
 				seenPaths[rel] = struct{}{}
 				catalogPaths = append(catalogPaths, rel)
 			}
@@ -1446,6 +1492,9 @@ func (m *Manager) promoteExistingSinglesToArtistAlbum(ctx context.Context, artis
 		})
 		if newOut != "" && newOut != j.OutputPath {
 			_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), j.ID, ports.ImportStatusCompleted, 100, newOut, "")
+			if store, ok := m.store.(importIdentityStore); ok {
+				_ = store.MoveArchivedImport(context.WithoutCancel(ctx), j.ID, newOut, artistClean, artistClean)
+			}
 		}
 	}
 
@@ -1649,7 +1698,7 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 		}
 		channelArtist := firstNonEmpty(ytInfo.Artist, probed.Artist)
 
-		isPlaylistOrBatch := opts.isPlaylist || (job.BatchID != "" && job.Album != "")
+		isPlaylistOrBatch := opts.isPlaylist
 		retagMeta := opts.userMeta
 		if isPlaylistOrBatch {
 			// Playlist / batch jobs always preserve their shared Album + AlbumArtist
@@ -1672,25 +1721,35 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 				metaUpdate.Artist = channelArtist
 				retagMeta.Artist = channelArtist
 			}
-			if opts.userMeta.Album == "" && !opts.explicitFolder && metaUpdate.Artist != "" {
+		}
+		m.identityMu.Lock()
+		defer m.identityMu.Unlock()
+		if fileExists {
+			if err := m.checkPublishedDuplicate(jobCtx, importDir, ports.ImportJob{
+				ID: job.ID, UserID: job.UserID, SourceURL: job.SourceURL, Title: metaUpdate.Title, Artist: metaUpdate.Artist,
+			}); err != nil {
+				_ = m.store.UpdateJobProgress(context.WithoutCancel(jobCtx), job.ID, ports.ImportStatusFailed, 0, "", err.Error())
+				return true
+			}
+		}
+		if !isPlaylistOrBatch && opts.userMeta.Album == "" {
+			if opts.organize && !opts.explicitFolder {
 				// Single YouTube video rule: stay standalone in Singles/ (no album!) unless
 				// another track by the exact same artist already exists in the library.
 				promoteJobs, promoteCatalog = m.findExistingArtistSingles(jobCtx, job.UserID, metaUpdate.Artist, job.ID, "")
-				if len(promoteJobs)+len(promoteCatalog) > 0 {
-					metaUpdate.Album = metaUpdate.Artist
-					metaUpdate.AlbumArtist = metaUpdate.Artist
-					retagMeta.Album = metaUpdate.Artist
-					retagMeta.AlbumArtist = metaUpdate.Artist
-					groupedSingle = true
-				} else {
-					metaUpdate.Album = ""
-					metaUpdate.AlbumArtist = ""
-					retagMeta.Album = ""
-					retagMeta.AlbumArtist = ""
-					if probed.Album != "" || probed.AlbumArtist != "" {
-						retagMeta.ClearAlbum = true
-					}
-				}
+			}
+			if len(promoteJobs)+len(promoteCatalog) > 0 {
+				metaUpdate.Album = metaUpdate.Artist
+				metaUpdate.AlbumArtist = metaUpdate.Artist
+				retagMeta.Album = metaUpdate.Artist
+				retagMeta.AlbumArtist = metaUpdate.Artist
+				groupedSingle = true
+			} else {
+				metaUpdate.Album = ""
+				metaUpdate.AlbumArtist = ""
+				retagMeta.Album = ""
+				retagMeta.AlbumArtist = ""
+				retagMeta.ClearAlbum = true
 			}
 		}
 

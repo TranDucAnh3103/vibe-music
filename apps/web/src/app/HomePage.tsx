@@ -74,6 +74,7 @@ export function HomePage() {
   const [editPlDesc, setEditPlDesc] = createSignal('');
   const [deletePl, setDeletePl] = createSignal<Playlist | null>(null);
   const [plBusy, setPlBusy] = createSignal(false);
+  let dashboardRequest = 0;
 
   createEffect(() => { document.title = `${t('uiHome')} | Vibe Music`; });
 
@@ -230,7 +231,8 @@ export function HomePage() {
   };
 
   const loadDashboard = async () => {
-    setLoading(true);
+    const request = ++dashboardRequest;
+    if (request === 1) setLoading(true);
     setMediaUnavailable(false);
     try {
       const [alRes, arRes, hiRes] = await Promise.allSettled([
@@ -238,12 +240,14 @@ export function HomePage() {
         fetchArtists(),
         fetchHistory(8),
       ]);
+      if (request !== dashboardRequest) return;
       if (alRes.status === 'fulfilled') {
         const allAlbums = alRes.value;
         setAlbums(allAlbums);
         const synthetic = allAlbums.filter(isSyntheticSingleAlbum);
         if (synthetic.length > 0) {
           const details = await Promise.allSettled(synthetic.map((s) => fetchAlbumDetail(s.id)));
+          if (request !== dashboardRequest) return;
           const loaded: PlayableTrack[] = [];
           for (const d of details) {
             if (d.status !== 'fulfilled') continue;
@@ -273,7 +277,7 @@ export function HomePage() {
         setHistory(hiRes.value);
       }
     } finally {
-      setLoading(false);
+      if (request === dashboardRequest) setLoading(false);
     }
   };
 

@@ -19,7 +19,7 @@ import {
   TrashIcon,
   XIcon,
 } from '../../components/Icons';
-import { coverArtUrl } from '../library/libraryApi';
+import { albumLinkId, coverArtUrl, isSyntheticSingleAlbum } from '../library/libraryApi';
 import { useMusicData } from '../library/musicDataContext';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
 import { dedupeHistory, fetchHistory, type HistoryEntry } from '../playlists/playlistsApi';
@@ -180,7 +180,7 @@ export function NowPlayingSidebar() {
                 <div class="flex items-start justify-between gap-3">
                   <div class="min-w-0">
                     <Show
-                      when={track().album_id}
+                      when={albumLinkId(track())}
                       fallback={
                         <p class="truncate text-lg font-bold tracking-tight text-[var(--color-text)]">
                           {track().title}
@@ -199,7 +199,7 @@ export function NowPlayingSidebar() {
                     <p class="truncate text-sm text-[var(--color-text-muted)]">
                       {track().artist || translate('uiUnknownArtist')}
                     </p>
-                    <Show when={track().album}>
+                    <Show when={!isSyntheticSingleAlbum({ name: track().album })}>
                       <p class="truncate text-xs text-[var(--color-text-muted)]/85">
                         {track().album}
                       </p>

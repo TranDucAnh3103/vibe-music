@@ -51,6 +51,39 @@ func (s *ImportStore) CountPendingJobs(ctx context.Context) (int, error) {
 	return count, nil
 }
 
+// ListImportIdentities returns only fields used to compare shared library imports.
+// Archived jobs have left the visible queue while their output may still exist.
+func (s *ImportStore) ListImportIdentities(ctx context.Context) ([]ports.ImportJob, error) {
+	rows, err := s.db.Reader.QueryContext(ctx, `
+		SELECT id, source_url, title, artist, album, output_path, status
+		FROM import_jobs
+		WHERE status IN ('queued', 'downloading', 'converting', 'scanning', 'completed')
+		UNION ALL
+		SELECT id, source_url, title, artist, album, output_path, 'completed'
+		FROM import_archive
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list import identities: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var result []ports.ImportJob
+	for rows.Next() {
+		var job ports.ImportJob
+		if err := rows.Scan(&job.ID, &job.SourceURL, &job.Title, &job.Artist, &job.Album, &job.OutputPath, &job.Status); err != nil {
+			return nil, fmt.Errorf("read import identity: %w", err)
+		}
+		result = append(result, job)
+	}
+	return result, rows.Err()
+}
+
+func (s *ImportStore) MoveArchivedImport(ctx context.Context, id, outputPath, artist, album string) error {
+	_, err := s.db.Writer.ExecContext(ctx,
+		"UPDATE import_archive SET output_path = ?, artist = ?, album = ? WHERE id = ?",
+		outputPath, artist, album, id)
+	return err
+}
+
 // Check while holding the immediate writer transaction so concurrent uploads,
 // multi-track batches and retries cannot claim the same slots.
 func checkImportCapacity(ctx context.Context, tx *sql.Tx, incoming int) error {
@@ -475,6 +508,11 @@ func (s *ImportStore) DeleteJobsByPaths(ctx context.Context, relPaths []string) 
 			total += affected
 		}
 	}
+	for _, p := range unique {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM import_archive WHERE output_path = ?`, p); err != nil {
+			return 0, fmt.Errorf("delete archived import identity: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit delete import jobs by paths: %w", err)
 	}
@@ -483,13 +521,24 @@ func (s *ImportStore) DeleteJobsByPaths(ctx context.Context, relPaths []string) 
 
 // DeleteAllJobs removes every row from import_jobs across all users during an admin storage purge.
 func (s *ImportStore) DeleteAllJobs(ctx context.Context) (int64, error) {
-	res, err := s.db.Writer.ExecContext(ctx, `DELETE FROM import_jobs`)
+	tx, err := s.db.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin purge imports: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `DELETE FROM import_jobs`)
 	if err != nil {
 		return 0, fmt.Errorf("delete all import jobs: %w", err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("delete all import jobs rows affected: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM import_archive`); err != nil {
+		return 0, fmt.Errorf("purge archived imports: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit purge imports: %w", err)
 	}
 	return affected, nil
 }

@@ -258,6 +258,19 @@ func (m *Manager) DeleteTrackFile(ctx context.Context, relPath string) error {
 		}
 		return fmt.Errorf("remove track file: %w", err)
 	}
+	if store, ok := m.store.(interface {
+		DeleteJobsByPaths(context.Context, []string) (int64, error)
+	}); ok {
+		paths := []string{filepath.ToSlash(filepath.Clean(filepath.FromSlash(relPath)))}
+		if realImport, err := filepath.EvalSymlinks(importDir); err == nil && importDir != "" {
+			if relative, err := filepath.Rel(realImport, absPath); err == nil && filepath.IsLocal(relative) && relative != "." {
+				paths = append(paths, filepath.ToSlash(relative))
+			}
+		}
+		if _, err := store.DeleteJobsByPaths(context.WithoutCancel(ctx), paths); err != nil && m.log != nil {
+			m.log.Warn("cleanup import queue after track deletion failed", slog.String("error", err.Error()))
+		}
+	}
 	pruneEmptyParents(musicRoot, importDir, filepath.Dir(absPath))
 	m.scheduleScan()
 	return nil

@@ -16,7 +16,7 @@ import type { PlayableTrack } from '../player/playerTypes';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
 import { saveOffline } from '../playlists/offlineDownloads';
 import { useAuth } from '../auth/authContext';
-import { coverArtUrl, fetchAlbumDetail, type AlbumDetail } from './libraryApi';
+import { coverArtUrl, fetchAlbumDetail, isSyntheticSingleAlbum, type AlbumDetail } from './libraryApi';
 import { useMusicData } from './musicDataContext';
 import { useTrackMenu } from './TrackContextMenu';
 import { TrackRow } from './TrackRow';
@@ -51,7 +51,10 @@ export function AlbumDetailPage() {
       const detail = await fetchAlbumDetail(id, signal);
       if (signal.aborted) return;
       setAlbum(detail);
-      document.title = `${detail.name} | Vibe Music`;
+      const title = isSyntheticSingleAlbum(detail)
+        ? detail.tracks.length === 1 ? detail.tracks[0]!.title : t('uiSinglesSection')
+        : detail.name;
+      document.title = `${title} | Vibe Music`;
     } catch (err) {
       if (signal.aborted) return;
       if (err instanceof ApiError) {
@@ -83,6 +86,9 @@ export function AlbumDetailPage() {
         duration_sec: t.duration_sec,
       })),
   );
+
+  const synthetic = () => !!album() && isSyntheticSingleAlbum(album()!);
+  const single = () => synthetic() && playableTracks().length === 1 ? playableTracks()[0] : undefined;
 
   createEffect(() => {
     const id = params.id;
@@ -167,26 +173,28 @@ export function AlbumDetailPage() {
             {/* Immersive Spotify Header Hero */}
             <section class="hero-wash glass-card flex flex-col gap-5 rounded-3xl p-6 sm:flex-row sm:items-end sm:p-7">
               <CoverArt
-                src={coverArtUrl(al().cover_art_id, 512)}
-                alt={translate('uiCover', [al().name])}
+                src={coverArtUrl(synthetic() ? single()?.cover_art_id : al().cover_art_id, 512)}
+                alt={translate('uiCover', [synthetic() ? single()?.title ?? t('uiSinglesSection') : al().name])}
                 size={240}
                 priority="high"
                 class="h-48 w-48 rounded-2xl shadow-[var(--color-shadow-lg)] sm:h-56 sm:w-56"
               />
               <div class="flex min-w-0 flex-1 flex-col gap-2">
-                <p class="text-xs font-medium text-[var(--color-text-muted)]">{t('uiAlbum')}</p>
+                <Show when={!synthetic() || single()}>
+                  <p class="text-xs font-medium text-[var(--color-text-muted)]">{t(synthetic() ? 'uiSingleTrack' : 'uiAlbum')}</p>
+                </Show>
                 <h1
                   id="main-heading"
                   tabindex="-1"
                   class="text-3xl font-bold tracking-tight text-[var(--color-text)] sm:text-5xl"
                 >
-                  {al().name}
+                  {synthetic() ? single()?.title ?? t('uiSinglesSection') : al().name}
                 </h1>
                 <p class="mt-1 text-sm text-[var(--color-text-muted)]">
                   <Show
-                    when={al().artist_id}
+                    when={synthetic() ? single()?.artist_id : al().artist_id}
                     fallback={
-                      <span class="font-semibold text-[var(--color-text)]">{al().artist}</span>
+                      <span class="font-semibold text-[var(--color-text)]">{synthetic() ? single()?.artist : al().artist}</span>
                     }
                   >
                     {(arId) => (
@@ -194,20 +202,20 @@ export function AlbumDetailPage() {
                         href={`/artists/${encodeURIComponent(arId())}`}
                         class="font-semibold text-[var(--color-text)] hover:underline"
                       >
-                        {al().artist}
+                        {synthetic() ? single()?.artist : al().artist}
                       </A>
                     )}
                   </Show>
-                  <Show when={al().year}>
+                  <Show when={!synthetic() && al().year}>
                     <span> &middot; {al().year}</span>
                   </Show>
-                  <Show when={al().genre}>
+                  <Show when={!synthetic() && al().genre}>
                     <span> &middot; {al().genre}</span>
                   </Show>
                   <span class="tabular-nums">
                     {' '}
-                    &middot; {al().tracks.length} {al().tracks.length === 1 ? translate('uiTrack') : translate('uiTracks2')}
-                    , {formatDuration(al().duration_sec)}
+                    &middot; {playableTracks().length} {playableTracks().length === 1 ? translate('uiTrack') : translate('uiTracks2')}
+                    , {formatDuration(playableTracks().reduce((total, track) => total + track.duration_sec, 0))}
                   </span>
                 </p>
               </div>
@@ -218,7 +226,7 @@ export function AlbumDetailPage() {
               <button
                 type="button"
                 aria-label={t('playAll')}
-                disabled={al().tracks.length === 0}
+                disabled={playableTracks().length === 0}
                 onClick={handlePlayAll}
                 class="touch-target pressable inline-flex h-13 w-13 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[inset_0_1px_0_oklch(100%_0_0/0.32),0_8px_20px_oklch(20%_0.06_200/0.28)] hover:opacity-92 disabled:opacity-45"
               >
@@ -227,7 +235,7 @@ export function AlbumDetailPage() {
               <Button
                 variant="secondary"
                 onClick={handleShufflePlay}
-                disabled={al().tracks.length === 0}
+                disabled={playableTracks().length === 0}
               >
                 <ShuffleIcon class="h-4 w-4" />
                 <span>{t('uiShuffle')}</span>
@@ -235,17 +243,19 @@ export function AlbumDetailPage() {
               <Button
                 variant="ghost"
                 onClick={handleQueueAll}
-                disabled={al().tracks.length === 0}
+                disabled={playableTracks().length === 0}
               >
                 <QueueIcon class="h-4 w-4" />
                 <span>{t('uiAddToQueue')}</span>
               </Button>
-              <SaveCollectionButton item={{ kind: 'album', id: al().id, name: al().name,
-                subtitle: al().artist, cover_art_id: al().cover_art_id ?? '' }} />
-              <Button disabled={downloading() || !playableTracks().length} onClick={() => void downloadAlbum()}>
-                {t('downloadAlbum')}
-              </Button>
-              <Show when={auth.user()?.role === 'admin'}>
+              <Show when={!synthetic()}>
+                <SaveCollectionButton item={{ kind: 'album', id: al().id, name: al().name,
+                  subtitle: al().artist, cover_art_id: al().cover_art_id ?? '' }} />
+                <Button disabled={downloading() || !playableTracks().length} onClick={() => void downloadAlbum()}>
+                  {t('downloadAlbum')}
+                </Button>
+              </Show>
+              <Show when={!synthetic() && auth.user()?.role === 'admin'}>
                 <Button variant="ghost" onClick={() => trackMenu.openEditAlbum(al(), () => params.id && void load(params.id))}>
                   <EditIcon class="h-4 w-4" />
                   <span>{t('uiEdit')}</span>

@@ -14,6 +14,7 @@ const MaxPendingImports = 50
 const MaxCoverUploadBytes int64 = 4 << 20
 
 var ErrImportQueueFull = errors.New("import queue capacity exceeded")
+var ErrImportDuplicate = errors.New("this audio is already queued or in the library")
 
 // ImportSourceType identifies how a track entered the import pipeline.
 type ImportSourceType string

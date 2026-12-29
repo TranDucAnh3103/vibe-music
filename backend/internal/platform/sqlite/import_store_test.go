@@ -12,6 +12,45 @@ import (
 	"github.com/mypop-music/mypop-music/backend/internal/ports"
 )
 
+func TestImportArchiveSurvivesClearingQueue(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "import.db"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(ctx, nil) }()
+	if err := migrations.Up(ctx, db.Writer); err != nil {
+		t.Fatal(err)
+	}
+	now := formatTS(time.Now().UTC())
+	if _, err := db.Writer.ExecContext(ctx, "INSERT INTO users (id, username, password_hash, role, created_at, updated_at) VALUES ('u1', 'alice', 'h1', 'member', ?, ?)", now, now); err != nil {
+		t.Fatal(err)
+	}
+	store := NewImportStore(db)
+	job := &ports.ImportJob{
+		ID: "job-1", UserID: "u1", SourceType: ports.ImportSourceYouTube, Status: ports.ImportStatusCompleted,
+		SourceURL: "https://youtu.be/abcdefghijk", Title: "Title", Artist: "Artist", OutputPath: "Singles/song.mp3",
+	}
+	if err := store.CreateJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.DeleteCompletedJobs(ctx, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := store.ListJobs(ctx, "u1", 20); err != nil || len(jobs) != 0 {
+		t.Fatalf("visible queue: %+v err=%v", jobs, err)
+	}
+	if candidates, err := store.ListImportIdentities(ctx); err != nil || len(candidates) != 1 || candidates[0].SourceURL != job.SourceURL {
+		t.Fatalf("archive: %+v err=%v", candidates, err)
+	}
+	if _, err := store.DeleteJobsByPaths(ctx, []string{job.OutputPath}); err != nil {
+		t.Fatal(err)
+	}
+	if candidates, err := store.ListImportIdentities(ctx); err != nil || len(candidates) != 0 {
+		t.Fatalf("deleted media still indexed as import: %+v err=%v", candidates, err)
+	}
+}
+
 func TestImportStoreLifecycleAndIDOR(t *testing.T) {
 	ctx := context.Background()
 	db, err := Open(ctx, filepath.Join(t.TempDir(), "import.db"), 2)

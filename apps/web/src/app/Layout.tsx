@@ -194,7 +194,7 @@ export function Layout(props: LayoutProps) {
         !isAuthPage() &&
         !document.querySelector('dialog[open], [role="menu"]') &&
         !(e.target instanceof Element && e.target.closest(
-          'input, textarea, select, [role="slider"], .mobile-control-row, .shelf-track, .mobile-dock',
+          'input, textarea, select, [role="slider"], .mobile-control-row, .compact-action-row, .shelf-track, .mobile-dock',
         ))
       ) {
         edgeActive = true;

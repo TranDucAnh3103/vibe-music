@@ -15,7 +15,7 @@ import {
   PlusIcon,
   QueueIcon,
 } from '../../components/Icons';
-import { coverArtUrl } from './libraryApi';
+import { albumLinkId, coverArtUrl, isSyntheticSingleAlbum } from './libraryApi';
 import { useMusicData } from './musicDataContext';
 import { useTrackMenu, type CustomMenuAction } from './TrackContextMenu';
 import { usePlayer } from '../player/playerContext';
@@ -246,7 +246,7 @@ export function TrackRow(props: TrackRowProps) {
               </span>
               <span class="block truncate text-xs text-[var(--color-text-muted)]">
                 {props.track.artist || t('uiUnknownArtist')}
-                {!props.showAlbumCol && !props.hideAlbumSubtitle && props.track.album ? ` · ${props.track.album}` : ''}
+                {!props.showAlbumCol && !props.hideAlbumSubtitle && !isSyntheticSingleAlbum({ name: props.track.album }) ? ` · ${props.track.album}` : ''}
               </span>
             </span>
           </button>
@@ -255,20 +255,20 @@ export function TrackRow(props: TrackRowProps) {
         <Show when={props.showAlbumCol}>
           <div class="hidden min-w-0 md:block">
             <Show
-              when={props.track.album_id && props.track.album}
+              when={albumLinkId(props.track)}
               fallback={
                 <span class="block truncate text-xs text-[var(--color-text-muted)]">
-                  {props.track.album || '—'}
+                  {isSyntheticSingleAlbum({ name: props.track.album }) ? '—' : props.track.album}
                 </span>
               }
             >
-              {(alName) => (
+              {(albumID) => (
                 <A
-                  href={`/albums/${encodeURIComponent(props.track.album_id!)}`}
+                  href={`/albums/${encodeURIComponent(albumID())}`}
                   onClick={(e) => e.stopPropagation()}
                   class="block truncate text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:underline"
                 >
-                  {alName()}
+                  {props.track.album}
                 </A>
               )}
             </Show>

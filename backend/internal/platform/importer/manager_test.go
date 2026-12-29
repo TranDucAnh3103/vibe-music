@@ -350,6 +350,38 @@ type fakeRunner struct {
 	streamCalls []recordedCall
 }
 
+func TestEnqueueRejectsDuplicateVideoAndTrackMetadata(t *testing.T) {
+	ctx := context.Background()
+	store := newFakeImportStore()
+	mgr := NewManager(ManagerConfig{
+		Store: store, ImportDir: t.TempDir(),
+		Runner: &fakeRunner{available: map[string]bool{"yt-dlp": true}},
+	})
+	req := ports.ImportYouTubeRequest{
+		UserID: "listener", URLs: []string{"https://www.youtube.com/watch?v=abcdefghijk"},
+		Title: "Summer Light", Artist: "Example Artist",
+	}
+	jobs, _, err := mgr.EnqueueYouTube(ctx, req)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("first enqueue: jobs=%d err=%v", len(jobs), err)
+	}
+	for _, duplicate := range []ports.ImportYouTubeRequest{
+		{UserID: req.UserID, URLs: []string{"https://youtu.be/abcdefghijk?si=tracking"}},
+		{UserID: req.UserID, URLs: []string{"https://www.youtube.com/watch?v=another1234"}, Title: " summer   LIGHT ", Artist: "EXAMPLE ARTIST"},
+	} {
+		if _, _, err := mgr.EnqueueYouTube(ctx, duplicate); !errors.Is(err, ports.ErrImportDuplicate) {
+			t.Fatalf("expected duplicate rejection, got %v", err)
+		}
+	}
+	jobs, _, err = mgr.EnqueueYouTube(ctx, ports.ImportYouTubeRequest{
+		UserID: req.UserID,
+		URLs:   []string{"https://www.youtube.com/shorts/abcdefghijk", "https://www.youtube.com/watch?v=another1234"},
+	})
+	if err != nil || len(jobs) != 1 || jobs[0].SourceURL != "https://www.youtube.com/watch?v=another1234" {
+		t.Fatalf("mixed enqueue should keep only the new URL: %+v err=%v", jobs, err)
+	}
+}
+
 func (r *fakeRunner) LookPath(name string) (string, error) {
 	if r.available[name] {
 		return "/usr/bin/" + name, nil

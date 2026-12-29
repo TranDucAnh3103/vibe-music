@@ -25,17 +25,17 @@ import { SettingsPanel } from './SettingsPanel';
 import { StorageSettingsPanel } from './StorageSettingsPanel';
 
 const personalLinks = [
-  { id: 'settings-account', label: 'uiAccountSecurity', icon: ShieldIcon },
-  { id: 'settings-sessions', label: 'uiActiveSessions', icon: ActivityIcon },
+  { id: 'settings-account', label: 'settingsNavAccount', icon: ShieldIcon },
+  { id: 'settings-sessions', label: 'settingsNavSessions', icon: ActivityIcon },
   { id: 'settings-appearance', label: 'appearance', icon: SunIcon },
   { id: 'settings-playback', label: 'playback', icon: MusicNoteIcon },
-  { id: 'settings-your-media', label: 'settingsMediaManagement', icon: FolderIcon },
+  { id: 'settings-your-media', label: 'settingsNavMedia', icon: FolderIcon },
 ] satisfies { id: string; label: Message; icon: typeof SunIcon }[];
 
 const adminLinks = [
-  { id: 'settings-users', label: 'uiAccountsAccess', icon: UsersIcon },
+  { id: 'settings-users', label: 'settingsNavAccess', icon: UsersIcon },
   { id: 'settings-library', label: 'uiLibraryScan', icon: LibraryIcon },
-  { id: 'settings-imports', label: 'settingsImportControls', icon: UploadIcon },
+  { id: 'settings-imports', label: 'settingsNavImports', icon: UploadIcon },
   { id: 'settings-storage', label: 'uiStorage', icon: FolderIcon },
 ] satisfies { id: string; label: Message; icon: typeof SunIcon }[];
 
@@ -49,16 +49,17 @@ function SettingsLinks(props: { links: readonly { id: string; label: Message; ic
   return (
     <div class="min-w-0">
       <p class="mb-1.5 px-1 text-xs font-semibold text-[var(--color-text-muted)]">{props.label}</p>
-      <ul class="mobile-control-row flex flex-wrap gap-1.5 @min-[52rem]:flex-col @min-[52rem]:gap-1">
+      <ul class="no-scrollbar flex min-w-0 flex-nowrap gap-1.5 overflow-x-auto overscroll-x-contain p-0.5 @min-[52rem]:grid @min-[52rem]:gap-1 @min-[52rem]:overflow-visible">
         <For each={props.links}>
           {(link) => (
-            <li>
+            <li class="min-w-0 shrink-0">
               <a
                 href={`#${link.id}`}
-                class="inline-flex min-h-11 min-w-0 items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--color-text)] hover:bg-[var(--color-accent-soft)] @min-[52rem]:w-full @min-[52rem]:text-sm @min-[52rem]:whitespace-normal"
+                title={t(link.label)}
+                class="inline-flex h-11 min-w-0 items-center gap-2 rounded-xl px-2.5 text-xs font-medium whitespace-nowrap text-[var(--color-text)] hover:bg-[var(--color-accent-soft)] focus-visible:outline-offset-[-2px] @min-[52rem]:w-full @min-[52rem]:text-sm"
               >
                 <link.icon class="size-4 shrink-0 text-[var(--color-accent)]" />
-                <span class="min-w-0">{t(link.label)}</span>
+                <span class="min-w-0 truncate">{t(link.label)}</span>
               </a>
             </li>
           )}

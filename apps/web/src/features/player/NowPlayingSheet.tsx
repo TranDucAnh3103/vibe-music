@@ -29,7 +29,7 @@ import {
   VolumeMuteIcon,
   XIcon,
 } from '../../components/Icons';
-import { coverArtUrl } from '../library/libraryApi';
+import { coverArtUrl, isSyntheticSingleAlbum } from '../library/libraryApi';
 import { useMusicData } from '../library/musicDataContext';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
 import { usePlayer } from './playerContext';
@@ -380,7 +380,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                       </h2>
                       <p class="mt-0.5 truncate text-sm text-[var(--color-text-muted)]">
                         {track().artist || t('uiUnknownArtist')}
-                        <Show when={track().album}>
+                        <Show when={!isSyntheticSingleAlbum({ name: track().album })}>
                           <span> &middot; {track().album}</span>
                         </Show>
                       </p>

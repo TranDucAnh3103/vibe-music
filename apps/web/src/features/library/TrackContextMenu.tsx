@@ -31,7 +31,7 @@ import { useAuth } from '../auth/authContext';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
 import { AddToPlaylistDialog } from '../playlists/AddToPlaylistDialog';
-import { coverArtUrl, deleteAlbum, deleteArtist, deleteTrack, type Album, type Artist } from './libraryApi';
+import { albumLinkId, coverArtUrl, deleteAlbum, deleteArtist, deleteTrack, type Album, type Artist } from './libraryApi';
 import { ConfirmDeleteDialog, EditAlbumDialog, EditArtistDialog, EditTrackDialog } from './LibraryCrudDialogs';
 import { relatedTracks } from './relatedTracks';
 import { useMusicData } from './musicDataContext';
@@ -224,20 +224,21 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
       actions.push(...extraActions.map((a, idx) => (idx === 0 ? { ...a, dividerBefore: true } : a)));
     }
 
-    if (track.album_id) {
+    const linkedAlbum = albumLinkId(track);
+    if (linkedAlbum) {
       actions.push({
         id: 'go-album',
         label: t('uiGoToAlbum'),
         dividerBefore: true,
         icon: <DiscIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
-        onSelect: () => navigate(`/albums/${encodeURIComponent(track.album_id!)}`),
+        onSelect: () => navigate(`/albums/${encodeURIComponent(linkedAlbum)}`),
       });
     }
     if (track.artist_id) {
       actions.push({
         id: 'go-artist',
         label: t('crudGoToArtist'),
-        dividerBefore: !track.album_id,
+        dividerBefore: !linkedAlbum,
         icon: <UserIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
         onSelect: () => navigate(`/artists/${encodeURIComponent(track.artist_id!)}`),
       });
@@ -245,7 +246,7 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
     actions.push({
       id: 'copy',
       label: t('uiCopyTrackInfo'),
-      dividerBefore: !track.album_id && !track.artist_id,
+      dividerBefore: !linkedAlbum && !track.artist_id,
       icon: <CopyIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
       onSelect: () => void handleCopy(track),
     });
