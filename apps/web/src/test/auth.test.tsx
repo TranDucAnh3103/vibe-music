@@ -126,4 +126,85 @@ describe('Auth UI & CSRF API contract', () => {
       await screen.findByRole('heading', { name: /Sign in to Vibe Music/i }),
     ).toBeInTheDocument();
   });
+
+  it('shows live cooldown countdowns for OTP expiry, resend button, and 429 retry_after_seconds', async () => {
+    window.history.pushState({}, '', '/register');
+    let attempts = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'no' } }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/v1/auth/register/request') {
+        attempts += 1;
+        if (attempts === 1) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'OTP_RECENTLY_SENT',
+                message: 'wait',
+                retry_after_seconds: 42,
+                details: [],
+              },
+            }),
+            { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '42' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            challenge_id: 'ch-1',
+            resend_after_seconds: 55,
+            expires_in_seconds: 600,
+          }),
+          { status: 202, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ status: 'ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    render(() => <App />);
+    fireEvent.input(await screen.findByLabelText('Email address'), { target: { value: 'test@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Email me a code' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/Please wait 42s before requesting another code/i);
+    });
+    expect(screen.getByRole('button', { name: /Wait 42s before sending again/i })).toBeDisabled();
+  });
+
+  it('shows code expiry and resend countdown after requesting a reset email', async () => {
+    window.history.pushState({}, '', '/login?recover=1');
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/me') {
+        return new Response(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'no' } }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/v1/auth/reset/request') {
+        return new Response(
+          JSON.stringify({ status: 'accepted', resend_after_seconds: 55, expires_in_seconds: 600 }),
+          { status: 202, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ status: 'ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    render(() => <App />);
+    fireEvent.input(await screen.findByLabelText('Username or recovery email'), { target: { value: 'owner@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send reset code' }));
+
+    expect(await screen.findByText(/Code expires in (10:00|09:59)/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send another code \((55|54)s\)/i })).toBeDisabled();
+  });
 });

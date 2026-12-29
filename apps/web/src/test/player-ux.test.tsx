@@ -10,8 +10,8 @@ function jsonResp(data: unknown, status = 200): Response {
   });
 }
 
-function mockAlbumEnvironment() {
-  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+function mockAlbumEnvironment(availability = 200) {
+  return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input.toString();
     if (url === '/api/v1/auth/me') {
       return jsonResp({
@@ -34,6 +34,8 @@ function mockAlbumEnvironment() {
       });
     }
     if (url === '/api/v1/favorites') return jsonResp({ favorites: [] });
+    if (url === '/api/v1/library/tracks/t1') return jsonResp({ id: 't1', title: 'Track One' });
+    if (url === '/api/v1/stream/t1' && init?.method === 'HEAD') return new Response(null, { status: availability });
     if (url === '/api/v1/playlists') return jsonResp({ playlists: [] });
     if (url.startsWith('/api/v1/history')) {
       return jsonResp({
@@ -261,6 +263,22 @@ describe('Spotify-grade UX interactions & audio engine', () => {
     const undoBtn = await screen.findByRole('button', { name: 'Undo' });
     fireEvent.click(undoBtn);
     expect(await screen.findByRole('complementary', { name: 'Audio player' })).toBeInTheDocument();
+  });
+
+  it('refuses to restore a deleted track even when its metadata is still indexed', async () => {
+    window.history.pushState({}, '', '/albums/al-ux');
+    const fetchMock = mockAlbumEnvironment(404);
+    render(() => <App />);
+
+    fireEvent.click(await screen.findByText('Track One'));
+    await screen.findByRole('complementary', { name: 'Audio player' });
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss player' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+
+    const region = await screen.findByRole('region', { name: 'Notifications' });
+    expect(await within(region).findByText(/This track was deleted/)).toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: 'Audio player' })).not.toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/stream/t1', expect.objectContaining({ method: 'HEAD' }));
   });
 
   it('opens Command Palette via Ctrl+K and lists quick actions', async () => {

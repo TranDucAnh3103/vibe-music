@@ -1,9 +1,11 @@
-import { t } from '../../lib/i18n';
-import { For, Show, createMemo, createSignal, onMount } from 'solid-js';
+import { t, type Message } from '../../lib/i18n';
+import { ApiError } from '../../lib/http';
+import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import { Button } from '../../components/Button';
 import {
   AlertTriangleIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   FolderIcon,
   LockIcon,
   MusicNoteIcon,
@@ -24,8 +26,9 @@ import {
   fetchAdminStorageFiles,
   purgeAdminStorage,
   updateAdminStorage,
-  type StorageFileEntry,
-  type StorageFileList,
+  type StorageBrowseKind,
+  type StorageBrowsePage,
+  type StorageBrowseQuery,
   type StorageSettings,
   type StorageStatus,
 } from './settingsApi';
@@ -33,6 +36,18 @@ import {
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 const quotaPresets = [10, 25, 50, 100, 250, 500, 1000];
+const storagePageSize = 100;
+const storageKinds: { value: StorageBrowseKind; label: Message }[] = [
+  { value: '', label: 'storageKindAll' },
+  { value: 'audio', label: 'storageFileAudioBadge' },
+  { value: 'mp3', label: 'storageKindMp3' },
+  { value: 'image', label: 'storageKindImage' },
+  { value: 'other', label: 'storageFileOtherBadge' },
+];
+
+function parentFolder(folder: string) {
+  return folder.includes('/') ? folder.slice(0, folder.lastIndexOf('/')) : '';
+}
 
 function formatStorageSize(bytes: number): string {
   if (bytes >= GIB) return `${(bytes / GIB).toFixed(bytes % GIB === 0 ? 0 : 2)} GB`;
@@ -63,15 +78,19 @@ export function StorageSettingsPanel() {
   const [copied, setCopied] = createSignal(false);
 
   // VPS storage file manager & force cleanup state
-  const [fileList, setFileList] = createSignal<StorageFileList>();
+  const [fileList, setFileList] = createSignal<StorageBrowsePage>();
+  const [browserQuery, setBrowserQuery] = createSignal<StorageBrowseQuery>({ folder: '', search: '', kind: '', offset: 0 });
   const [filesLoading, setFilesLoading] = createSignal(false);
   const [fileFilter, setFileFilter] = createSignal('');
+  const [browseError, setBrowseError] = createSignal(false);
   const [selectedPaths, setSelectedPaths] = createSignal<Set<string>>(new Set());
   const [deleteDialogPaths, setDeleteDialogPaths] = createSignal<string[] | null>(null);
   const [deleting, setDeleting] = createSignal(false);
   const [purgeOpen, setPurgeOpen] = createSignal(false);
   const [purgeConfirmText, setPurgeConfirmText] = createSignal('');
   const [purging, setPurging] = createSignal(false);
+  let filesRequest: AbortController | undefined;
+  onCleanup(() => filesRequest?.abort());
 
   const rootLocked = () => {
     const u = storage()?.usage;
@@ -104,33 +123,33 @@ export function StorageSettingsPanel() {
     setNotice(undefined);
   };
 
-  const loadFiles = async () => {
-    if (filesLoading()) return;
+  const loadFiles = async (query = browserQuery()): Promise<void> => {
+    filesRequest?.abort();
+    const controller = new AbortController();
+    filesRequest = controller;
+    setBrowserQuery(query);
+    setBrowseError(false);
+    setFileList(undefined);
+    setSelectedPaths(new Set<string>());
     setFilesLoading(true);
     try {
-      const result = await fetchAdminStorageFiles();
-      const files = Array.isArray(result?.files) ? result.files : [];
-      setFileList({
-        files,
-        total_count: result?.total_count ?? files.length,
-        total_bytes: result?.total_bytes ?? 0,
-        truncated: !!result?.truncated,
-      });
-      const valid = new Set(files.map((f) => f.path));
-      setSelectedPaths((prev) => {
-        const next = new Set<string>();
-        prev.forEach((p) => {
-          if (valid.has(p)) next.add(p);
-        });
-        return next;
-      });
+      const result = await fetchAdminStorageFiles(query, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(result.entries)) throw new Error('Invalid storage listing');
+      if (query.offset > 0 && !result.entries.length) {
+        await loadFiles({ ...query, offset: Math.max(0, Math.floor((result.total - 1) / storagePageSize) * storagePageSize) });
+        return;
+      }
+      setFileList(result);
     } catch (error) {
-      setNotice({
-        tone: 'error',
-        text: error instanceof Error ? error.message : t('storageFilesLoadFailed'),
-      });
+      if (controller.signal.aborted) return;
+      if (query.folder && error instanceof ApiError && error.status === 404) {
+        await loadFiles({ ...query, folder: parentFolder(query.folder), offset: 0 });
+        return;
+      }
+      setBrowseError(true);
     } finally {
-      setFilesLoading(false);
+      if (filesRequest === controller) setFilesLoading(false);
     }
   };
 
@@ -156,24 +175,27 @@ export function StorageSettingsPanel() {
     void loadFiles();
   });
 
-  const filteredFiles = createMemo<StorageFileEntry[]>(() => {
-    const q = fileFilter().trim().toLowerCase();
-    const list = fileList()?.files ?? [];
-    if (!q) return list;
-    return list.filter((f) => f.path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q));
+  const listedFiles = createMemo(() => fileList()?.entries.filter((entry) => !entry.directory) ?? []);
+  const folders = createMemo(() => {
+    const segments = browserQuery().folder.split('/').filter(Boolean);
+    return segments.map((name, index) => ({ name, path: segments.slice(0, index + 1).join('/') }));
   });
+  const openFolder = (folder: string) => {
+    setFileFilter('');
+    void loadFiles({ folder, search: '', kind: '', offset: 0 });
+  };
 
   const selectedBytes = createMemo(() => {
     const sel = selectedPaths();
     let total = 0;
-    for (const f of fileList()?.files ?? []) {
+    for (const f of listedFiles()) {
       if (sel.has(f.path)) total += f.size_bytes;
     }
     return total;
   });
 
   const allVisibleSelected = createMemo(() => {
-    const vis = filteredFiles();
+    const vis = listedFiles();
     if (vis.length === 0) return false;
     const sel = selectedPaths();
     return vis.every((f) => sel.has(f.path));
@@ -189,7 +211,7 @@ export function StorageSettingsPanel() {
   };
 
   const toggleSelectAllVisible = () => {
-    const vis = filteredFiles();
+    const vis = listedFiles();
     if (vis.length === 0) return;
     setSelectedPaths((prev) => {
       const next = new Set(prev);
@@ -203,9 +225,7 @@ export function StorageSettingsPanel() {
   };
 
   const refreshAppMediaState = async (clearPlayback: boolean) => {
-    if (clearPlayback && player?.currentTrack()) {
-      player.dismissPlayer();
-    }
+    if (clearPlayback) player?.dismissPlayer(false);
     if (musicData) {
       await Promise.allSettled([musicData.refreshFavorites(), musicData.refreshPlaylists()]);
     }
@@ -254,6 +274,7 @@ export function StorageSettingsPanel() {
     setNotice(undefined);
     try {
       const res = await deleteAdminStorageFiles(paths, csrf);
+      if (res.deleted_track_ids?.length) player?.purgeTracks(res.deleted_track_ids);
       setDeleteDialogPaths(null);
       if (res.status) {
         setStorage(res.status);
@@ -487,7 +508,28 @@ export function StorageSettingsPanel() {
                     </Button>
                   </div>
 
-                  <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <nav aria-label={t('storageFolderLocation')} class="mobile-control-row flex min-w-0 items-center gap-1 overflow-x-auto">
+                    <Button size="sm" variant="ghost" aria-current={browserQuery().folder ? undefined : 'location'} onClick={() => openFolder('')}>
+                      <FolderIcon class="size-4 shrink-0" /> {t('storageFolderRoot')}
+                    </Button>
+                    <For each={folders()}>
+                      {(folder) => (
+                        <div class="flex shrink-0 items-center gap-1">
+                          <ChevronRightIcon class="size-3 shrink-0" />
+                          <Button size="sm" variant="ghost" class="max-w-48 [&>span]:truncate" title={folder.name}
+                            aria-current={folder.path === browserQuery().folder ? 'location' : undefined}
+                            onClick={() => openFolder(folder.path)}>
+                            {folder.name}
+                          </Button>
+                        </div>
+                      )}
+                    </For>
+                  </nav>
+
+                  <form role="search" class="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center" onSubmit={(event) => {
+                    event.preventDefault();
+                    void loadFiles({ ...browserQuery(), search: fileFilter().trim(), offset: 0 });
+                  }}>
                     <div class="relative min-w-0 flex-1">
                       <SearchIcon class="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-[var(--color-text-muted)]" />
                       <input
@@ -496,55 +538,88 @@ export function StorageSettingsPanel() {
                         onInput={(e) => setFileFilter(e.currentTarget.value)}
                         placeholder={t('storageFilesFilterPlaceholder')}
                         aria-label={t('storageFilesFilterPlaceholder')}
+                        maxLength={128}
                         class="form-input h-9 w-full pl-8 text-xs"
                       />
                     </div>
-                    <Show when={filteredFiles().length > 0}>
+                    <div class="mobile-control-row flex min-w-0 items-center gap-2">
+                      <select aria-label={t('storageFileType')} class="form-input max-w-36 text-sm" value={browserQuery().kind}
+                        onChange={(event) => void loadFiles({
+                          ...browserQuery(), kind: event.currentTarget.value as StorageBrowseKind, search: fileFilter().trim(), offset: 0,
+                        })}>
+                        <For each={storageKinds}>{(kind) => <option value={kind.value}>{t(kind.label)}</option>}</For>
+                      </select>
+                      <Button type="submit" size="sm">{t('uiSearch')}</Button>
+                    </div>
+                  </form>
+                  <div class="mobile-control-row flex items-center gap-2">
+                    <Show when={browserQuery().folder}>
+                      <Button size="sm" variant="ghost" onClick={() => openFolder(parentFolder(browserQuery().folder))}>
+                        {t('storageFolderUp')}
+                      </Button>
+                    </Show>
+                    <Show when={browserQuery().search || browserQuery().kind}>
+                      <Button size="sm" variant="ghost" onClick={() => openFolder(browserQuery().folder)}>
+                        {t('storageClearFilters')}
+                      </Button>
+                    </Show>
+                    <Show when={listedFiles().length > 0}>
                       <Button size="sm" variant="ghost" onClick={toggleSelectAllVisible}>
                         {allVisibleSelected() ? t('storageFilesClearSelection') : t('storageFilesSelectAll')}
                       </Button>
                     </Show>
                   </div>
 
-                  <Show when={fileList()?.truncated}>
-                    <p class="text-xs text-[var(--color-text-muted)]">
-                      {t('storageFilesTruncated', [fileList()?.files.length ?? 0, fileList()?.total_count ?? 0])}
-                    </p>
-                  </Show>
-
                   <Show
-                    when={filteredFiles().length > 0}
+                    when={fileList()?.entries.length}
                     fallback={
-                      <p class="rounded-lg border border-dashed border-[var(--color-glass-border)] px-3 py-5 text-center text-xs text-[var(--color-text-muted)]">
-                        {filesLoading() ? t('uiLoadingStorageSettings') : t('storageFilesEmpty')}
+                      <p role="status" class="rounded-lg border border-dashed border-[var(--color-glass-border)] px-3 py-5 text-center text-xs text-[var(--color-text-muted)]">
+                        {filesLoading() ? t('uiLoadingStorageSettings') : browseError() ? t('storageFilesLoadFailed') : t('storageFilesEmpty')}
                       </p>
                     }
                   >
-                    <ul class="max-h-72 divide-y divide-[var(--color-glass-border)]/60 overflow-y-auto rounded-lg border border-[var(--color-glass-border)] bg-[var(--color-canvas)]/45">
-                      <For each={filteredFiles()}>
+                    <ul class="max-h-[26rem] divide-y divide-[var(--color-glass-border)]/60 overflow-y-auto rounded-lg border border-[var(--color-glass-border)] bg-[var(--color-canvas)]/45"
+                      style={{ 'scrollbar-gutter': 'stable' }}>
+                      <For each={fileList()?.entries}>
                         {(file) => {
                           const checked = () => selectedPaths().has(file.path);
                           return (
-                            <li class="flex items-center gap-2.5 px-3 py-2 text-xs hover:bg-[var(--color-glass-subtle)]/70">
+                            <Show when={!file.directory} fallback={
+                              <li>
+                                <button type="button" onClick={() => openFolder(file.path)} title={file.path}
+                                  class="flex min-h-12 w-full min-w-0 cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-sm hover:bg-[var(--color-glass-subtle)]">
+                                  <FolderIcon class="size-4 shrink-0 text-[var(--color-accent)]" />
+                                  <span class="min-w-0 flex-1 truncate font-medium">{file.name}</span>
+                                  <ChevronRightIcon class="size-4 shrink-0 text-[var(--color-text-muted)]" />
+                                </button>
+                              </li>
+                            }>
+                            <li class="flex items-center gap-2 px-2 py-1 text-xs hover:bg-[var(--color-glass-subtle)]/70 sm:px-3">
+                              <label class="grid size-11 shrink-0 cursor-pointer place-items-center">
                               <input
                                 type="checkbox"
                                 checked={checked()}
                                 aria-label={file.path}
                                 onChange={() => togglePath(file.path)}
-                                class="size-4 shrink-0 cursor-pointer accent-[var(--color-accent)]"
+                                class="size-4 cursor-pointer accent-[var(--color-accent)]"
                               />
+                              </label>
                               <Show
                                 when={file.is_audio}
-                                fallback={<FolderIcon class="size-3.5 shrink-0 text-[var(--color-text-muted)]" />}
+                                fallback={<span aria-hidden="true" class="shrink-0 rounded bg-[var(--color-accent-soft)] px-1 py-0.5 text-[10px] uppercase text-[var(--color-accent)]">{file.ext.slice(1, 5) || '·'}</span>}
                               >
                                 <MusicNoteIcon class="size-3.5 shrink-0 text-[var(--color-accent)]" />
                               </Show>
                               <div class="min-w-0 flex-1">
-                                <p class="truncate font-mono text-[var(--color-text)]" title={file.path}>
-                                  {file.path}
+                                <p class="line-clamp-2 font-medium text-[var(--color-text)] [overflow-wrap:anywhere]" title={file.path}>
+                                  {file.name}
                                 </p>
+                                <Show when={browserQuery().search || browserQuery().kind}>
+                                  <p class="truncate text-[11px] text-[var(--color-text-muted)]" title={file.path}>{parentFolder(file.path) || t('storageFolderRoot')}</p>
+                                </Show>
                                 <p class="text-[11px] text-[var(--color-text-muted)]">
-                                  {file.is_audio ? t('storageFileAudioBadge') : t('storageFileOtherBadge')}
+                                  {t(file.kind === 'audio' ? 'storageFileAudioBadge' : file.kind === 'image' ? 'storageKindImage' : 'storageFileOtherBadge')}
+                                  {file.ext && ` · ${file.ext.slice(1).toUpperCase()}`}
                                   {' · '}
                                   <span class="tabular-nums">{formatStorageSize(file.size_bytes)}</span>
                                 </p>
@@ -554,19 +629,36 @@ export function StorageSettingsPanel() {
                                 aria-label={t('storageFilesDeleteSingleAria', [file.name])}
                                 title={t('storageFilesDeleteSingleAria', [file.name])}
                                 onClick={() => setDeleteDialogPaths([file.path])}
-                                class="pressable inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-status-error-bg)] hover:text-[var(--color-status-error-fg)]"
+                                class="pressable inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-status-error-bg)] hover:text-[var(--color-status-error-fg)]"
                               >
                                 <TrashIcon class="size-3.5" />
                               </button>
                             </li>
+                            </Show>
                           );
                         }}
                       </For>
                     </ul>
                   </Show>
 
-                  <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-glass-border)] pt-3">
-                    <div class="flex flex-wrap items-center gap-2">
+                  <Show when={fileList()?.total}>
+                    <div class="mobile-control-row flex items-center justify-between gap-2">
+                      <span class="tabular-nums text-xs text-[var(--color-text-muted)]">{t('storageBrowseRange', [
+                        browserQuery().offset + 1, browserQuery().offset + (fileList()?.entries.length ?? 0), fileList()?.total ?? 0,
+                      ])}</span>
+                      <div class="flex items-center gap-2">
+                        <Button size="sm" disabled={!browserQuery().offset} onClick={() => void loadFiles({
+                          ...browserQuery(), offset: Math.max(0, browserQuery().offset - storagePageSize),
+                        })}>{t('storageBrowsePrevious')}</Button>
+                        <Button size="sm" disabled={!fileList()?.has_more} onClick={() => void loadFiles({
+                          ...browserQuery(), offset: browserQuery().offset + storagePageSize,
+                        })}>{t('storageBrowseNext')}</Button>
+                      </div>
+                    </div>
+                  </Show>
+
+                  <div class="mobile-control-row flex items-center justify-between gap-2 border-t border-[var(--color-glass-border)] pt-3">
+                    <div class="flex items-center gap-2">
                       <Button
                         size="sm"
                         variant="ghost"

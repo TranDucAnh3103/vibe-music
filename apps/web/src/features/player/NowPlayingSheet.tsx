@@ -157,7 +157,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
             };
 
             return (
-              <div class="flex max-h-[88dvh] flex-col gap-4 overflow-y-auto p-5">
+              <div class="flex max-h-[88dvh] min-w-0 flex-col gap-4 overflow-y-auto px-3 py-4 min-[380px]:p-5">
                 {/* Swipe-down handle + header */}
                 <div
                   class="swipe-pan-y flex flex-col gap-2"
@@ -189,7 +189,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                 >
                   <div class="mx-auto h-1 w-10 rounded-full bg-[var(--color-text-muted)]/40" aria-hidden="true" />
                   <div class="flex items-center justify-between gap-2">
-                    <div class="glass-pill flex items-center gap-0.5 rounded-full p-0.5">
+                    <div class="glass-pill mobile-control-row flex min-w-0 items-center gap-0.5 rounded-full p-0.5">
                       <button
                         type="button"
                         aria-pressed={tab() === 'player'}
@@ -447,7 +447,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
                   </div>
 
                   {/* Main transport controls */}
-                  <div class="flex items-center justify-center gap-3">
+                  <div class="flex items-center justify-center gap-2 [&>button]:shrink-0 min-[380px]:gap-3">
                     <button
                       type="button"
                       aria-label={t('uiToggleShuffle')}

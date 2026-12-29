@@ -493,3 +493,266 @@ func (s *ImportStore) DeleteAllJobs(ctx context.Context) (int64, error) {
 	}
 	return affected, nil
 }
+
+const importQueuePausedMetaKey = "import_queue_paused"
+
+// GetQueuePaused reads the persisted global import queue pause flag from app_meta.
+func (s *ImportStore) GetQueuePaused(ctx context.Context) (bool, error) {
+	var val string
+	err := s.db.Reader.QueryRowContext(ctx, `SELECT value FROM app_meta WHERE key = ? LIMIT 1`, importQueuePausedMetaKey).Scan(&val)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get import queue paused: %w", err)
+	}
+	return val == "1" || val == "true", nil
+}
+
+// SetQueuePaused persists the global import queue pause flag in app_meta.
+func (s *ImportStore) SetQueuePaused(ctx context.Context, paused bool) error {
+	val := "0"
+	if paused {
+		val = "1"
+	}
+	if _, err := s.db.Writer.ExecContext(ctx, `
+		INSERT INTO app_meta (key, value, updated_at)
+		VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+	`, importQueuePausedMetaKey, val, formatTS(s.now())); err != nil {
+		return fmt.Errorf("set import queue paused: %w", err)
+	}
+	return nil
+}
+
+// RequeueJob returns an in-flight YouTube job back to queued (used when pausing the queue).
+func (s *ImportStore) RequeueJob(ctx context.Context, id string) error {
+	_, err := s.db.Writer.ExecContext(ctx, `
+		UPDATE import_jobs
+		SET status = 'queued', progress = 0, error_message = '', updated_at = ?
+		WHERE id = ? AND source_type = 'youtube' AND status IN ('downloading', 'converting', 'scanning')
+	`, formatTS(s.now()), id)
+	if err != nil {
+		return fmt.Errorf("requeue import job: %w", err)
+	}
+	return nil
+}
+
+func dedupeNonEmptyIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		if raw == "" {
+			continue
+		}
+		if _, ok := seen[raw]; ok {
+			continue
+		}
+		seen[raw] = struct{}{}
+		out = append(out, raw)
+	}
+	return out
+}
+
+// CancelJobs cancels matching queued/active jobs owned by userID in one transaction.
+func (s *ImportStore) CancelJobs(ctx context.Context, userID string, ids []string, allPending bool) ([]string, error) {
+	tx, err := s.db.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin cancel import jobs tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := formatTS(s.now())
+	var cancelled []string
+	if allPending {
+		rows, qErr := tx.QueryContext(ctx, `
+			SELECT id FROM import_jobs
+			WHERE user_id = ? AND status IN ('queued', 'downloading', 'converting', 'scanning')
+		`, userID)
+		if qErr != nil {
+			return nil, fmt.Errorf("select pending import jobs to cancel: %w", qErr)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id string
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				return nil, fmt.Errorf("scan pending import job id: %w", scanErr)
+			}
+			cancelled = append(cancelled, id)
+		}
+		if rErr := rows.Err(); rErr != nil {
+			return nil, fmt.Errorf("iterate pending import jobs: %w", rErr)
+		}
+		_ = rows.Close()
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE import_jobs
+			SET status = 'cancelled', error_message = 'cancelled by user', updated_at = ?
+			WHERE user_id = ? AND status IN ('queued', 'downloading', 'converting', 'scanning')
+		`, now, userID); err != nil {
+			return nil, fmt.Errorf("cancel all pending import jobs: %w", err)
+		}
+	} else {
+		unique := dedupeNonEmptyIDs(ids)
+		if len(unique) == 0 {
+			return nil, nil
+		}
+		stmt, pErr := tx.PrepareContext(ctx, `
+			UPDATE import_jobs
+			SET status = 'cancelled', error_message = 'cancelled by user', updated_at = ?
+			WHERE id = ? AND user_id = ? AND status IN ('queued', 'downloading', 'converting', 'scanning')
+		`)
+		if pErr != nil {
+			return nil, fmt.Errorf("prepare cancel import jobs: %w", pErr)
+		}
+		defer func() { _ = stmt.Close() }()
+		for _, id := range unique {
+			res, eErr := stmt.ExecContext(ctx, now, id, userID)
+			if eErr != nil {
+				return nil, fmt.Errorf("cancel import job %q: %w", id, eErr)
+			}
+			if aff, _ := res.RowsAffected(); aff > 0 {
+				cancelled = append(cancelled, id)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit cancel import jobs: %w", err)
+	}
+	return cancelled, nil
+}
+
+// DeleteJobs deletes matching import jobs owned by userID atomically in one transaction.
+func (s *ImportStore) DeleteJobs(ctx context.Context, userID string, ids []string, all bool) ([]string, error) {
+	tx, err := s.db.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin delete import jobs tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var deleted []string
+	if all {
+		rows, qErr := tx.QueryContext(ctx, `SELECT id FROM import_jobs WHERE user_id = ?`, userID)
+		if qErr != nil {
+			return nil, fmt.Errorf("select import jobs to delete: %w", qErr)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id string
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				return nil, fmt.Errorf("scan import job id: %w", scanErr)
+			}
+			deleted = append(deleted, id)
+		}
+		if rErr := rows.Err(); rErr != nil {
+			return nil, fmt.Errorf("iterate import jobs to delete: %w", rErr)
+		}
+		_ = rows.Close()
+
+		if _, err := tx.ExecContext(ctx, `DELETE FROM import_jobs WHERE user_id = ?`, userID); err != nil {
+			return nil, fmt.Errorf("delete all user import jobs: %w", err)
+		}
+	} else {
+		unique := dedupeNonEmptyIDs(ids)
+		if len(unique) == 0 {
+			return nil, nil
+		}
+		stmt, pErr := tx.PrepareContext(ctx, `DELETE FROM import_jobs WHERE id = ? AND user_id = ?`)
+		if pErr != nil {
+			return nil, fmt.Errorf("prepare delete import jobs: %w", pErr)
+		}
+		defer func() { _ = stmt.Close() }()
+		for _, id := range unique {
+			res, eErr := stmt.ExecContext(ctx, id, userID)
+			if eErr != nil {
+				return nil, fmt.Errorf("delete import job %q: %w", id, eErr)
+			}
+			if aff, _ := res.RowsAffected(); aff > 0 {
+				deleted = append(deleted, id)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit delete import jobs: %w", err)
+	}
+	return deleted, nil
+}
+
+// RetryJobs re-queues failed or cancelled YouTube jobs owned by userID up to available queue capacity.
+func (s *ImportStore) RetryJobs(ctx context.Context, userID string, ids []string, allFailed bool) (int64, error) {
+	tx, err := s.db.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin retry import jobs tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var pending int
+	if err := tx.QueryRowContext(ctx, countPendingImportsSQL).Scan(&pending); err != nil {
+		return 0, fmt.Errorf("check import capacity for bulk retry: %w", err)
+	}
+	avail := ports.MaxPendingImports - pending
+	if avail <= 0 {
+		return 0, ports.ErrImportQueueFull
+	}
+
+	var candidates []string
+	if allFailed {
+		rows, qErr := tx.QueryContext(ctx, `
+			SELECT id FROM import_jobs
+			WHERE user_id = ? AND source_type = 'youtube' AND status IN ('failed', 'cancelled')
+			ORDER BY created_at ASC, rowid ASC
+			LIMIT ?
+		`, userID, avail)
+		if qErr != nil {
+			return 0, fmt.Errorf("select failed import jobs to retry: %w", qErr)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id string
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				return 0, fmt.Errorf("scan failed import job id: %w", scanErr)
+			}
+			candidates = append(candidates, id)
+		}
+		if rErr := rows.Err(); rErr != nil {
+			return 0, fmt.Errorf("iterate failed import jobs: %w", rErr)
+		}
+		_ = rows.Close()
+	} else {
+		candidates = dedupeNonEmptyIDs(ids)
+		if len(candidates) > avail {
+			candidates = candidates[:avail]
+		}
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+
+	now := formatTS(s.now())
+	stmt, pErr := tx.PrepareContext(ctx, `
+		UPDATE import_jobs
+		SET status = 'queued', progress = 0, error_message = '', updated_at = ?
+		WHERE id = ? AND user_id = ? AND source_type = 'youtube' AND status IN ('failed', 'cancelled')
+	`)
+	if pErr != nil {
+		return 0, fmt.Errorf("prepare bulk retry import jobs: %w", pErr)
+	}
+	defer func() { _ = stmt.Close() }()
+
+	var retried int64
+	for _, id := range candidates {
+		res, eErr := stmt.ExecContext(ctx, now, id, userID)
+		if eErr != nil {
+			return 0, fmt.Errorf("retry import job %q: %w", id, eErr)
+		}
+		if aff, _ := res.RowsAffected(); aff > 0 {
+			retried += aff
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit bulk retry import jobs: %w", err)
+	}
+	return retried, nil
+}

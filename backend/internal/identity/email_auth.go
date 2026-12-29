@@ -31,6 +31,41 @@ var (
 	ErrInvalidEmail     = errors.New("invalid email address")
 )
 
+// CooldownError wraps a rate-limit or lockout sentinel error with the exact
+// remaining wait duration so HTTP handlers can emit Retry-After headers.
+type CooldownError struct {
+	Err        error
+	RetryAfter time.Duration
+}
+
+func (e *CooldownError) Error() string { return e.Err.Error() }
+func (e *CooldownError) Unwrap() error { return e.Err }
+
+// WithCooldown wraps err with a positive RetryAfter duration.
+func WithCooldown(err error, wait time.Duration) error {
+	if err == nil {
+		return nil
+	}
+	if wait < time.Second {
+		wait = time.Second
+	}
+	return &CooldownError{Err: err, RetryAfter: wait}
+}
+
+// RetryAfterSeconds returns the rounded-up wait duration in whole seconds
+// encoded in err, or fallback if err carries no cooldown metadata.
+func RetryAfterSeconds(err error, fallback int) int {
+	var ce *CooldownError
+	if errors.As(err, &ce) && ce.RetryAfter > 0 {
+		secs := int((ce.RetryAfter + time.Second - 1) / time.Second)
+		if secs < 1 {
+			return 1
+		}
+		return secs
+	}
+	return fallback
+}
+
 type EmailCode struct {
 	UserID, Purpose, ChallengeID string
 	Digest                       []byte
@@ -123,13 +158,13 @@ func (a *EmailAuth) RequestReset(username, language string) {
 	}
 	go func() {
 		defer func() { <-a.resetSlots }()
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		user, err := a.auth.store.FindUserByUsername(ctx, username)
 		if err == nil && user.AuthEmail != "" && user.DisabledAt == nil {
 			_, err := a.issue(ctx, user, CodeReset, language)
 			if err != nil && !errors.Is(err, ErrMailUnavailable) && !errors.Is(err, ErrCodeRecentlySent) && !errors.Is(err, ErrCodeLocked) && a.log != nil {
-				a.log.Warn("password reset code could not be issued")
+				a.log.Warn("password reset code could not be issued", slog.String("error_type", fmt.Sprintf("%T", err)))
 			}
 		}
 	}()
@@ -215,7 +250,7 @@ func (a *EmailAuth) issue(ctx context.Context, user *User, purpose, language str
 	}
 	if err := a.mailer.SendCode(ctx, user.AuthEmail, purpose, code, language); err != nil {
 		if a.log != nil {
-			a.log.Warn("authentication email delivery failed", slog.String("purpose", purpose), slog.String("error_type", fmt.Sprintf("%T", err)))
+			a.log.Warn("authentication email delivery failed", mailErrorAttrs(purpose, err)...)
 		}
 		return "", ErrMailUnavailable
 	}
@@ -223,6 +258,15 @@ func (a *EmailAuth) issue(ctx context.Context, user *User, purpose, language str
 		a.log.Info("authentication email accepted by SMTP", slog.String("purpose", purpose))
 	}
 	return challenge, nil
+}
+
+func mailErrorAttrs(purpose string, err error) []any {
+	attrs := []any{
+		slog.String("purpose", purpose),
+		slog.String("error_type", fmt.Sprintf("%T", err)),
+		slog.String("error", err.Error()),
+	}
+	return attrs
 }
 
 func (a *EmailAuth) check(purpose, lookup, code string) EmailCodeCheck {

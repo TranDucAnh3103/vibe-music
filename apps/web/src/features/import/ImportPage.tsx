@@ -23,6 +23,8 @@ import {
   LinkIcon,
   MoreHorizontalIcon,
   MusicNoteIcon,
+  PauseIcon,
+  PlayIcon,
   RefreshIcon,
   SearchIcon,
   TrashIcon,
@@ -34,6 +36,9 @@ import { ConfirmDeleteDialog } from '../library/LibraryCrudDialogs';
 import { useTrackMenu, type CustomMenuAction } from '../library/TrackContextMenu';
 import { startLibraryScan } from '../settings/settingsApi';
 import {
+  bulkCancelImports,
+  bulkDeleteImports,
+  bulkRetryImports,
   cancelImportJob,
   clearCompletedImports,
   deleteImportJob,
@@ -41,6 +46,7 @@ import {
   fetchImports,
   probeYouTubeUrl,
   retryImportJob,
+  setImportQueuePaused,
   updateImportJob,
   uploadAudioFile,
   type ImportCapabilities,
@@ -48,6 +54,21 @@ import {
   type ImportQueueSummary,
   type YouTubeProbeResult,
 } from './importApi';
+import {
+  MAX_CHUNK_AUTO_RETRIES,
+  MAX_MIX_VIDEOS,
+  YOUTUBE_CHUNK_SIZE,
+  createYouTubeBatchPlan,
+  defaultBatchAlbumName,
+  isYouTubeMixUrl,
+  isYouTubePlaylistUrl,
+  loadSavedYouTubeBatch,
+  parseYouTubeLinks,
+  saveYouTubeBatch,
+  youtubeDedupeKey,
+  type YouTubeBatchPlan,
+  type YouTubeChunkState,
+} from './youtubeBatch';
 
 const MAX_IMPORT_QUEUE = 50;
 const MAX_COVER_BYTES = 4 * 1024 * 1024;
@@ -279,6 +300,9 @@ export function ImportPage() {
   const [editJobBusy, setEditJobBusy] = createSignal(false);
   const [deleteJobTarget, setDeleteJobTarget] = createSignal<ImportJob | null>(null);
   const [deleteJobBusy, setDeleteJobBusy] = createSignal(false);
+  const [selectedJobIds, setSelectedJobIds] = createSignal<Set<string>>(new Set());
+  const [bulkBusy, setBulkBusy] = createSignal(false);
+  const [bulkConfirm, setBulkConfirm] = createSignal<'cancelAll' | 'deleteSelected' | 'deleteAll' | null>(null);
   const [capabilities, setCapabilities] = createSignal<ImportCapabilities | null>(null);
   const [summary, setSummary] = createSignal<ImportQueueSummary>({
     total: 0,
@@ -286,8 +310,11 @@ export function ImportPage() {
     active: 0,
     completed: 0,
     failed: 0,
+    paused: false,
   });
   const [jobs, setJobs] = createSignal<ImportJob[]>([]);
+  const queuePaused = () => Boolean(summary().paused);
+  const waitingCount = () => summary().queued + summary().active;
   const queueLimit = () => summary().queue_limit ?? MAX_IMPORT_QUEUE;
   const queueUsed = () => summary().queue_used ?? summary().queued + summary().active;
   const queueRemaining = () => Math.max(0, queueLimit() - queueUsed());
@@ -334,24 +361,91 @@ export function ImportPage() {
   const [probeResult, setProbeResult] = createSignal<YouTubeProbeResult | null>(null);
   const [probedUrl, setProbedUrl] = createSignal<string | null>(null);
   const [probeThumbFailed, setProbeThumbFailed] = createSignal(false);
+  const [batchPlan, setBatchPlan] = createSignal<YouTubeBatchPlan | null>(null);
+  const [batchDispatching, setBatchDispatching] = createSignal(false);
 
   let fileInputRef: HTMLInputElement | undefined;
   let folderInputRef: HTMLInputElement | undefined;
   let coverInputRef: HTMLInputElement | undefined;
+  let ytTxtInputRef: HTMLInputElement | undefined;
+  let selectAllRef: HTMLInputElement | undefined;
   let pollTimer: number | undefined;
   let probeController: AbortController | undefined;
   let disposed = false;
 
   const isAdmin = () => auth.user()?.role === 'admin';
 
-  const parsedUrls = createMemo(() =>
-    ytText()
-      .split(/[\r\n]+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0),
+  const parsedLinkInfo = createMemo(() => parseYouTubeLinks(ytText()));
+  const parsedUrls = createMemo(() => parsedLinkInfo().urls);
+  const singleMixCandidate = createMemo(() => parsedUrls().length === 1 && isYouTubeMixUrl(parsedUrls()[0]!));
+  const singlePlaylistCandidate = createMemo(
+    () => parsedUrls().length === 1 && isYouTubePlaylistUrl(parsedUrls()[0]!) && !singleMixCandidate(),
   );
+  const plannedChunkCount = createMemo(() => {
+    const count = parsedUrls().length;
+    if (count <= YOUTUBE_CHUNK_SIZE) return 0;
+    return Math.ceil(count / YOUTUBE_CHUNK_SIZE);
+  });
 
   const canProbe = createMemo(() => parsedUrls().length === 1 && isValidHttpUrl(parsedUrls()[0]!));
+  const isPlaylistOrBatchInput = createMemo(
+    () =>
+      parsedUrls().length > 1 ||
+      singleMixCandidate() ||
+      singlePlaylistCandidate() ||
+      Boolean(probeResult()?.is_playlist),
+  );
+
+  const selectedJobs = createMemo(() => {
+    const sel = selectedJobIds();
+    if (sel.size === 0) return [] as ImportJob[];
+    return jobs().filter((j) => sel.has(j.id));
+  });
+  const allJobsSelected = createMemo(
+    () => jobs().length > 0 && selectedJobs().length === jobs().length,
+  );
+  const someJobsSelected = createMemo(
+    () => selectedJobs().length > 0 && selectedJobs().length < jobs().length,
+  );
+  const selectedPendingCount = createMemo(
+    () =>
+      selectedJobs().filter(
+        (j) =>
+          j.status === 'queued' ||
+          j.status === 'downloading' ||
+          j.status === 'converting' ||
+          j.status === 'scanning',
+      ).length,
+  );
+  const selectedRetryableCount = createMemo(
+    () =>
+      selectedJobs().filter(
+        (j) => j.source_type === 'youtube' && (j.status === 'failed' || j.status === 'cancelled'),
+      ).length,
+  );
+
+  // Prune stale selection IDs whenever queue rows change.
+  createEffect(() => {
+    const validIds = new Set(jobs().map((j) => j.id));
+    const current = selectedJobIds();
+    if (current.size === 0) return;
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of current) {
+      if (validIds.has(id)) {
+        next.add(id);
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) setSelectedJobIds(next);
+  });
+
+  createEffect(() => {
+    if (selectAllRef) {
+      selectAllRef.indeterminate = someJobsSelected();
+    }
+  });
 
   const filledFileMetaCount = createMemo(() => {
     let count = 0;
@@ -365,8 +459,8 @@ export function ImportPage() {
 
   const filledYtMetaCount = createMemo(() => {
     let count = 0;
-    if (parsedUrls().length <= 1 && ytTitle().trim()) count += 1;
-    if (ytArtist().trim()) count += 1;
+    if (!isPlaylistOrBatchInput() && ytTitle().trim()) count += 1;
+    if (!isPlaylistOrBatchInput() && ytArtist().trim()) count += 1;
     if (ytAlbumArtist().trim()) count += 1;
     if (ytAlbum().trim()) count += 1;
     if (ytGenre().trim()) count += 1;
@@ -423,10 +517,269 @@ export function ImportPage() {
 
   const schedulePoll = () => {
     if (pollTimer !== undefined) window.clearTimeout(pollTimer);
-    if (disposed || queueUsed() === 0) return;
+    if (queuePaused() && summary().active === 0) return;
+    const hasPendingBatch = Boolean(
+      batchPlan() &&
+        !batchPlan()!.paused &&
+        !queuePaused() &&
+        batchPlan()!.chunks.some((c) => c.status === 'pending' || c.status === 'active'),
+    );
+    if (disposed || (queueUsed() === 0 && !hasPendingBatch)) return;
     pollTimer = window.setTimeout(() => {
-      void loadQueue(true).then(() => schedulePoll());
+      void loadQueue(true)
+        .then(() => {
+          if (!queuePaused()) return advanceBatchPlan();
+          return undefined;
+        })
+        .then(() => schedulePoll());
     }, 2000);
+  };
+
+  const persistBatch = (next: YouTubeBatchPlan | null) => {
+    setBatchPlan(next);
+    const uid = auth.user()?.id ?? '';
+    if (uid) saveYouTubeBatch(uid, next);
+  };
+
+  const batchTotals = createMemo(() => {
+    const plan = batchPlan();
+    if (!plan) return { completed: 0, failed: 0, active: 0, pending: 0, total: 0 };
+    let completed = 0;
+    let failed = 0;
+    let active = 0;
+    let pending = 0;
+    for (const chunk of plan.chunks) {
+      completed += chunk.completedUrls.length;
+      failed += chunk.failedUrls.length;
+      const seen = chunk.completedUrls.length + chunk.failedUrls.length;
+      const queuedNotDone = Math.max(0, chunk.queuedUrls.length - seen);
+      active += queuedNotDone;
+      pending += Math.max(0, chunk.urls.length - chunk.queuedUrls.length);
+    }
+    return { completed, failed, active, pending, total: plan.totalUrls };
+  });
+
+  // Syncs server job outcomes into the local chunk plan, auto-retries transient
+  // failures up to MAX_CHUNK_AUTO_RETRIES, and feeds the next chunk when slots open.
+  const advanceBatchPlan = async () => {
+    const plan = batchPlan();
+    const csrf = auth.csrfToken();
+    if (!plan || !csrf || batchDispatching() || disposed) return;
+
+    const currentJobs = jobs();
+    const jobsByUrl = new Map<string, ImportJob>();
+    for (const job of currentJobs) {
+      if (job.batch_id === plan.batchId && job.source_url) {
+        const key = youtubeDedupeKey(job.source_url);
+        const prev = jobsByUrl.get(key);
+        if (!prev || job.updated_at >= prev.updated_at) {
+          jobsByUrl.set(key, job);
+        }
+      }
+    }
+
+    let changed = false;
+    const retryJobs: { jobId: string; url: string; chunkIdx: number }[] = [];
+    const nextChunks = plan.chunks.map((chunk) => {
+      const completedSet = new Set(chunk.completedUrls);
+      const failedSet = new Set(chunk.failedUrls);
+      const queuedSet = new Set(chunk.queuedUrls);
+      const attempts = { ...chunk.attemptsByUrl };
+      let chunkChanged = false;
+
+      for (const u of chunk.urls) {
+        const matched = jobsByUrl.get(youtubeDedupeKey(u));
+        if (!matched) continue;
+        if (!queuedSet.has(u)) {
+          queuedSet.add(u);
+          chunkChanged = true;
+        }
+        if (matched.status === 'completed') {
+          if (!completedSet.has(u)) {
+            completedSet.add(u);
+            failedSet.delete(u);
+            chunkChanged = true;
+          }
+        } else if (matched.status === 'failed') {
+          const tries = attempts[u] ?? 1;
+          if (!plan.paused && tries < MAX_CHUNK_AUTO_RETRIES + 1) {
+            retryJobs.push({ jobId: matched.id, url: u, chunkIdx: chunk.index });
+          } else if (!failedSet.has(u)) {
+            failedSet.add(u);
+            chunkChanged = true;
+          }
+        }
+      }
+
+      const queuedUrls = Array.from(queuedSet);
+      const completedUrls = Array.from(completedSet);
+      const failedUrls = Array.from(failedSet);
+      let status: YouTubeChunkState['status'] = chunk.status;
+      if (completedUrls.length === chunk.urls.length) {
+        status = 'done';
+      } else if (completedUrls.length + failedUrls.length >= chunk.urls.length) {
+        status = failedUrls.length > 0 ? 'failed' : 'done';
+      } else if (queuedUrls.length > 0) {
+        status = 'active';
+      } else {
+        status = 'pending';
+      }
+      if (status !== chunk.status) chunkChanged = true;
+      if (!chunkChanged) return chunk;
+      changed = true;
+      return { ...chunk, queuedUrls, completedUrls, failedUrls, attemptsByUrl: attempts, status };
+    });
+
+    let workingPlan: YouTubeBatchPlan = changed ? { ...plan, chunks: nextChunks } : plan;
+    if (changed) persistBatch(workingPlan);
+
+    if (workingPlan.paused) return;
+
+    let slots = queueRemaining();
+    if (slots <= 0) return;
+
+    // 1. Auto-retry failed jobs inside active/failed chunks before advancing further.
+    let retriedCount = 0;
+    for (const item of retryJobs) {
+      if (slots <= 0) break;
+      try {
+        await retryImportJob(item.jobId, csrf);
+        slots -= 1;
+        retriedCount += 1;
+        const c = workingPlan.chunks[item.chunkIdx];
+        if (c) {
+          const nextAttempts = { ...c.attemptsByUrl, [item.url]: (c.attemptsByUrl[item.url] ?? 1) + 1 };
+          const updatedChunks = workingPlan.chunks.map((ch) =>
+            ch.index === item.chunkIdx
+              ? {
+                  ...ch,
+                  attemptsByUrl: nextAttempts,
+                  failedUrls: ch.failedUrls.filter((u) => u !== item.url),
+                  status: 'active' as const,
+                }
+              : ch,
+          );
+          workingPlan = { ...workingPlan, chunks: updatedChunks };
+        }
+      } catch {
+        break;
+      }
+    }
+    if (retriedCount > 0) {
+      persistBatch(workingPlan);
+      toast.showToast(t('ytBatchAutoRetryToast', [retriedCount]));
+    }
+
+    // 2. Feed remaining URLs from the earliest chunk that still has unqueued links.
+    const targetChunk = workingPlan.chunks.find((c) => c.queuedUrls.length < c.urls.length);
+    if (!targetChunk || slots <= 0) return;
+
+    const queuedSet = new Set(targetChunk.queuedUrls);
+    const toSend = targetChunk.urls.filter((u) => !queuedSet.has(u)).slice(0, Math.min(slots, YOUTUBE_CHUNK_SIZE));
+    if (toSend.length === 0) return;
+
+    setBatchDispatching(true);
+    try {
+      await enqueueYouTubeUrls(toSend, workingPlan.meta.folder, csrf, {
+        batch_id: workingPlan.batchId,
+        artist: workingPlan.meta.artist,
+        album_artist: workingPlan.meta.album_artist,
+        album: workingPlan.meta.album,
+        genre: workingPlan.meta.genre,
+        year: workingPlan.meta.year,
+        organize: workingPlan.meta.organize,
+        fetch_metadata: workingPlan.meta.fetch_metadata,
+      });
+      const updatedChunks = workingPlan.chunks.map((ch) => {
+        if (ch.index !== targetChunk.index) return ch;
+        const attemptsByUrl = { ...ch.attemptsByUrl };
+        for (const u of toSend) {
+          attemptsByUrl[u] = attemptsByUrl[u] ?? 1;
+        }
+        return {
+          ...ch,
+          queuedUrls: [...ch.queuedUrls, ...toSend],
+          attemptsByUrl,
+          status: 'active' as const,
+          error: undefined,
+        };
+      });
+      persistBatch({ ...workingPlan, chunks: updatedChunks });
+      await loadQueue(true);
+    } catch (err) {
+      const msg = err instanceof Error ? formatImportError(err.message) : t('uiFailedToQueueYoutubeUrls');
+      const updatedChunks = workingPlan.chunks.map((ch) =>
+        ch.index === targetChunk.index ? { ...ch, error: msg } : ch,
+      );
+      persistBatch({ ...workingPlan, chunks: updatedChunks, paused: err instanceof ApiError && err.code !== 'IMPORT_QUEUE_FULL' ? true : workingPlan.paused });
+      if (err instanceof ApiError && err.code !== 'IMPORT_QUEUE_FULL') {
+        toast.showToast({ tone: 'error', message: msg });
+      }
+    } finally {
+      setBatchDispatching(false);
+    }
+  };
+
+  const handleRetryBatchFailed = async () => {
+    const plan = batchPlan();
+    const csrf = auth.csrfToken();
+    if (!plan || !csrf) return;
+    const failedUrls = new Set(plan.chunks.flatMap((c) => c.failedUrls));
+    if (failedUrls.size === 0) return;
+
+    const failedJobs = jobs().filter(
+      (j) => j.batch_id === plan.batchId && j.status === 'failed' && j.source_url && failedUrls.has(j.source_url),
+    );
+    let retried = 0;
+    const retriedUrls = new Set<string>();
+    for (const j of failedJobs) {
+      if (queueRemaining() - retried <= 0) break;
+      try {
+        await retryImportJob(j.id, csrf);
+        retried += 1;
+        if (j.source_url) retriedUrls.add(j.source_url);
+      } catch {
+        break;
+      }
+    }
+    if (retriedUrls.size > 0) {
+      persistBatch({
+        ...plan,
+        paused: false,
+        chunks: plan.chunks.map((ch) => ({
+          ...ch,
+          failedUrls: ch.failedUrls.filter((u) => !retriedUrls.has(u)),
+          status: ch.failedUrls.some((u) => retriedUrls.has(u)) ? 'active' : ch.status,
+        })),
+      });
+      toast.showToast(t('ytBatchAutoRetryToast', [retried]));
+      await loadQueue(true);
+      schedulePoll();
+    }
+  };
+
+  const handleLoadYtTxtFile = async (e: Event) => {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    const text = await file.text();
+    const parsed = parseYouTubeLinks(text);
+    if (parsed.urls.length === 0) {
+      toast.showToast({ tone: 'warn', message: t('ytNoValidUrlsToast') });
+      return;
+    }
+    setYtText(parsed.urls.join('\n'));
+    toast.showToast(t('ytLoadedTxtToast', [parsed.urls.length, file.name]));
+  };
+
+  const handleCopyExtractedLinks = async (urls: string[]) => {
+    try {
+      await navigator.clipboard?.writeText(urls.join('\n'));
+      toast.showToast(t('ytCopiedLinksToast', [urls.length]));
+    } catch {
+      setYtText(urls.join('\n'));
+    }
   };
 
   createEffect(() => {
@@ -449,7 +802,14 @@ export function ImportPage() {
   });
 
   onMount(() => {
-    void loadQueue().then(() => schedulePoll());
+    const uid = auth.user()?.id ?? '';
+    if (uid) {
+      const saved = loadSavedYouTubeBatch(uid);
+      if (saved) setBatchPlan(saved);
+    }
+    void loadQueue()
+      .then(() => advanceBatchPlan())
+      .then(() => schedulePoll());
   });
 
   onCleanup(() => {
@@ -727,8 +1087,14 @@ export function ImportPage() {
       if (disposed || controller.signal.aborted) return;
       setProbeResult(info);
       setYtMetaOpen(true);
-      if (!info.is_playlist && info.title) setYtTitle(info.title);
-      if (info.artist) setYtArtist(info.artist);
+      if (info.is_playlist) {
+        // Playlists keep each video's own YouTube channel as per-track artist.
+        setYtTitle('');
+        setYtArtist('');
+      } else {
+        if (info.title) setYtTitle(info.title);
+        if (info.artist) setYtArtist(info.artist);
+      }
       if (info.album_artist) setYtAlbumArtist(info.album_artist);
       if (info.album) setYtAlbum(info.album);
       if (info.genre) setYtGenre(info.genre);
@@ -746,17 +1112,101 @@ export function ImportPage() {
     e.preventDefault();
     const csrf = auth.csrfToken();
     const urls = parsedUrls();
-    if (!csrf || !urls.length || ytBusy() || urls.length > queueRemaining()) return;
+    if (!csrf || !urls.length || ytBusy()) return;
 
     setYtBusy(true);
     setYtErr(null);
     try {
-      const singleVideo = urls.length === 1 && !probeResult()?.is_playlist;
-      const res = await enqueueYouTubeUrls(urls, ytFolder().trim(), csrf, {
+      let targetUrls = urls;
+      let isMix = singleMixCandidate();
+      let sharedAlbum = ytAlbum().trim();
+      let sharedAlbumArtist = ytAlbumArtist().trim();
+      let batchTitle = '';
+      let isExpandedPlaylist = false;
+
+      // Use already-probed entries or auto-probe a single playlist/mix URL
+      // so infinite Mixes cap at 20 and large saved playlists split into 50-link chunks.
+      const existingProbe = probeResult();
+      if (urls.length === 1 && existingProbe?.is_playlist && existingProbe.entries && existingProbe.entries.length > 0) {
+        targetUrls = existingProbe.entries.map((ent) => ent.url);
+        isMix = Boolean(existingProbe.is_mix) || isMix;
+        sharedAlbum = sharedAlbum || existingProbe.album || existingProbe.title;
+        sharedAlbumArtist = sharedAlbumArtist || existingProbe.album_artist || 'Various Artists';
+        batchTitle = existingProbe.title || sharedAlbum;
+        isExpandedPlaylist = true;
+      } else if (urls.length === 1 && isYouTubePlaylistUrl(urls[0]!)) {
+        try {
+          const info = await probeYouTubeUrl(urls[0]!, csrf);
+          if (info?.is_playlist && Array.isArray(info.entries) && info.entries.length > 0) {
+            targetUrls = info.entries.map((ent) => ent.url);
+            isMix = Boolean(info.is_mix) || isMix;
+            sharedAlbum = sharedAlbum || info.album || info.title;
+            sharedAlbumArtist = sharedAlbumArtist || info.album_artist || 'Various Artists';
+            batchTitle = info.title || sharedAlbum;
+            isExpandedPlaylist = true;
+          }
+        } catch {
+          // Graceful fallback: let backend expand the playlist directly.
+        }
+      }
+
+      if (isMix && targetUrls.length > MAX_MIX_VIDEOS) {
+        targetUrls = targetUrls.slice(0, MAX_MIX_VIDEOS);
+      }
+
+      // Use the chunked orchestrator when there are > 50 links OR more links than currently free queue slots.
+      const shouldChunk = targetUrls.length > YOUTUBE_CHUNK_SIZE || targetUrls.length > queueRemaining();
+      if (shouldChunk && (isExpandedPlaylist || targetUrls.length > 1 || !isYouTubePlaylistUrl(targetUrls[0]!))) {
+        const albumName = sharedAlbum || ytFolder().trim() || defaultBatchAlbumName();
+        const albumArtistName = sharedAlbumArtist || 'Various Artists';
+        const plan = createYouTubeBatchPlan({
+          title: batchTitle || albumName,
+          urls: targetUrls,
+          isMix,
+          meta: {
+            folder: ytFolder().trim(),
+            album_artist: albumArtistName,
+            album: albumName,
+            genre: ytGenre().trim() || undefined,
+            year: parseOptionalYear(ytYear()),
+            organize: ytOrganize(),
+            fetch_metadata: ytFetchMeta(),
+          },
+        });
+        persistBatch(plan);
+        setYtText('');
+        setProbeResult(null);
+        setProbeErr(null);
+        setProbedUrl(null);
+        setYtTitle('');
+        setYtArtist('');
+        toast.showToast(t('ytBatchStartedToast', [plan.chunks.length, plan.totalUrls, albumName]));
+        if (!queuePaused()) {
+          await advanceBatchPlan();
+        }
+        schedulePoll();
+        return;
+      }
+
+      const singleVideo =
+        targetUrls.length === 1 &&
+        !isExpandedPlaylist &&
+        !existingProbe?.is_playlist &&
+        !isYouTubePlaylistUrl(targetUrls[0]!);
+      const effectiveBatchAlbum =
+        isExpandedPlaylist || targetUrls.length > 1
+          ? sharedAlbum || ytFolder().trim() || ''
+          : ytAlbum().trim();
+      const effectiveAlbumArtist =
+        isExpandedPlaylist
+          ? sharedAlbumArtist || 'Various Artists'
+          : ytAlbumArtist().trim() || (targetUrls.length > 1 && effectiveBatchAlbum ? 'Various Artists' : '');
+
+      const res = await enqueueYouTubeUrls(targetUrls, ytFolder().trim(), csrf, {
         title: singleVideo ? ytTitle().trim() || undefined : undefined,
-        artist: ytArtist().trim() || undefined,
-        album_artist: ytAlbumArtist().trim() || undefined,
-        album: ytAlbum().trim() || undefined,
+        artist: singleVideo ? ytArtist().trim() || undefined : undefined,
+        album_artist: effectiveAlbumArtist || undefined,
+        album: effectiveBatchAlbum || undefined,
         genre: ytGenre().trim() || undefined,
         year: parseOptionalYear(ytYear()),
         organize: ytOrganize(),
@@ -768,7 +1218,7 @@ export function ImportPage() {
       setProbedUrl(null);
       setYtTitle('');
       toast.showToast(
-        res.expanded_count > 0
+        res.expanded_count > 0 || isExpandedPlaylist
           ? t('uiQueuedTracksFromPlaylist', [res.jobs.length])
           : t('uiQueuedYoutube', [res.jobs.length, res.jobs.length === 1 ? t('uiTrack') : t('uiTracks2')]),
       );
@@ -910,6 +1360,131 @@ export function ImportPage() {
     const removed = await clearCompletedImports(csrf);
     toast.showToast(t('uiClearedFinished', [removed, removed === 1 ? 'job' : 'jobs']));
     await loadQueue(true);
+  };
+
+  const toggleSelectJob = (id: string) => {
+    setSelectedJobIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllJobs = () => {
+    if (allJobsSelected()) {
+      setSelectedJobIds(new Set<string>());
+    } else {
+      setSelectedJobIds(new Set(jobs().map((j) => j.id)));
+    }
+  };
+
+  const handleToggleQueuePaused = async () => {
+    const csrf = auth.csrfToken();
+    if (!csrf || bulkBusy()) return;
+    const nextPaused = !queuePaused();
+    setBulkBusy(true);
+    try {
+      const serverPaused = await setImportQueuePaused(nextPaused, csrf);
+      const plan = batchPlan();
+      if (plan && plan.paused !== serverPaused) {
+        persistBatch({ ...plan, paused: serverPaused });
+      }
+      toast.showToast(t(serverPaused ? 'importQueuePausedToast' : 'importQueueResumedToast'));
+      await loadQueue(true);
+      if (!serverPaused) {
+        await advanceBatchPlan();
+      }
+      schedulePoll();
+    } catch (err) {
+      toast.showToast({
+        tone: 'error',
+        message: err instanceof Error ? formatImportError(err.message) : t('authError'),
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkCancelSelected = async () => {
+    const csrf = auth.csrfToken();
+    const ids = Array.from(selectedJobIds());
+    if (!csrf || ids.length === 0 || bulkBusy()) return;
+    setBulkBusy(true);
+    try {
+      const cancelled = await bulkCancelImports({ ids }, csrf);
+      toast.showToast(t('importBulkCancelledToast', [cancelled]));
+      setSelectedJobIds(new Set<string>());
+      await loadQueue(true);
+      schedulePoll();
+    } catch (err) {
+      toast.showToast({
+        tone: 'error',
+        message: err instanceof Error ? formatImportError(err.message) : t('authError'),
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkRetrySelected = async () => {
+    const csrf = auth.csrfToken();
+    const ids = Array.from(selectedJobIds());
+    if (!csrf || ids.length === 0 || bulkBusy()) return;
+    setBulkBusy(true);
+    try {
+      const retried = await bulkRetryImports({ ids }, csrf);
+      toast.showToast(t('importBulkRetriedToast', [retried]));
+      setSelectedJobIds(new Set<string>());
+      await loadQueue(true);
+      schedulePoll();
+    } catch (err) {
+      toast.showToast({
+        tone: 'warn',
+        message: err instanceof Error ? formatImportError(err.message) : t('uiCouldNotRetryImport'),
+      });
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleConfirmBulkAction = async () => {
+    const action = bulkConfirm();
+    const csrf = auth.csrfToken();
+    if (!action || !csrf || bulkBusy()) return;
+    setBulkBusy(true);
+    try {
+      if (action === 'cancelAll') {
+        const cancelled = await bulkCancelImports({ all_pending: true }, csrf);
+        const plan = batchPlan();
+        if (plan) persistBatch({ ...plan, paused: true });
+        setSelectedJobIds(new Set<string>());
+        toast.showToast(t('importBulkCancelledToast', [cancelled]));
+      } else if (action === 'deleteSelected') {
+        const ids = Array.from(selectedJobIds());
+        const removed = await bulkDeleteImports({ ids }, csrf);
+        setSelectedJobIds(new Set<string>());
+        toast.showToast(t('importBulkDeletedToast', [removed]));
+      } else if (action === 'deleteAll') {
+        const removed = await bulkDeleteImports({ all: true }, csrf);
+        setSelectedJobIds(new Set<string>());
+        persistBatch(null);
+        toast.showToast(t('importBulkDeletedToast', [removed]));
+      }
+      setBulkConfirm(null);
+      await loadQueue(true);
+      schedulePoll();
+    } catch (err) {
+      toast.showToast({
+        tone: 'error',
+        message: err instanceof Error ? formatImportError(err.message) : t('authError'),
+      });
+    } finally {
+      setBulkBusy(false);
+    }
   };
 
   const handleScanLibrary = async () => {
@@ -1569,10 +2144,22 @@ export function ImportPage() {
               <label for="yt-urls-input" class="text-sm font-semibold text-[var(--color-text)]">
                 {t('uiYoutubeVideoOrPlaylistLinks')}
               </label>
-              <div class="mobile-control-row flex items-center gap-2">
+              <div class="mobile-control-row flex flex-wrap items-center gap-2">
                 <span class="glass-pill tabular-nums rounded-full px-2.5 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
                   {t(parsedUrls().length === 1 ? 'oneLink' : 'manyLinks', [parsedUrls().length])}
                 </span>
+                <input
+                  ref={ytTxtInputRef}
+                  type="file"
+                  accept=".txt,text/plain"
+                  aria-label={t('ytLoadTxtFile')}
+                  class="hidden"
+                  onChange={(e) => void handleLoadYtTxtFile(e)}
+                />
+                <Button variant="ghost" size="sm" onClick={() => ytTxtInputRef?.click()}>
+                  <UploadIcon class="h-3.5 w-3.5" />
+                  <span>{t('ytLoadTxtFile')}</span>
+                </Button>
                 <Button
                   variant="secondary"
                   size="sm"
@@ -1592,11 +2179,32 @@ export function ImportPage() {
               placeholder={`${t('importLinksHint')}\nhttps://www.youtube.com/watch?v=...\nhttps://www.youtube.com/playlist?list=...`}
               class="form-input min-h-28 rounded-2xl text-sm"
             />
-            <p class="text-xs text-[var(--color-text-muted)]">
-              {canProbe()
-                ? t('uiPlaylistLinksAreAutomaticallyExpandedIntoIndividual')
-                : t('uiFetchInfoHint')}
-            </p>
+            <div class="flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
+              <span>
+                {canProbe()
+                  ? t('uiPlaylistLinksAreAutomaticallyExpandedIntoIndividual')
+                  : t('uiFetchInfoHint')}
+              </span>
+              <Show when={singleMixCandidate()}>
+                <StatusBadge tone="warn" label={t('ytMixCapBadge', [MAX_MIX_VIDEOS])} />
+              </Show>
+              <Show when={singlePlaylistCandidate()}>
+                <StatusBadge tone="ok" label={t('ytPlaylistChunkBadge')} />
+              </Show>
+              <Show when={plannedChunkCount() > 1}>
+                <StatusBadge tone="ok" label={t('ytChunkPlanPreview', [plannedChunkCount()])} />
+              </Show>
+              <Show when={parsedLinkInfo().duplicateCount > 0}>
+                <span class="glass-pill tabular-nums rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-muted)]">
+                  {t('ytDupesSkipped', [parsedLinkInfo().duplicateCount])}
+                </span>
+              </Show>
+              <Show when={parsedLinkInfo().invalidCount > 0}>
+                <span class="glass-pill tabular-nums rounded-full px-2 py-0.5 text-[11px] font-medium text-[var(--color-status-warn-fg)]">
+                  {t('ytInvalidSkipped', [parsedLinkInfo().invalidCount])}
+                </span>
+              </Show>
+            </div>
           </div>
 
           <Show when={probeErr()}>
@@ -1651,6 +2259,9 @@ export function ImportPage() {
                     </button>
                   </div>
                   <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <Show when={info().is_mix}>
+                      <StatusBadge tone="warn" label={t('ytMixCapBadge', [info().max_applied ?? MAX_MIX_VIDEOS])} />
+                    </Show>
                     <Show when={info().is_playlist}>
                       <StatusBadge
                         tone="ok"
@@ -1684,6 +2295,55 @@ export function ImportPage() {
                       </span>
                     </Show>
                   </div>
+                  <Show when={info().entries && info().entries!.length > 0}>
+                    <div class="mt-2 flex flex-col gap-2 border-t border-[var(--color-glass-border)]/50 pt-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="text-[11px] font-semibold text-[var(--color-text)]">
+                          {t('ytExtractedLinksTitle', [info().entries!.length])}
+                        </span>
+                        <div class="mobile-control-row flex items-center gap-1.5">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => void handleCopyExtractedLinks(info().entries!.map((e) => e.url))}
+                          >
+                            {t('ytCopyLinks')}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              const snapshot = info();
+                              const entries = snapshot.entries ?? [];
+                              if (snapshot.album && !ytAlbum().trim()) setYtAlbum(snapshot.album);
+                              if (snapshot.album_artist && !ytAlbumArtist().trim()) setYtAlbumArtist(snapshot.album_artist);
+                              setYtText(entries.map((e) => e.url).join('\n'));
+                            }}
+                          >
+                            {t('ytFillLinksBox')}
+                          </Button>
+                        </div>
+                      </div>
+                      <ul class="flex max-h-36 flex-col gap-1 overflow-y-auto pr-1 text-[11px] text-[var(--color-text-muted)]">
+                        <For each={info().entries!.slice(0, 12)}>
+                          {(ent, idx) => (
+                            <li class="flex items-center gap-2 truncate">
+                              <span class="w-5 shrink-0 text-right tabular-nums opacity-70">{idx() + 1}.</span>
+                              <span class="min-w-0 flex-1 truncate text-[var(--color-text)]">{ent.title}</span>
+                              <Show when={ent.artist}>
+                                <span class="hidden shrink-0 truncate opacity-75 sm:inline">{ent.artist}</span>
+                              </Show>
+                            </li>
+                          )}
+                        </For>
+                        <Show when={info().entries!.length > 12}>
+                          <li class="pl-7 text-[10px] italic">
+                            +{info().entries!.length - 12}…
+                          </li>
+                        </Show>
+                      </ul>
+                    </div>
+                  </Show>
                 </div>
               </div>
             )}
@@ -1718,7 +2378,7 @@ export function ImportPage() {
             <Show when={ytMetaOpen()}>
               <div class="flex flex-col gap-3 border-t border-[var(--color-glass-border)]/60 p-4">
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  <Show when={parsedUrls().length <= 1 && !probeResult()?.is_playlist}>
+                  <Show when={!isPlaylistOrBatchInput()}>
                     <div class="flex flex-col gap-1 sm:col-span-2 lg:col-span-3">
                       <label for="yt-title" class="text-xs font-medium text-[var(--color-text)]">
                         {t('uiTitle')}
@@ -1736,19 +2396,29 @@ export function ImportPage() {
                       </span>
                     </div>
                   </Show>
-                  <div class="flex flex-col gap-1">
-                    <label for="yt-artist" class="text-xs font-medium text-[var(--color-text)]">
-                      {t('uiArtist')}
-                    </label>
-                    <input
-                      id="yt-artist"
-                      type="text"
-                      value={ytArtist()}
-                      onInput={(e) => setYtArtist(e.currentTarget.value)}
-                      placeholder={t('uiArtistPlaceholder')}
-                      class="form-input min-h-10 rounded-xl py-1.5 text-sm"
-                    />
-                  </div>
+                  <Show
+                    when={!isPlaylistOrBatchInput()}
+                    fallback={
+                      <p class="glass-pill flex items-center gap-2 rounded-xl px-3 py-2 text-xs text-[var(--color-text-muted)] sm:col-span-2 lg:col-span-3">
+                        <CheckCircleIcon class="h-4 w-4 shrink-0 text-[var(--color-accent)]" />
+                        <span>{t('ytPerTrackArtistHint')}</span>
+                      </p>
+                    }
+                  >
+                    <div class="flex flex-col gap-1">
+                      <label for="yt-artist" class="text-xs font-medium text-[var(--color-text)]">
+                        {t('uiArtist')}
+                      </label>
+                      <input
+                        id="yt-artist"
+                        type="text"
+                        value={ytArtist()}
+                        onInput={(e) => setYtArtist(e.currentTarget.value)}
+                        placeholder={t('uiArtistPlaceholder')}
+                        class="form-input min-h-10 rounded-xl py-1.5 text-sm"
+                      />
+                    </div>
+                  </Show>
                   <div class="flex flex-col gap-1">
                     <label for="yt-album-artist" class="text-xs font-medium text-[var(--color-text)]">
                       {t('uiAlbumArtistOptional')}
@@ -1774,6 +2444,11 @@ export function ImportPage() {
                       placeholder={t('uiAlbumPlaceholder')}
                       class="form-input min-h-10 rounded-xl py-1.5 text-sm"
                     />
+                    <Show when={parsedUrls().length > 1 || singleMixCandidate() || singlePlaylistCandidate() || probeResult()?.is_playlist}>
+                      <span class="text-[11px] text-[var(--color-text-muted)]">
+                        {t('ytSharedAlbumHint')}
+                      </span>
+                    </Show>
                   </div>
                   <div class="flex flex-col gap-1 sm:col-span-2 lg:col-span-2">
                     <label for="yt-genre" class="text-xs font-medium text-[var(--color-text)]">
@@ -1850,13 +2525,98 @@ export function ImportPage() {
             <Button
               type="submit"
               variant="primary"
-              disabled={ytBusy() || !parsedUrls().length || parsedUrls().length > queueRemaining()}
+              disabled={ytBusy() || !parsedUrls().length}
             >
               <LinkIcon class="h-4 w-4" />
               <span>{ytBusy() ? t('uiExpandingQueueing') : t('uiQueueMp3Download')}</span>
             </Button>
           </div>
         </form>
+      </Show>
+
+      {/* CHUNKED YOUTUBE BATCH ORCHESTRATOR */}
+      <Show when={batchPlan()}>
+        {(plan) => (
+          <section class="glass-card flex flex-col gap-3 rounded-3xl p-4 sm:p-5">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="text-sm font-semibold text-[var(--color-text)]">
+                    {t('ytBatchPanelTitle')}
+                  </h2>
+                  <Show when={plan().isMix}>
+                    <StatusBadge tone="warn" label={t('ytMixCapBadge', [MAX_MIX_VIDEOS])} />
+                  </Show>
+                  <StatusBadge tone="ok" label={t('ytBatchAlbumLabel', [plan().meta.album])} />
+                </div>
+                <p class="mt-0.5 text-xs tabular-nums text-[var(--color-text-muted)]">
+                  {t('ytBatchProgressSummary', [batchTotals().completed, batchTotals().total, plan().chunks.length])}
+                  <Show when={batchTotals().failed > 0}>
+                    <span> · {t('ytBatchFailedSummary', [batchTotals().failed])}</span>
+                  </Show>
+                </p>
+              </div>
+              <div class="mobile-control-row flex flex-wrap items-center gap-1.5">
+                <Show when={batchTotals().failed > 0}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void handleRetryBatchFailed()}
+                  >
+                    <RefreshIcon class="h-3.5 w-3.5" />
+                    <span>{t('ytBatchRetryFailed', [batchTotals().failed])}</span>
+                  </Button>
+                </Show>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    const updated = { ...plan(), paused: !plan().paused };
+                    persistBatch(updated);
+                    if (!updated.paused) {
+                      void advanceBatchPlan().then(() => schedulePoll());
+                    }
+                  }}
+                >
+                  {plan().paused ? t('ytBatchResume') : t('ytBatchPause')}
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => persistBatch(null)}
+                >
+                  <XIcon class="h-3.5 w-3.5" />
+                  <span>{t('ytBatchClearPlan')}</span>
+                </Button>
+              </div>
+            </div>
+            <progress
+              class="import-progress w-full"
+              max={Math.max(1, batchTotals().total)}
+              value={batchTotals().completed}
+              aria-label={t('ytBatchPanelTitle')}
+            />
+            <div class="flex flex-wrap gap-1.5">
+              <For each={plan().chunks}>
+                {(chunk) => (
+                  <span
+                    class={`glass-pill tabular-nums rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                      chunk.status === 'done'
+                        ? 'text-[var(--color-status-ok-fg)]'
+                        : chunk.status === 'failed'
+                          ? 'text-[var(--color-status-error-fg)]'
+                          : chunk.status === 'active'
+                            ? 'text-[var(--color-accent)]'
+                            : 'text-[var(--color-text-muted)]'
+                    }`}
+                  >
+                    {t('ytBatchChunkChip', [chunk.index + 1, chunk.completedUrls.length, chunk.urls.length])}
+                  </span>
+                )}
+              </For>
+            </div>
+          </section>
+        )}
       </Show>
 
       {/* LIVE SERVER IMPORT QUEUE */}
@@ -1878,12 +2638,39 @@ export function ImportPage() {
             <Show when={summary().completed > 0}>
               <StatusBadge tone="ok" label={t('uiDone2', [summary().completed])} />
             </Show>
+            <Show when={queuePaused()}>
+              <StatusBadge tone="warn" label={t('importQueuePausedBadge')} />
+            </Show>
             <Show when={summary().failed > 0}>
               <StatusBadge tone="error" label={t('uiFailed', [summary().failed])} />
             </Show>
           </div>
 
-          <div class="mobile-control-row flex items-center gap-2">
+          <div class="mobile-control-row flex flex-wrap items-center gap-2">
+            <Show when={waitingCount() > 0 || queuePaused()}>
+              <Button
+                variant={queuePaused() ? 'primary' : 'secondary'}
+                size="sm"
+                disabled={bulkBusy()}
+                onClick={() => void handleToggleQueuePaused()}
+              >
+                <Show when={queuePaused()} fallback={<PauseIcon class="h-3.5 w-3.5" />}>
+                  <PlayIcon class="h-3.5 w-3.5" />
+                </Show>
+                <span>{queuePaused() ? t('importResumeQueue') : t('importPauseQueue')}</span>
+              </Button>
+            </Show>
+            <Show when={waitingCount() > 0}>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={bulkBusy()}
+                onClick={() => setBulkConfirm('cancelAll')}
+              >
+                <XIcon class="h-3.5 w-3.5" />
+                <span>{t('importCancelAllWaiting')}</span>
+              </Button>
+            </Show>
             <A
               href="/library"
               class="glass-pill pressable inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-glass-floating)]"
@@ -1901,6 +2688,17 @@ export function ImportPage() {
               <Button variant="ghost" size="sm" onClick={() => void handleClearCompleted()}>
                 <TrashIcon class="h-3.5 w-3.5" />
                 <span>{t('uiClearFinished')}</span>
+              </Button>
+            </Show>
+            <Show when={jobs().length > 0}>
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={bulkBusy()}
+                onClick={() => setBulkConfirm('deleteAll')}
+              >
+                <TrashIcon class="h-3.5 w-3.5" />
+                <span>{t('importDeleteAllJobs')}</span>
               </Button>
             </Show>
           </div>
@@ -1939,6 +2737,65 @@ export function ImportPage() {
         </Show>
 
         <Show when={!loading() && !loadErr() && jobs().length > 0}>
+          <div class="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2 text-xs">
+            <label class="inline-flex cursor-pointer items-center gap-2 font-medium text-[var(--color-text)]">
+              <input
+                ref={selectAllRef}
+                type="checkbox"
+                checked={allJobsSelected()}
+                onChange={toggleSelectAllJobs}
+                class="h-4 w-4 accent-[var(--color-accent)]"
+              />
+              <span class="tabular-nums">{t('importSelectAllJobs', [jobs().length])}</span>
+            </label>
+
+            <Show when={selectedJobIds().size > 0}>
+              <div class="mobile-control-row flex flex-wrap items-center gap-1.5">
+                <span class="glass-pill tabular-nums rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-[var(--color-accent)]">
+                  {t('importSelectedCount', [selectedJobIds().size])}
+                </span>
+                <Show when={selectedPendingCount() > 0}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={bulkBusy()}
+                    onClick={() => void handleBulkCancelSelected()}
+                  >
+                    <XIcon class="h-3.5 w-3.5" />
+                    <span>{t('importCancelSelected', [selectedPendingCount()])}</span>
+                  </Button>
+                </Show>
+                <Show when={selectedRetryableCount() > 0}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={bulkBusy() || queueRemaining() === 0}
+                    onClick={() => void handleBulkRetrySelected()}
+                  >
+                    <RefreshIcon class="h-3.5 w-3.5" />
+                    <span>{t('importRetrySelected', [selectedRetryableCount()])}</span>
+                  </Button>
+                </Show>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  disabled={bulkBusy()}
+                  onClick={() => setBulkConfirm('deleteSelected')}
+                >
+                  <TrashIcon class="h-3.5 w-3.5" />
+                  <span>{t('importDeleteSelected', [selectedJobIds().size])}</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSelectedJobIds(new Set<string>())}
+                >
+                  {t('importClearSelection')}
+                </Button>
+              </div>
+            </Show>
+          </div>
+
           <ul class="flex flex-col gap-2">
             <For each={jobs()}>
               {(job) => {
@@ -1947,6 +2804,7 @@ export function ImportPage() {
                   job.status === 'downloading' ||
                   job.status === 'converting' ||
                   job.status === 'scanning';
+                const isSelected = () => selectedJobIds().has(job.id);
                 const lp = createLongPress({
                   onOpen: (pos) =>
                     trackMenu.openActionMenu(
@@ -1958,7 +2816,9 @@ export function ImportPage() {
                 onCleanup(() => lp.dispose());
                 return (
                   <li
-                    class="glass-card long-press-target flex flex-col gap-2 rounded-2xl p-3.5"
+                    class={`glass-card long-press-target flex flex-col gap-2 rounded-2xl p-3.5 transition-colors ${
+                      isSelected() ? 'ring-2 ring-[var(--color-accent)]/60' : ''
+                    }`}
                     onContextMenu={lp.onContextMenu}
                     onPointerDown={lp.onPointerDown}
                     onPointerMove={lp.onPointerMove}
@@ -1967,6 +2827,14 @@ export function ImportPage() {
                   >
                     <div class="flex flex-wrap items-center justify-between gap-2">
                       <div class="flex min-w-0 flex-1 items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={isSelected()}
+                          aria-label={t('importSelectJobAria', [job.title])}
+                          onChange={() => toggleSelectJob(job.id)}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          class="h-4 w-4 shrink-0 cursor-pointer accent-[var(--color-accent)]"
+                        />
                         <Show
                           when={job.has_cover}
                           fallback={
@@ -2216,6 +3084,36 @@ export function ImportPage() {
         busy={deleteJobBusy()}
         onConfirm={handleConfirmDeleteJob}
         onClose={() => setDeleteJobTarget(null)}
+      />
+
+      <ConfirmDeleteDialog
+        open={bulkConfirm() === 'cancelAll'}
+        title={t('importBulkCancelConfirmTitle')}
+        description={t('importBulkCancelConfirmBody', [waitingCount()])}
+        confirmLabel={t('importCancelAllWaiting')}
+        busy={bulkBusy()}
+        onConfirm={handleConfirmBulkAction}
+        onClose={() => setBulkConfirm(null)}
+      />
+
+      <ConfirmDeleteDialog
+        open={bulkConfirm() === 'deleteSelected'}
+        title={t('importBulkDeleteSelectedConfirmTitle')}
+        description={t('importBulkDeleteSelectedConfirmBody', [selectedJobIds().size])}
+        confirmLabel={t('importDeleteSelected', [selectedJobIds().size])}
+        busy={bulkBusy()}
+        onConfirm={handleConfirmBulkAction}
+        onClose={() => setBulkConfirm(null)}
+      />
+
+      <ConfirmDeleteDialog
+        open={bulkConfirm() === 'deleteAll'}
+        title={t('importBulkDeleteAllConfirmTitle')}
+        description={t('importBulkDeleteAllConfirmBody', [jobs().length])}
+        confirmLabel={t('importDeleteAllJobs')}
+        busy={bulkBusy()}
+        onConfirm={handleConfirmBulkAction}
+        onClose={() => setBulkConfirm(null)}
       />
     </div>
   );

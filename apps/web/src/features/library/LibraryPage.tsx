@@ -18,6 +18,7 @@ import {
   fetchAlbums,
   fetchArtists,
   fetchMusicFolders,
+  isSyntheticSingleAlbum,
   type Album,
   type AlbumSortType,
   type Artist,
@@ -25,6 +26,7 @@ import {
 import { MediaCard } from './MediaCard';
 import { useMusicData } from './musicDataContext';
 import { useTrackMenu, type CustomMenuAction } from './TrackContextMenu';
+import { TrackRow } from './TrackRow';
 
 const ALBUM_BATCH_SIZE = 24;
 
@@ -52,6 +54,7 @@ export function LibraryPage() {
   const [view, setView] = createSignal<'grid' | 'list'>('grid');
   const [sort, setSort] = createSignal<AlbumSortType>('newest');
   const [albums, setAlbums] = createSignal<Album[]>([]);
+  const [singles, setSingles] = createSignal<PlayableTrack[]>([]);
   const [artists, setArtists] = createSignal<Artist[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<{
@@ -70,7 +73,13 @@ export function LibraryPage() {
   createEffect(() => { document.title = `${t('library')} | Vibe Music`; });
 
   const visibleAlbums = () =>
-    albums().filter((al) => !musicData.isAlbumDeleted(al.id) && (!al.artist_id || !musicData.isArtistDeleted(al.artist_id)));
+    albums().filter(
+      (al) =>
+        !isSyntheticSingleAlbum(al) &&
+        !musicData.isAlbumDeleted(al.id) &&
+        (!al.artist_id || !musicData.isArtistDeleted(al.artist_id)),
+    );
+  const visibleSingles = () => singles().filter((tr) => !musicData.isTrackDeleted(tr.id, tr.album_id));
   const visibleArtists = () => artists().filter((ar) => !musicData.isArtistDeleted(ar.id));
 
   const switchTab = (next: 'albums' | 'artists') => {
@@ -97,6 +106,31 @@ export function LibraryPage() {
       return true;
     });
     setAlbums((previous) => [...previous, ...unique]);
+    const synthetic = unique.filter(isSyntheticSingleAlbum);
+    if (synthetic.length > 0) {
+      const details = await Promise.allSettled(synthetic.map((s) => fetchAlbumDetail(s.id, signal)));
+      if (!signal.aborted) {
+        const loaded: PlayableTrack[] = [];
+        for (const d of details) {
+          if (d.status !== 'fulfilled') continue;
+          for (const tr of d.value.tracks) {
+            loaded.push({
+              id: tr.id,
+              title: tr.title,
+              artist: tr.artist,
+              album: '',
+              album_id: tr.album_id,
+              cover_art_id: tr.cover_art_id,
+              duration_sec: tr.duration_sec,
+            });
+          }
+        }
+        setSingles((prev) => {
+          const ids = new Set(prev.map((x) => x.id));
+          return [...prev, ...loaded.filter((x) => !ids.has(x.id))];
+        });
+      }
+    }
     setHasMore(batch.length === ALBUM_BATCH_SIZE && unique.length > 0);
   };
 
@@ -110,6 +144,7 @@ export function LibraryPage() {
     setHasMore(false);
     setMoreError(false);
     setAlbums([]);
+    setSingles([]);
     setArtists([]);
     setError(null);
     try {
@@ -375,14 +410,36 @@ export function LibraryPage() {
       </Show>
 
       <Show when={!loading() && !error() && tab() === 'albums'}>
+        <Show when={visibleSingles().length > 0}>
+          <section class="flex flex-col gap-2.5">
+            <h2 class="text-base font-semibold tracking-tight text-[var(--color-text)]">
+              {t('uiSinglesSection')}
+            </h2>
+            <div class="glass-panel rounded-2xl p-2">
+              <For each={visibleSingles()}>
+                {(tr, i) => (
+                  <TrackRow
+                    index={i()}
+                    track={tr}
+                    hideAlbumSubtitle
+                    queueContext={visibleSingles()}
+                  />
+                )}
+              </For>
+            </div>
+          </section>
+        </Show>
+
         <Show
           when={visibleAlbums().length > 0}
           fallback={
-            <StateView
-              kind="empty"
-              title={translate('uiNoAlbumsFound')}
-              description={translate('uiAddMusicFilesToYourLibraryFolder')}
-            />
+            <Show when={visibleSingles().length === 0}>
+              <StateView
+                kind="empty"
+                title={translate('uiNoAlbumsFound')}
+                description={translate('uiAddMusicFilesToYourLibraryFolder')}
+              />
+            </Show>
           }
         >
           <Show

@@ -76,16 +76,16 @@ export function ModalDialog(props: ModalDialogProps) {
       class={props.class}
       {...({ closedby: 'any' } as Record<string, unknown>)}
     >
-      <div class="flex flex-col gap-4 p-6">
+      <div class="flex min-w-0 flex-col gap-4 p-4 sm:p-6">
         <div class="flex items-start justify-between gap-3">
-          <h1 id={titleId} class="text-lg font-semibold tracking-tight text-[var(--color-text)]">
+          <h1 id={titleId} class="min-w-0 text-lg font-semibold tracking-tight text-[var(--color-text)] [overflow-wrap:anywhere]">
             {props.title}
           </h1>
           <button
             type="button"
             aria-label={t('uiCloseDialog')}
             onClick={() => dialogRef?.close()}
-            class="touch-target pressable inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
+            class="touch-target pressable inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)] sm:size-9"
           >
             <XIcon class="h-4 w-4" />
           </button>

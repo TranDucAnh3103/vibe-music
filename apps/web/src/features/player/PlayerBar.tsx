@@ -33,11 +33,7 @@ import { useMusicData } from '../library/musicDataContext';
 import { NowPlayingSheet } from './NowPlayingSheet';
 import { usePlayer } from './playerContext';
 
-export interface PlayerBarProps {
-  navHidden?: boolean | undefined;
-}
-
-export function PlayerBar(props: PlayerBarProps) {
+export function PlayerBar() {
   const player = usePlayer();
   const musicData = useMusicData();
   const [expanded, setExpanded] = createSignal(false);
@@ -123,12 +119,11 @@ export function PlayerBar(props: PlayerBarProps) {
           <>
             <aside
               aria-label={t('uiAudioPlayer')}
-              data-nav-hidden={props.navHidden ? 'true' : 'false'}
               data-dismiss-armed={dismissArmed() ? 'true' : 'false'}
               inert={presence.leaving()}
               aria-hidden={presence.leaving() ? 'true' : undefined}
               data-leaving={presence.leaving() ? 'true' : undefined}
-              class="chrome-player swipe-pan-y long-press-target fixed right-3 bottom-[5.125rem] left-3 z-30 overflow-hidden rounded-2xl md:static md:right-auto md:bottom-auto md:left-auto md:shrink-0 md:rounded-2xl"
+              class="chrome-player swipe-pan-y long-press-target overflow-hidden rounded-2xl"
               onPointerDown={(e) => {
                 // Only engage swipe gestures on narrow mobile viewports and non-transport controls.
                 if (typeof window !== 'undefined' && window.innerWidth >= 768) return;
@@ -266,13 +261,13 @@ export function PlayerBar(props: PlayerBarProps) {
                 {(msg) => (
                   <div
                     role="alert"
-                    class="flex items-center justify-center gap-3 border-b border-[var(--color-glass-border)] bg-[var(--color-status-error-bg)] px-4 py-1.5 text-xs font-medium text-[var(--color-status-error-fg)]"
+                    class="flex items-center justify-center gap-2 border-b border-[var(--color-glass-border)] bg-[var(--color-status-error-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-status-error-fg)] md:gap-3 md:px-4"
                   >
-                    <span>{localizeError(msg(), 'browserPlaybackError')}</span>
+                    <span class="min-w-0 [overflow-wrap:anywhere]">{localizeError(msg(), 'browserPlaybackError')}</span>
                     <button
                       type="button"
                       onClick={player.retryPlayback}
-                      class="pressable inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--color-glass-floating)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--color-text)]"
+                      class="pressable inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full bg-[var(--color-glass-floating)] px-2.5 text-[11px] font-semibold text-[var(--color-text)] md:min-h-7"
                     >
                       <RefreshIcon class="h-3 w-3" />
                       <span>{t('uiRetry')}</span>
@@ -281,7 +276,7 @@ export function PlayerBar(props: PlayerBarProps) {
                       type="button"
                       aria-label={t('uiDismissPlaybackError')}
                       onClick={player.clearPlaybackError}
-                      class="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-full hover:bg-black/10"
+                      class="inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-black/10 md:size-7"
                     >
                       <XIcon class="h-3 w-3" />
                     </button>
@@ -366,7 +361,7 @@ export function PlayerBar(props: PlayerBarProps) {
                     aria-pressed={liked()}
                     data-liked={liked() ? 'true' : 'false'}
                     onClick={toggleLike}
-                    class={`heart-pop touch-target pressable inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-glass-subtle)] ${
+                    class={`heart-pop touch-target pressable inline-flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--color-glass-subtle)] md:size-9 ${
                       liked()
                         ? 'text-[var(--color-accent-warm)]'
                         : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
@@ -399,7 +394,7 @@ export function PlayerBar(props: PlayerBarProps) {
                       type="button"
                       aria-label={t('uiPreviousTrack')}
                       onClick={player.previous}
-                      class="touch-target pressable hidden h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-glass-subtle)] sm:inline-flex"
+                      class="touch-target pressable hidden size-11 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-glass-subtle)] sm:inline-flex md:size-9"
                     >
                       <SkipBackIcon class="h-4 w-4" />
                     </button>
@@ -408,7 +403,7 @@ export function PlayerBar(props: PlayerBarProps) {
                       type="button"
                       aria-label={player.playRequested() ? t('pauseTrack') : t('playTrack')}
                       onClick={player.togglePlayPause}
-                      class="touch-target pressable inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[inset_0_1px_0_oklch(100%_0_0/0.32),0_4px_14px_oklch(20%_0.06_200/0.25)] hover:opacity-92"
+                      class="touch-target pressable inline-flex size-11 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[inset_0_1px_0_oklch(100%_0_0/0.32),0_4px_14px_oklch(20%_0.06_200/0.25)] hover:opacity-92 md:size-10"
                     >
                       <Show
                         when={player.playRequested()}
@@ -422,7 +417,7 @@ export function PlayerBar(props: PlayerBarProps) {
                       type="button"
                       aria-label={t('uiNextTrack')}
                       onClick={player.next}
-                      class="touch-target pressable inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-glass-subtle)]"
+                      class="touch-target pressable inline-flex size-11 cursor-pointer items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-glass-subtle)] md:size-9"
                     >
                       <SkipForwardIcon class="h-4 w-4" />
                     </button>
@@ -562,7 +557,7 @@ export function PlayerBar(props: PlayerBarProps) {
                     type="button"
                     aria-label={t('uiDismissPlayer')}
                     title={t('uiClosePlayer')}
-                    onClick={player.dismissPlayer}
+                    onClick={() => player.dismissPlayer()}
                     class="touch-target pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[var(--color-text-muted)] hover:bg-[var(--color-glass-subtle)] hover:text-[var(--color-text)]"
                   >
                     <XIcon class="h-3.5 w-3.5" />

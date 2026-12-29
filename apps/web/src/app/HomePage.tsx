@@ -28,6 +28,7 @@ import {
   fetchAlbumDetail,
   fetchAlbums,
   fetchArtists,
+  isSyntheticSingleAlbum,
   type Album,
   type Artist,
 } from '../features/library/libraryApi';
@@ -62,6 +63,7 @@ export function HomePage() {
 
   const [filter, setFilter] = createSignal<HomeFilter>('all');
   const [albums, setAlbums] = createSignal<Album[]>([]);
+  const [singles, setSingles] = createSignal<PlayableTrack[]>([]);
   const [artists, setArtists] = createSignal<Artist[]>([]);
   const [history, setHistory] = createSignal<HistoryEntry[]>([]);
   const [loading, setLoading] = createSignal(true);
@@ -237,7 +239,30 @@ export function HomePage() {
         fetchHistory(8),
       ]);
       if (alRes.status === 'fulfilled') {
-        setAlbums(alRes.value);
+        const allAlbums = alRes.value;
+        setAlbums(allAlbums);
+        const synthetic = allAlbums.filter(isSyntheticSingleAlbum);
+        if (synthetic.length > 0) {
+          const details = await Promise.allSettled(synthetic.map((s) => fetchAlbumDetail(s.id)));
+          const loaded: PlayableTrack[] = [];
+          for (const d of details) {
+            if (d.status !== 'fulfilled') continue;
+            for (const tr of d.value.tracks) {
+              loaded.push({
+                id: tr.id,
+                title: tr.title,
+                artist: tr.artist,
+                album: '',
+                album_id: tr.album_id,
+                cover_art_id: tr.cover_art_id,
+                duration_sec: tr.duration_sec,
+              });
+            }
+          }
+          setSingles(loaded);
+        } else {
+          setSingles([]);
+        }
       } else {
         setMediaUnavailable(true);
       }
@@ -252,7 +277,14 @@ export function HomePage() {
     }
   };
 
-  const visibleAlbums = () => albums().filter((al) => !musicData.isAlbumDeleted(al.id) && (!al.artist_id || !musicData.isArtistDeleted(al.artist_id)));
+  const visibleAlbums = () =>
+    albums().filter(
+      (al) =>
+        !isSyntheticSingleAlbum(al) &&
+        !musicData.isAlbumDeleted(al.id) &&
+        (!al.artist_id || !musicData.isArtistDeleted(al.artist_id)),
+    );
+  const visibleSingles = () => singles().filter((tr) => !musicData.isTrackDeleted(tr.id, tr.album_id));
   const visibleArtists = () => artists().filter((ar) => !musicData.isArtistDeleted(ar.id));
 
   const recentTracks = (): PlayableTrack[] =>
@@ -558,15 +590,17 @@ export function HomePage() {
               <Show
                 when={visibleAlbums().length > 0}
                 fallback={
-                  <StateView
-                    kind="empty"
-                    title={mediaUnavailable() ? translate('uiMediaServerNotConnected') : translate('uiNoAlbumsIndexedYet')}
-                    description={
-                      mediaUnavailable()
-                        ? translate('uiConnectGonicToTheBackendAndScan')
-                        : translate('uiAddAudioFilesToYourMusicDirectory')
-                    }
-                  />
+                  <Show when={visibleSingles().length === 0}>
+                    <StateView
+                      kind="empty"
+                      title={mediaUnavailable() ? translate('uiMediaServerNotConnected') : translate('uiNoAlbumsIndexedYet')}
+                      description={
+                        mediaUnavailable()
+                          ? translate('uiConnectGonicToTheBackendAndScan')
+                          : translate('uiAddAudioFilesToYourMusicDirectory')
+                      }
+                    />
+                  </Show>
                 }
               >
                 <HorizontalShelf title={translate('uiRecentlyAdded')} seeAllHref="/library" seeAllLabel={t('showAll')}>
@@ -587,6 +621,33 @@ export function HomePage() {
                   </For>
                 </HorizontalShelf>
               </Show>
+            </Show>
+
+            {/* Standalone Singles (no synthetic "Unknown Album" card) */}
+            <Show when={showAlbums() && visibleSingles().length > 0}>
+              <section class="flex flex-col gap-3">
+                <div class="flex items-center justify-between gap-2">
+                  <h2 class="text-lg font-bold tracking-tight text-[var(--color-text)] sm:text-xl">
+                    {t('uiSinglesSection')}
+                  </h2>
+                  <A href="/library" class="text-xs font-semibold text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
+                    {t('showAll')}
+                  </A>
+                </div>
+                <div class="glass-panel rounded-2xl p-2">
+                  <For each={visibleSingles()}>
+                    {(tr, i) => (
+                      <TrackRow
+                        index={i()}
+                        track={tr}
+                        hideAlbumSubtitle
+                        queueContext={visibleSingles()}
+                        onAddToPlaylist={setPlaylistTarget}
+                      />
+                    )}
+                  </For>
+                </div>
+              </section>
             </Show>
 
             {/* Artists Horizontal Shelf */}

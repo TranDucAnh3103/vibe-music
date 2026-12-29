@@ -22,7 +22,11 @@ func (h *AuthHandlers) RegisterRequest(store identity.RegistrationStore) http.Ha
 			h.writeEmailAuthError(w, r, err)
 			return
 		}
-		WriteJSON(w, http.StatusAccepted, map[string]string{"challenge_id": challenge})
+		WriteJSON(w, http.StatusAccepted, map[string]any{
+			"challenge_id":         challenge,
+			"resend_after_seconds": int(identity.CodeResendInterval.Seconds()),
+			"expires_in_seconds":   int(identity.CodeTTL.Seconds()),
+		})
 	}
 }
 

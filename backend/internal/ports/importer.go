@@ -78,13 +78,14 @@ type ImportJobMetaUpdate struct {
 
 // ImportQueueSummary summarizes job counts for a user's queue view.
 type ImportQueueSummary struct {
-	Total      int `json:"total"`
-	Queued     int `json:"queued"`
-	Active     int `json:"active"`
-	Completed  int `json:"completed"`
-	Failed     int `json:"failed"`
-	QueueLimit int `json:"queue_limit"`
-	QueueUsed  int `json:"queue_used"`
+	Total      int  `json:"total"`
+	Queued     int  `json:"queued"`
+	Active     int  `json:"active"`
+	Completed  int  `json:"completed"`
+	Failed     int  `json:"failed"`
+	Paused     bool `json:"paused"`
+	QueueLimit int  `json:"queue_limit"`
+	QueueUsed  int  `json:"queue_used"`
 }
 
 // ImportCapabilities reports server-side media import tooling readiness and shared storage quota.
@@ -140,18 +141,32 @@ type ImportYouTubeRequest struct {
 	FetchMetadata *bool
 }
 
+// YouTubeProbeEntry describes a single video extracted from a playlist or mix URL.
+type YouTubeProbeEntry struct {
+	ID           string `json:"id"`
+	URL          string `json:"url"`
+	Title        string `json:"title"`
+	Artist       string `json:"artist,omitempty"`
+	DurationSec  int    `json:"duration_sec,omitempty"`
+	ThumbnailURL string `json:"thumbnail_url,omitempty"`
+}
+
 // YouTubeProbeResult summarizes metadata extracted from a YouTube URL without downloading media.
 type YouTubeProbeResult struct {
-	Title        string `json:"title"`
-	Artist       string `json:"artist"`
-	Album        string `json:"album"`
-	AlbumArtist  string `json:"album_artist"`
-	Genre        string `json:"genre"`
-	Year         int    `json:"year"`
-	DurationSec  int    `json:"duration_sec"`
-	ThumbnailURL string `json:"thumbnail_url"`
-	IsPlaylist   bool   `json:"is_playlist"`
-	EntryCount   int    `json:"entry_count"`
+	Title        string              `json:"title"`
+	Artist       string              `json:"artist"`
+	Album        string              `json:"album"`
+	AlbumArtist  string              `json:"album_artist"`
+	Genre        string              `json:"genre"`
+	Year         int                 `json:"year"`
+	DurationSec  int                 `json:"duration_sec"`
+	ThumbnailURL string              `json:"thumbnail_url"`
+	IsPlaylist   bool                `json:"is_playlist"`
+	IsMix        bool                `json:"is_mix"`
+	EntryCount   int                 `json:"entry_count"`
+	MaxApplied   int                 `json:"max_applied,omitempty"`
+	Truncated    bool                `json:"truncated,omitempty"`
+	Entries      []YouTubeProbeEntry `json:"entries,omitempty"`
 }
 
 // ImportStore persists import jobs with strict user_id ownership on user-facing methods.
@@ -171,6 +186,12 @@ type ImportStore interface {
 	UpdateJobUser(ctx context.Context, userID, id string, meta ImportJobMetaUpdate) (*ImportJob, error)
 	DeleteJob(ctx context.Context, userID, id string) error
 	DeleteCompletedJobs(ctx context.Context, userID string) (int64, error)
+	RequeueJob(ctx context.Context, id string) error
+	CancelJobs(ctx context.Context, userID string, ids []string, allPending bool) ([]string, error)
+	DeleteJobs(ctx context.Context, userID string, ids []string, all bool) ([]string, error)
+	RetryJobs(ctx context.Context, userID string, ids []string, allFailed bool) (int64, error)
+	GetQueuePaused(ctx context.Context) (bool, error)
+	SetQueuePaused(ctx context.Context, paused bool) error
 }
 
 // LibraryFileUpdateRequest describes edits written to an audio file's ID3 tags,
@@ -208,4 +229,8 @@ type ImportService interface {
 	UpdateJob(ctx context.Context, userID, id string, meta ImportJobMetaUpdate) (*ImportJob, error)
 	DeleteJob(ctx context.Context, userID, id string) error
 	ClearCompleted(ctx context.Context, userID string) (int64, error)
+	SetQueuePaused(ctx context.Context, paused bool) error
+	CancelJobs(ctx context.Context, userID string, ids []string, allPending bool) (int64, error)
+	DeleteJobs(ctx context.Context, userID string, ids []string, all bool) (int64, error)
+	RetryJobs(ctx context.Context, userID string, ids []string, allFailed bool) (int64, error)
 }

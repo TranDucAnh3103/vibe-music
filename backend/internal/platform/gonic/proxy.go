@@ -171,6 +171,11 @@ func (p *StreamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = upstreamResp.Body.Close() }()
 
+	if upstreamResp.StatusCode == http.StatusNotFound || upstreamResp.StatusCode == http.StatusGone {
+		p.writeJSONErr(w, r, http.StatusNotFound, "NOT_FOUND", "track not found")
+		return
+	}
+
 	switch upstreamResp.StatusCode {
 	case http.StatusOK, http.StatusPartialContent, http.StatusNotModified, http.StatusRequestedRangeNotSatisfiable:
 	default:

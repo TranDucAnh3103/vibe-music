@@ -23,6 +23,7 @@ import { playbackConnection, playbackNetwork, shouldWarmNext, streamQuality, typ
 import { useAuth } from '../auth/authContext';
 import { coverArtUrl, fetchTrack, streamTrackUrl } from '../library/libraryApi';
 import { t, t as translate } from '../../lib/i18n';
+import { ApiError } from '../../lib/http';
 import { useMusicData } from '../library/musicDataContext';
 import { createAudioWarmup, releaseAudio } from './audioWarmup';
 import { recordPlay } from '../playlists/playlistsApi';
@@ -58,8 +59,12 @@ export interface PlayerContextValue {
   streamingPreference: Accessor<StreamingPreference>;
   streamingQuality: Accessor<StreamQuality>;
   normalizeAudio: Accessor<boolean>;
+  preloadUpcoming: Accessor<boolean>;
+  saveListeningHistory: Accessor<boolean>;
   setStreamingPreference: (preference: StreamingPreference) => void;
   setNormalizeAudio: (enabled: boolean) => void;
+  setPreloadUpcoming: (enabled: boolean) => void;
+  setSaveListeningHistory: (enabled: boolean) => void;
   setAutoplay: (enabled: boolean) => void;
   playbackRate: Accessor<number>;
   eqPreset: Accessor<EqPreset>;
@@ -99,7 +104,7 @@ export interface PlayerContextValue {
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
   purgeTracks: (trackIds: readonly string[], albumIds?: readonly string[], artistIds?: readonly string[]) => void;
   clearQueue: () => void;
-  dismissPlayer: () => void;
+  dismissPlayer: (allowUndo?: boolean) => void;
   restoreDismissed: () => void;
 }
 
@@ -119,6 +124,8 @@ interface PersistedPlayerState {
   dataSaver?: boolean;
   streamingPreference?: StreamingPreference;
   normalizeAudio?: boolean;
+  preloadUpcoming?: boolean;
+  saveListeningHistory?: boolean;
   savedAt?: number;
 }
 
@@ -172,6 +179,8 @@ export function PlayerProvider(props: { children: JSX.Element }) {
   const streamingQuality = () => streamQuality(streamingPreference(), network().metered);
   const dataSaver = () => streamingQuality() === 'saver';
   const [normalizeAudio, updateNormalizeAudio] = createSignal(false);
+  const [preloadUpcoming, updatePreloadUpcoming] = createSignal(true);
+  const [saveListeningHistory, updateSaveListeningHistory] = createSignal(true);
   let saverFallback = false;
   let activeStreamQuality: StreamQuality = 'original';
   const [autoplay, updateAutoplay] = createSignal(false);
@@ -230,6 +239,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     originalQueue: PlayableTrack[];
     currentIndex: number;
     currentTime: number;
+    trackDeleted?: boolean;
   } | null = null;
 
   const storageKey = () => {
@@ -273,12 +283,13 @@ export function PlayerProvider(props: { children: JSX.Element }) {
   };
 
   const warmup = createAudioWarmup(
-    () => auth.status() === 'authenticated' && navigator.onLine && !isBuffering() &&
+    () => preloadUpcoming() && auth.status() === 'authenticated' && navigator.onLine && !isBuffering() &&
       (document.visibilityState !== 'hidden' || (network().compact && isPlaying())),
     () => currentTrack()?.id,
   );
   const clearPreloader = () => warmup.setNext();
   const maybePreloadNext = () => {
+    if (!preloadUpcoming()) return;
     const compact = network().compact || dataSaver();
     if (isPlaying() && shouldWarmNext(duration() - currentTime(), bufferedTime() - currentTime(), compact)) {
       warmup.setNext(nextUpTrack()?.id, streamingQuality(), compact);
@@ -311,6 +322,8 @@ export function PlayerProvider(props: { children: JSX.Element }) {
         autoplay: autoplay(),
         streamingPreference: streamingPreference(),
         normalizeAudio: normalizeAudio(),
+        preloadUpcoming: preloadUpcoming(),
+        saveListeningHistory: saveListeningHistory(),
         savedAt: now,
       };
       localStorage.setItem(key, JSON.stringify(payload));
@@ -368,7 +381,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     offlineSource = undefined;
   };
 
-  const resetPlayer = (clearStorage = false) => {
+  const resetPlayer = (persistReset = false) => {
     stopGapless();
     pausedBuffer = undefined;
     stopOverlap();
@@ -381,16 +394,6 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     warmup.clear();
     clearSleepTimer(false);
     clearAmbientTint();
-    if (clearStorage) {
-      const key = storageKey();
-      if (key && typeof localStorage !== 'undefined') {
-        try {
-          localStorage.removeItem(key);
-        } catch {
-          // Ignore storage restrictions.
-        }
-      }
-    }
     if (audio) {
       audio.pause();
       audio.removeAttribute('src');
@@ -409,6 +412,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     activeHistoryTrackId = '';
     listenedSeconds = 0;
     lastListeningPosition = undefined;
+    if (persistReset) saveState(true);
   };
 
   // Restore persisted player state per authenticated user (never auto-plays).
@@ -420,6 +424,8 @@ export function PlayerProvider(props: { children: JSX.Element }) {
       updateAutoplay(false);
       updateStreamingPreference('auto');
       updateNormalizeAudio(false);
+      updatePreloadUpcoming(true);
+      updateSaveListeningHistory(true);
       setNormalization(undefined, false);
       maySyncPlayback = false;
       resumeSync.close();
@@ -454,6 +460,8 @@ export function PlayerProvider(props: { children: JSX.Element }) {
         updateStreamingPreference(parsed.streamingPreference === 'original' || parsed.streamingPreference === 'saver'
           ? parsed.streamingPreference : parsed.dataSaver === true ? 'saver' : 'auto');
         updateNormalizeAudio(parsed.normalizeAudio === true);
+        updatePreloadUpcoming(parsed.preloadUpcoming !== false);
+        updateSaveListeningHistory(parsed.saveListeningHistory !== false);
         if (typeof parsed.volume === 'number') setVolumeSignal(Math.max(0, Math.min(1, parsed.volume)));
         if (typeof parsed.muted === 'boolean') setMuted(parsed.muted);
         if (typeof parsed.shuffle === 'boolean') setShuffle(parsed.shuffle);
@@ -803,7 +811,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
   const updateListeningHistory = (position: number) => {
     const track = currentTrack();
     const csrf = auth.csrfToken();
-    if (historyRecorded || !track || !csrf || !isPlaying()) return;
+    if (!saveListeningHistory() || historyRecorded || !track || !csrf || !isPlaying()) return;
     const difference = lastListeningPosition === undefined ? 0 : position - lastListeningPosition;
     lastListeningPosition = position;
     if (difference > 0 && difference <= 2) listenedSeconds += difference;
@@ -831,7 +839,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     const canAdvance = sleepTimerMode() !== 'track' && playRequested();
     const engine = gapless;
     const current = engine?.buffer();
-    if (!revision || !engine || !current || !track || !canAdvance || saving) return;
+    if (!preloadUpcoming() || !revision || !engine || !current || !track || !canAdvance || saving) return;
     if (decodedNext?.id !== track.id) decodedNext = undefined;
     const controller = new AbortController();
     onCleanup(() => {
@@ -1236,7 +1244,12 @@ export function PlayerProvider(props: { children: JSX.Element }) {
       toast.showToast({
         message: t('removedFromQueue'),
         actionLabel: t('undo'),
-        onAction: () => {
+        onAction: () => void (async () => {
+          const problem = await checkUndoTrack(removed.id);
+          if (problem) {
+            notifyUndoProblem(problem);
+            return;
+          }
           if (queue() !== copy || originalQueue() !== remainingOriginal) {
             toast.showToast(t('queueChanged'));
             return;
@@ -1249,7 +1262,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
           clearPreloader();
           maybePreloadNext();
           saveState(true);
-        },
+        })(),
       });
     }
   };
@@ -1301,21 +1314,16 @@ export function PlayerProvider(props: { children: JSX.Element }) {
       (!!t.album_id && alSet.has(t.album_id)) ||
       (!!t.artist_id && arSet.has(t.artist_id));
 
-    if (dismissedSnapshot) {
-      const remainingDismissed = dismissedSnapshot.queue.filter((t) => !matches(t));
-      if (remainingDismissed.length === 0) {
-        dismissedSnapshot = null;
+    if (dismissedSnapshot && !dismissedSnapshot.trackDeleted) {
+      const playing = dismissedSnapshot.queue[dismissedSnapshot.currentIndex];
+      if (playing && matches(playing)) {
+        dismissedSnapshot.trackDeleted = true;
+        dismissedSnapshot.queue = [];
+        dismissedSnapshot.originalQueue = [];
       } else {
-        const curDismissed = dismissedSnapshot.queue[dismissedSnapshot.currentIndex];
-        const nextIdx = curDismissed && !matches(curDismissed)
-          ? remainingDismissed.findIndex((t) => t.id === curDismissed.id)
-          : 0;
-        dismissedSnapshot = {
-          queue: remainingDismissed,
-          originalQueue: dismissedSnapshot.originalQueue.filter((t) => !matches(t)),
-          currentIndex: Math.max(0, nextIdx),
-          currentTime: curDismissed && !matches(curDismissed) ? dismissedSnapshot.currentTime : 0,
-        };
+        dismissedSnapshot.queue = dismissedSnapshot.queue.filter((track) => !matches(track));
+        dismissedSnapshot.originalQueue = dismissedSnapshot.originalQueue.filter((track) => !matches(track));
+        dismissedSnapshot.currentIndex = playing ? dismissedSnapshot.queue.indexOf(playing) : -1;
       }
     }
 
@@ -1370,7 +1378,36 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     saveState(true);
   };
 
-  const dismissPlayer = () => {
+  const notifyUndoProblem = (problem: 'deleted' | 'unavailable') => {
+    toast.showToast({ message: t(problem === 'deleted' ? 'undoTrackDeleted' : 'undoTrackUnavailable'), tone: 'warn' });
+  };
+
+  const checkUndoTrack = async (trackId: string): Promise<'deleted' | 'unavailable' | null> => {
+    const signal = AbortSignal.timeout(5000);
+    try {
+      const track = await fetchTrack(trackId, signal);
+      if (track.id !== trackId) return 'unavailable';
+      // The library index can still hold deleted files until the next scan.
+      const stream = await fetch(streamTrackUrl(trackId), { method: 'HEAD', cache: 'no-store', signal });
+      if (stream.status === 404 || stream.status === 410) return 'deleted';
+      const contentType = stream.headers.get('Content-Type') ?? '';
+      return stream.ok && !/\b(?:xml|json|html)\b/i.test(contentType) ? null : 'unavailable';
+    } catch (error) {
+      const deleted = error instanceof ApiError && (error.status === 404 || error.status === 410);
+      return deleted ? 'deleted' : 'unavailable';
+    }
+  };
+
+  const dismissPlayer = (allowUndo = true) => {
+    if (!allowUndo) {
+      if (dismissedSnapshot) {
+        dismissedSnapshot.trackDeleted = true;
+        dismissedSnapshot.queue = [];
+        dismissedSnapshot.originalQueue = [];
+      }
+      resetPlayer(true);
+      return;
+    }
     if (queue().length === 0) return;
     dismissedSnapshot = {
       queue: [...queue()],
@@ -1382,15 +1419,24 @@ export function PlayerProvider(props: { children: JSX.Element }) {
     toast.showToast({
       message: 'Player dismissed',
       actionLabel: 'Undo',
-      onAction: () => restoreDismissed(),
-      durationMs: 6500,
+      onAction: () => void restoreDismissed(),
     });
   };
 
-  const restoreDismissed = () => {
-    if (!dismissedSnapshot) return;
+  const restoreDismissed = async () => {
     const snap = dismissedSnapshot;
+    if (!snap) return;
+    const trackId = snap.queue[snap.currentIndex]?.id;
+    const revision = playSeq;
+    const problem = snap.trackDeleted ? 'deleted' : trackId ? await checkUndoTrack(trackId) : 'unavailable';
+    if (dismissedSnapshot !== snap) return;
     dismissedSnapshot = null;
+    const warning = snap.trackDeleted ? 'deleted' : problem;
+    if (warning) {
+      notifyUndoProblem(warning);
+      return;
+    }
+    if (revision !== playSeq || queue().length > 0) return;
     setQueue(snap.queue);
     setOriginalQueue(snap.originalQueue);
     setCurrentIndex(snap.currentIndex);
@@ -1416,7 +1462,6 @@ export function PlayerProvider(props: { children: JSX.Element }) {
           toast.showToast({
             message: `${t('remoteHandoffReady')} · ${track.title}`,
             actionLabel: t('playTrack'),
-            durationMs: 15000,
             onAction: () => {
               if (!signal.aborted) playTrack(track, [track], position_sec);
             },
@@ -1770,7 +1815,7 @@ export function PlayerProvider(props: { children: JSX.Element }) {
         setRightSidebarTab,
         setCommandPaletteOpen,
         setShortcutsOpen,
-        warmCollection: (ids) => untrack(() => network().compact || dataSaver() ? () => {} : warmup.prepare(ids)),
+        warmCollection: (ids) => untrack(() => !preloadUpcoming() || network().compact || dataSaver() ? () => {} : warmup.prepare(ids)),
         playTrack,
         playQueueAt,
         togglePlayPause,
@@ -1793,6 +1838,23 @@ export function PlayerProvider(props: { children: JSX.Element }) {
         streamingPreference,
         streamingQuality,
         normalizeAudio,
+        preloadUpcoming,
+        saveListeningHistory,
+        setPreloadUpcoming: (enabled) => {
+          updatePreloadUpcoming(enabled);
+          if (enabled) maybePreloadNext();
+          else {
+            warmup.clear();
+            decodedNext = undefined;
+          }
+          saveState(true);
+        },
+        setSaveListeningHistory: (enabled) => {
+          updateSaveListeningHistory(enabled);
+          lastListeningPosition = undefined;
+          listenedSeconds = 0;
+          saveState(true);
+        },
         setStreamingPreference: (preference) => {
           updateStreamingPreference(preference);
           saveState(true);

@@ -60,10 +60,10 @@ func (s *AuthStore) IssueEmailCode(ctx context.Context, code identity.EmailCode)
 	}
 	now := formatTS(code.IssuedAt)
 	if locked > now {
-		return identity.ErrCodeLocked
+		return identity.WithCooldown(identity.ErrCodeLocked, remainingCooldown(locked, code.IssuedAt, identity.CodeLockDuration))
 	}
 	if issued > formatTS(code.IssuedAt.Add(-identity.CodeResendInterval)) {
-		return identity.ErrCodeRecentlySent
+		return identity.WithCooldown(identity.ErrCodeRecentlySent, remainingResendWait(issued, code.IssuedAt))
 	}
 	if locked != "" {
 		attempts = 0
@@ -108,7 +108,7 @@ func (s *AuthStore) ConsumeEmailCode(ctx context.Context, check identity.EmailCo
 	}
 	now := formatTS(check.Now)
 	if locked > now {
-		return nil, identity.ErrCodeLocked
+		return nil, identity.WithCooldown(identity.ErrCodeLocked, remainingCooldown(locked, check.Now, identity.CodeLockDuration))
 	}
 	if expires <= now {
 		return nil, identity.ErrCodeInvalid
@@ -118,7 +118,7 @@ func (s *AuthStore) ConsumeEmailCode(ctx context.Context, check identity.EmailCo
 		result := identity.ErrCodeInvalid
 		if attempts >= identity.CodeMaxAttempts {
 			locked = formatTS(check.Now.Add(identity.CodeLockDuration))
-			result = identity.ErrCodeLocked
+			result = identity.WithCooldown(identity.ErrCodeLocked, identity.CodeLockDuration)
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE email_codes SET attempts = ?, locked_until = ? WHERE challenge_id = ?", attempts, locked, challenge); err != nil {
 			return nil, err
@@ -177,4 +177,22 @@ func (s *AuthStore) CreatePasswordSession(ctx context.Context, rec identity.Sess
 func revokeEmailAuthSessions(ctx context.Context, tx *sql.Tx, userID, now string) error {
 	_, err := tx.ExecContext(ctx, "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", now, userID)
 	return err
+}
+
+func remainingCooldown(untilTS string, now time.Time, fallback time.Duration) time.Duration {
+	if until, err := parseTS(untilTS); err == nil {
+		if wait := until.Sub(now); wait > 0 {
+			return wait
+		}
+	}
+	return fallback
+}
+
+func remainingResendWait(issuedTS string, now time.Time) time.Duration {
+	if issued, err := parseTS(issuedTS); err == nil {
+		if wait := issued.Add(identity.CodeResendInterval).Sub(now); wait > 0 {
+			return wait
+		}
+	}
+	return identity.CodeResendInterval
 }

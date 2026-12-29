@@ -545,6 +545,7 @@ func (m *Manager) DeleteFiles(ctx context.Context, relPaths []string) (*ports.St
 	if m.importCleaner != nil && len(importVariants) > 0 {
 		cleanedJobs, cErr := m.importCleaner.DeleteJobsByPaths(ctx, importVariants)
 		if cErr != nil {
+			res.Errors = append(res.Errors, "Some import job references could not be cleaned.")
 			if m.log != nil {
 				m.log.Warn("cleanup import jobs after storage delete failed", slog.String("error", cErr.Error()))
 			}
@@ -554,7 +555,11 @@ func (m *Manager) DeleteFiles(ctx context.Context, relPaths []string) (*ports.St
 	}
 
 	if m.mediaCleaner != nil && m.catalog != nil && len(matchSet) > 0 {
-		res.CleanedTracks = m.cleanMatchingCatalogTracks(ctx, matchSet)
+		var incomplete bool
+		res.DeletedTrackIDs, res.CleanedTracks, incomplete = m.cleanMatchingCatalogTracks(ctx, matchSet)
+		if incomplete {
+			res.Errors = append(res.Errors, "Some track references could not be cleaned.")
+		}
 	}
 
 	m.triggerBestEffortScan(ctx)
@@ -665,21 +670,48 @@ func addPathVariants(normSlash, importPrefix string, matchSet map[string]struct{
 	}
 }
 
-func (m *Manager) cleanMatchingCatalogTracks(ctx context.Context, matchSet map[string]struct{}) int {
+func (m *Manager) cleanMatchingCatalogTracks(ctx context.Context, matchSet map[string]struct{}) ([]string, int, bool) {
+	mayHaveTracks := false
+	for filename := range matchSet {
+		if fileKind(strings.ToLower(path.Ext(filename))) != "image" {
+			mayHaveTracks = true
+			break
+		}
+	}
+	if !mayHaveTracks {
+		return nil, 0, false
+	}
+
+	var deletedIDs []string
+	seen := make(map[string]struct{})
+	seenAlbums := make(map[string]struct{})
 	cleaned := 0
+	incomplete := false
 	const pageSize = 200
-	for offset := 0; offset < 2000; offset += pageSize {
+	for offset := 0; ; offset += pageSize {
+		if ctx.Err() != nil {
+			return deletedIDs, cleaned, true
+		}
 		albums, err := m.catalog.GetAlbumList(ctx, ports.AlbumListQuery{
 			Type:   "alphabeticalByName",
 			Size:   pageSize,
 			Offset: offset,
 		})
-		if err != nil || len(albums) == 0 {
+		if err != nil {
+			return deletedIDs, cleaned, true
+		}
+		if len(albums) == 0 {
 			break
 		}
+		previousAlbums := len(seenAlbums)
 		for _, al := range albums {
+			if _, duplicate := seenAlbums[al.ID]; duplicate {
+				continue
+			}
+			seenAlbums[al.ID] = struct{}{}
 			detail, dErr := m.catalog.GetAlbum(ctx, al.ID)
 			if dErr != nil || detail == nil {
+				incomplete = true
 				continue
 			}
 			for _, tr := range detail.Tracks {
@@ -690,7 +722,13 @@ func (m *Manager) cleanMatchingCatalogTracks(ctx context.Context, matchSet map[s
 				if _, hit := matchSet[trPath]; !hit {
 					continue
 				}
+				if _, duplicate := seen[tr.ID]; duplicate {
+					continue
+				}
+				seen[tr.ID] = struct{}{}
+				deletedIDs = append(deletedIDs, tr.ID)
 				if cErr := m.mediaCleaner.DeleteTrackRefs(ctx, tr.ID); cErr != nil {
+					incomplete = true
 					if m.log != nil {
 						m.log.Warn("cleanup deleted track refs failed", slog.String("track_id", tr.ID), slog.String("error", cErr.Error()))
 					}
@@ -702,8 +740,11 @@ func (m *Manager) cleanMatchingCatalogTracks(ctx context.Context, matchSet map[s
 		if len(albums) < pageSize {
 			break
 		}
+		if len(seenAlbums) == previousAlbums {
+			return deletedIDs, cleaned, true
+		}
 	}
-	return cleaned
+	return deletedIDs, cleaned, incomplete
 }
 
 func (m *Manager) triggerBestEffortScan(ctx context.Context) {

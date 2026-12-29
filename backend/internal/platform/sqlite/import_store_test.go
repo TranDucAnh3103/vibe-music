@@ -129,6 +129,46 @@ func TestImportStoreLifecycleAndIDOR(t *testing.T) {
 	if err != nil || allRemoved != 1 {
 		t.Fatalf("DeleteAllJobs removed=%d err=%v", allRemoved, err)
 	}
+
+	// Verify persisted pause flag + bulk cancel/retry/delete + IDOR isolation.
+	if paused, err := store.GetQueuePaused(ctx); err != nil || paused {
+		t.Fatalf("expected default paused=false, got %v err=%v", paused, err)
+	}
+	if err := store.SetQueuePaused(ctx, true); err != nil {
+		t.Fatalf("SetQueuePaused(true): %v", err)
+	}
+	if paused, err := store.GetQueuePaused(ctx); err != nil || !paused {
+		t.Fatalf("expected paused=true after SetQueuePaused, got %v err=%v", paused, err)
+	}
+	if err := store.CreateJobs(ctx, []*ports.ImportJob{
+		{ID: "b1", UserID: "u1", SourceType: ports.ImportSourceYouTube, Status: ports.ImportStatusDownloading, Progress: 50},
+		{ID: "b2", UserID: "u1", SourceType: ports.ImportSourceYouTube, Status: ports.ImportStatusQueued},
+		{ID: "b3", UserID: "u2", SourceType: ports.ImportSourceYouTube, Status: ports.ImportStatusQueued},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RequeueJob(ctx, "b1"); err != nil {
+		t.Fatalf("RequeueJob: %v", err)
+	}
+	b1, err := store.GetJob(ctx, "u1", "b1")
+	if err != nil || b1.Status != ports.ImportStatusQueued || b1.Progress != 0 {
+		t.Fatalf("expected b1 requeued at 0%%, got %+v err=%v", b1, err)
+	}
+	cancelled, err := store.CancelJobs(ctx, "u1", []string{"b1", "b3"}, false)
+	if err != nil || len(cancelled) != 1 || cancelled[0] != "b1" {
+		t.Fatalf("expected only u1's b1 cancelled (IDOR guard), got %v err=%v", cancelled, err)
+	}
+	retriedN, err := store.RetryJobs(ctx, "u1", nil, true)
+	if err != nil || retriedN != 1 {
+		t.Fatalf("expected 1 failed/cancelled job retried for u1, got %d err=%v", retriedN, err)
+	}
+	deleted, err := store.DeleteJobs(ctx, "u1", nil, true)
+	if err != nil || len(deleted) != 2 {
+		t.Fatalf("expected 2 u1 jobs deleted, got %v err=%v", deleted, err)
+	}
+	if _, err := store.GetJob(ctx, "u2", "b3"); err != nil {
+		t.Fatalf("expected u2 job b3 untouched, got %v", err)
+	}
 }
 
 func TestImportQueueBoundAcrossBatchUploadAndRetry(t *testing.T) {

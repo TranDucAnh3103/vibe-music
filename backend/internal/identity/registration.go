@@ -49,7 +49,7 @@ func (a *EmailAuth) RegisterRequest(ctx context.Context, store RegistrationStore
 	}
 	if err := a.mailer.SendCode(ctx, email, CodeRegister, code, language); err != nil {
 		if a.log != nil {
-			a.log.Warn("registration email delivery failed")
+			a.log.Warn("registration email delivery failed", mailErrorAttrs(CodeRegister, err)...)
 		}
 		return "", ErrMailUnavailable
 	}

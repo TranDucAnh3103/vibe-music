@@ -40,7 +40,11 @@ func (h *AuthHandlers) HandleRequestReset(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.emailAuth.RequestReset(req.Username, req.Language)
-	WriteJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+	WriteJSON(w, http.StatusAccepted, map[string]any{
+		"status":               "accepted",
+		"resend_after_seconds": int(identity.CodeResendInterval.Seconds()),
+		"expires_in_seconds":   int(identity.CodeTTL.Seconds()),
+	})
 }
 
 func (h *AuthHandlers) HandleConfirmReset(w http.ResponseWriter, r *http.Request) {
@@ -76,9 +80,11 @@ func (h *AuthHandlers) writeEmailAuthError(w http.ResponseWriter, r *http.Reques
 	case errors.Is(err, identity.ErrCodeInvalid):
 		WriteError(w, r, http.StatusUnauthorized, "OTP_INVALID", "invalid or expired verification code")
 	case errors.Is(err, identity.ErrCodeLocked):
-		WriteError(w, r, http.StatusTooManyRequests, "OTP_LOCKED", "verification locked for 15 minutes")
+		wait := identity.RetryAfterSeconds(err, int(identity.CodeLockDuration.Seconds()))
+		WriteErrorWithRetry(w, r, http.StatusTooManyRequests, "OTP_LOCKED", "verification locked for 15 minutes", wait)
 	case errors.Is(err, identity.ErrCodeRecentlySent):
-		WriteError(w, r, http.StatusTooManyRequests, "OTP_RECENTLY_SENT", "wait before requesting another code")
+		wait := identity.RetryAfterSeconds(err, int(identity.CodeResendInterval.Seconds()))
+		WriteErrorWithRetry(w, r, http.StatusTooManyRequests, "OTP_RECENTLY_SENT", "wait before requesting another code", wait)
 	case errors.Is(err, identity.ErrMailUnavailable):
 		WriteError(w, r, http.StatusServiceUnavailable, "MAIL_UNAVAILABLE", "authentication email unavailable")
 	case errors.Is(err, identity.ErrInvalidEmail):

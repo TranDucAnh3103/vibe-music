@@ -104,8 +104,16 @@ describe('Admin VPS Storage & Quota settings', () => {
         currentStatus = { ...currentStatus, settings: { ...currentStatus.settings, ...body }, usage: { ...currentStatus.usage, quota_bytes: body.quota_bytes } };
         return new Response(JSON.stringify(currentStatus), { status: 200 });
       }
-      if (url.endsWith('/api/v1/admin/storage/files')) {
-        return new Response(JSON.stringify({ files, total_count: files.length, total_bytes: 5 * 1024 * 1024, truncated: false }), { status: 200 });
+      if (url.startsWith('/api/v1/admin/storage/files?')) {
+        const params = new URL(url, 'http://localhost').searchParams;
+        const folder = params.get('folder') ?? '';
+        const kind = params.get('kind') ?? '';
+        const cover = { ...sampleFiles[0], path: 'imports/Astyles Music/thumbnail.webp', name: 'thumbnail.webp', ext: '.webp', directory: false, kind: 'image', is_audio: false };
+        const entries = kind === 'image' ? [cover] : kind === 'mp3' ? files.map((file) => ({ ...file, directory: false, kind: 'audio' })) :
+          folder === 'imports/Astyles Music' ? [cover, ...files.map((file) => ({ ...file, directory: false, kind: 'audio' }))] :
+            files.length ? [{ ...sampleFiles[0], path: folder ? 'imports/Astyles Music' : 'imports',
+              name: folder ? 'Astyles Music' : 'imports', directory: true, kind: 'folder' }] : [];
+        return new Response(JSON.stringify({ entries, total: entries.length, has_more: false }), { status: 200 });
       }
       if (url.endsWith('/api/v1/admin/storage/files/delete') && init?.method === 'POST') {
         const body = JSON.parse(String(init.body)) as { paths: string[] };
@@ -166,6 +174,13 @@ describe('Admin VPS Storage & Quota settings', () => {
     });
 
     // Multi-select & delete selected file directly from VPS storage.
+    fireEvent.click(await screen.findByRole('button', { name: 'imports' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Astyles Music' }));
+    expect(await screen.findByText('thumbnail.webp')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: 'File type' }), { target: { value: 'image' } });
+    await waitFor(() => expect(screen.queryByText('Mine [yt1].mp3')).not.toBeInTheDocument());
+    expect(await screen.findByText('thumbnail.webp')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: 'File type' }), { target: { value: 'mp3' } });
     const cb1 = await screen.findByRole('checkbox', { name: 'imports/Astyles Music/Mine [yt1].mp3' });
     fireEvent.click(cb1);
     fireEvent.click(screen.getByRole('button', { name: 'Delete selected (1)' }));

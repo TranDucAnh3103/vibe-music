@@ -1,14 +1,26 @@
-import { Match, Show, Switch, createEffect, createSignal } from 'solid-js';
+import { Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import { A, useLocation, useNavigate } from '@solidjs/router';
 import { ApiError, apiJson } from '../../lib/http';
 import { language, t, type Message } from '../../lib/i18n';
 import { BrandMark } from '../../components/BrandMark';
 import { Button } from '../../components/Button';
-import { AlertTriangleIcon } from '../../components/Icons';
+import { AlertTriangleIcon, ClockIcon } from '../../components/Icons';
 import { LanguageControl } from '../../components/LanguageControl';
 import { PasswordField, validNewPassword } from '../settings/PasswordField';
 import { confirmReset, requestRegistration, requestReset } from './authApi';
 import { useAuth } from './authContext';
+
+const DEFAULT_RESEND_SECONDS = 60;
+const DEFAULT_CODE_TTL_SECONDS = 600;
+const DEFAULT_LOCK_SECONDS = 900;
+
+function formatCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.ceil(seconds));
+  if (safe < 60) return `${safe}s`;
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
 
 type Step = 'signIn' | 'verify' | 'resetRequest' | 'resetConfirm' | 'registerRequest' | 'registerConfirm';
 
@@ -41,6 +53,45 @@ export function LoginPage() {
   const [submitting, setSubmitting] = createSignal(false);
   const [error, setError] = createSignal<Message>();
   const [status, setStatus] = createSignal<Message>();
+  const [resendUntil, setResendUntil] = createSignal(0);
+  const [codeExpiresUntil, setCodeExpiresUntil] = createSignal(0);
+  const [lockUntil, setLockUntil] = createSignal(0);
+  const [rateLimitUntil, setRateLimitUntil] = createSignal(0);
+  const [nowMs, setNowMs] = createSignal(Date.now());
+
+  const secondsLeft = (until: number) => Math.max(0, Math.ceil((until - nowMs()) / 1000));
+  const resendRemaining = createMemo(() => secondsLeft(resendUntil()));
+  const codeExpiryRemaining = createMemo(() => secondsLeft(codeExpiresUntil()));
+  const lockRemaining = createMemo(() => secondsLeft(lockUntil()));
+  const rateLimitRemaining = createMemo(() => secondsLeft(rateLimitUntil()));
+  const hasActiveCountdown = createMemo(
+    () =>
+      resendRemaining() > 0 ||
+      codeExpiryRemaining() > 0 ||
+      lockRemaining() > 0 ||
+      rateLimitRemaining() > 0,
+  );
+
+  // Tick once per second strictly while at least one countdown is active.
+  createEffect(() => {
+    if (!hasActiveCountdown()) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    onCleanup(() => window.clearInterval(id));
+  });
+
+  function startCodeTimers(resendSec = DEFAULT_RESEND_SECONDS, ttlSec = DEFAULT_CODE_TTL_SECONDS) {
+    const base = Date.now();
+    setNowMs(base);
+    setResendUntil(base + Math.max(1, resendSec) * 1000);
+    setCodeExpiresUntil(base + Math.max(1, ttlSec) * 1000);
+  }
+
+  function startCooldown(setter: (v: number) => void, seconds: number) {
+    const base = Date.now();
+    setNowMs(base);
+    setter(base + Math.max(1, seconds) * 1000);
+  }
+
   const title = () => {
     if (step() === 'signIn') return t('signInTitle');
     if (step() === 'verify') return t('verifyTitle');
@@ -70,6 +121,12 @@ export function LoginPage() {
 
   const registration = () => step() === 'registerRequest' || step() === 'registerConfirm';
   const newPassword = () => step() === 'resetConfirm' || step() === 'registerConfirm';
+  const isCodeStep = () => step() === 'verify' || step() === 'resetConfirm' || step() === 'registerConfirm';
+  const isSendMailStep = () => step() === 'resetRequest' || step() === 'registerRequest';
+  const isSubmitBlockedByCooldown = () =>
+    (isSendMailStep() && resendRemaining() > 0) ||
+    lockRemaining() > 0 ||
+    rateLimitRemaining() > 0;
 
   function trackNewPassword(value: string) {
     setPasswordSize(new TextEncoder().encode(value).length);
@@ -99,6 +156,7 @@ export function LoginPage() {
           const id = await auth.login(identifier, password, language());
           if (id) {
             setChallenge(id);
+            startCodeTimers();
             changeStep('verify');
           }
           break;
@@ -106,16 +164,19 @@ export function LoginPage() {
         case 'verify':
           await auth.verify(challenge(), code);
           break;
-        case 'resetRequest':
-          await requestReset(identifier, language());
+        case 'resetRequest': {
+          const timing = await requestReset(identifier, language());
+          startCodeTimers(timing?.resend_after_seconds, timing?.expires_in_seconds);
           changeStep('resetConfirm');
           setStatus('resetSent');
           break;
+        }
         case 'registerRequest': {
           const address = String(data.get('email') ?? '').trim();
-          const id = await requestRegistration(address, language());
+          const result = await requestRegistration(address, language());
           setEmail(address);
-          setChallenge(id);
+          setChallenge(result.challenge_id);
+          startCodeTimers(result.resend_after_seconds, result.expires_in_seconds);
           changeStep('registerConfirm');
           break;
         }
@@ -138,6 +199,15 @@ export function LoginPage() {
         document.getElementById('new-password')?.focus();
         return;
       }
+      if (err instanceof ApiError) {
+        if (err.code === 'OTP_RECENTLY_SENT') {
+          startCooldown(setResendUntil, err.retryAfterSeconds ?? DEFAULT_RESEND_SECONDS);
+        } else if (err.code === 'OTP_LOCKED') {
+          startCooldown(setLockUntil, err.retryAfterSeconds ?? DEFAULT_LOCK_SECONDS);
+        } else if (err.status === 429 || err.code === 'AUTH_BUSY') {
+          startCooldown(setRateLimitUntil, err.retryAfterSeconds ?? 15);
+        }
+      }
       setError(err instanceof ApiError
         ? messages[err.code] ?? (err.isNetworkError ? 'networkError' : err.status === 429 ? 'rateLimited' : 'authError')
         : 'authError');
@@ -150,7 +220,16 @@ export function LoginPage() {
     : step() === 'verify' ? t('verifyDescription') : step() === 'resetRequest' ? t('resetGuide') :
     step() === 'registerRequest' ? t('registerGuide') : step() === 'registerConfirm' ? t('registerCodeGuide') : undefined;
   const submitLabel = () => {
-    if (submitting()) return t('working');
+    if (submitting()) return isSendMailStep() ? t('authSendingEmail') : t('working');
+    if (lockRemaining() > 0 && isCodeStep()) {
+      return t('authLockedCountdown', [formatCountdown(lockRemaining())]);
+    }
+    if (rateLimitRemaining() > 0) {
+      return t('authRateLimitCountdown', [formatCountdown(rateLimitRemaining())]);
+    }
+    if (isSendMailStep() && resendRemaining() > 0) {
+      return t('authSendCooldown', [formatCountdown(resendRemaining())]);
+    }
     switch (step()) {
       case 'signIn': return t('signIn');
       case 'verify': return t('verify');
@@ -159,6 +238,20 @@ export function LoginPage() {
       case 'registerRequest': return t('registerSend');
       case 'registerConfirm': return t('registerTitle');
     }
+  };
+  const liveAlertText = () => {
+    const code = error();
+    if (!code) return '';
+    if (code === 'lockedCode' && lockRemaining() > 0) {
+      return t('authLockedCountdown', [formatCountdown(lockRemaining())]);
+    }
+    if (code === 'recentCode' && resendRemaining() > 0) {
+      return t('authRecentCountdown', [formatCountdown(resendRemaining())]);
+    }
+    if (code === 'rateLimited' && rateLimitRemaining() > 0) {
+      return t('authRateLimitCountdown', [formatCountdown(rateLimitRemaining())]);
+    }
+    return t(code);
   };
 
   return (
@@ -175,12 +268,12 @@ export function LoginPage() {
             <p class="mt-1.5 text-sm text-[var(--color-text-muted)]">{description()}</p>
           </Show>
         </div>
-        <Show when={error()}>{(message) => (
-          <div role="alert" class="flex items-start gap-2 rounded-2xl bg-[var(--color-status-error-bg)] p-3 text-sm text-[var(--color-status-error-fg)]">
+        <Show when={error()}>
+          <div role="alert" class="flex items-start gap-2 rounded-2xl bg-[var(--color-status-error-bg)] p-3 text-sm tabular-nums text-[var(--color-status-error-fg)]">
             <AlertTriangleIcon class="mt-0.5 size-4 shrink-0" />
-            <span>{t(message())}</span>
+            <span>{liveAlertText()}</span>
           </div>
-        )}</Show>
+        </Show>
         <Show when={status()}>{(message) => (
           <p role="status" class="text-sm text-[var(--color-text-muted)]">{t(message())}</p>
         )}</Show>
@@ -210,11 +303,32 @@ export function LoginPage() {
             </div>
           </Show>
           <Show when={step() === 'verify' || newPassword()}>
-            <label class="flex flex-col gap-1.5 text-sm font-medium">
-              {t('code')}
-              <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}"
-                maxlength={6} required class="form-input text-center text-lg font-semibold tabular-nums tracking-[0.45em]" />
-            </label>
+            <div class="flex flex-col gap-1.5">
+              <label class="flex flex-col gap-1.5 text-sm font-medium">
+                {t('code')}
+                <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}"
+                  maxlength={6} required class="form-input text-center text-lg font-semibold tabular-nums tracking-[0.45em]" />
+              </label>
+              <Show when={codeExpiresUntil() > 0}>
+                <p
+                  role="status"
+                  class={`flex items-center gap-1.5 text-xs tabular-nums ${
+                    codeExpiryRemaining() === 0
+                      ? 'font-medium text-[var(--color-status-error-fg)]'
+                      : codeExpiryRemaining() < 60
+                        ? 'font-medium text-[var(--color-status-warn-fg)]'
+                        : 'text-[var(--color-text-muted)]'
+                  }`}
+                >
+                  <ClockIcon class="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {codeExpiryRemaining() > 0
+                      ? t('authCodeExpiresIn', [formatCountdown(codeExpiryRemaining())])
+                      : t('authCodeExpired')}
+                  </span>
+                </p>
+              </Show>
+            </div>
           </Show>
           <Switch>
             <Match when={step() === 'signIn'}>
@@ -225,7 +339,7 @@ export function LoginPage() {
                 error={passwordError() ? t(passwordSize() < 12 ? 'passwordTooShort' : 'passwordTooLong') : undefined} onInput={trackNewPassword} />
             </Match>
           </Switch>
-          <Button type="submit" variant="primary" disabled={submitting()} class="mt-1 min-h-12 w-full">{submitLabel()}</Button>
+          <Button type="submit" variant="primary" disabled={submitting() || isSubmitBlockedByCooldown()} class="mt-1 min-h-12 w-full tabular-nums">{submitLabel()}</Button>
         </form>
         <div class="mobile-control-row flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-glass-border)] pt-3">
           <Show when={registration()} fallback={
@@ -238,11 +352,15 @@ export function LoginPage() {
           }>
             <A href="/login" class="inline-flex min-h-10 items-center rounded-full px-3 text-sm font-semibold text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]">{t('backToSignIn')}</A>
             <Show when={step() === 'registerConfirm'}>
-              <Button size="sm" variant="ghost" disabled={submitting()} onClick={() => changeStep('registerRequest')}>{t('resendCode')}</Button>
+              <Button size="sm" variant="ghost" disabled={submitting() || resendRemaining() > 0} onClick={() => changeStep('registerRequest')} class="tabular-nums">
+                {resendRemaining() > 0 ? t('authResendIn', [formatCountdown(resendRemaining())]) : t('resendCode')}
+              </Button>
             </Show>
           </Show>
           <Show when={step() === 'resetConfirm'}>
-            <Button size="sm" variant="ghost" disabled={submitting()} onClick={() => changeStep('resetRequest')}>{t('resendCode')}</Button>
+            <Button size="sm" variant="ghost" disabled={submitting() || resendRemaining() > 0} onClick={() => changeStep('resetRequest')} class="tabular-nums">
+              {resendRemaining() > 0 ? t('authResendIn', [formatCountdown(resendRemaining())]) : t('resendCode')}
+            </Button>
           </Show>
         </div>
       </section>

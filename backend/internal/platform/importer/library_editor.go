@@ -162,27 +162,26 @@ func (m *Manager) UpdateTrackFile(ctx context.Context, relPath string, req ports
 		if _, ffErr := m.runner.LookPath("ffmpeg"); ffErr != nil {
 			return "", UnavailableError{Message: "ffmpeg is not available to update track metadata"}
 		}
-		stagedPath := filepath.Join(targetDir, "."+id+".edit"+ext)
-		defer func() { _ = os.Remove(stagedPath) }()
+		stageDir, stageCleanup, sErr := createStageDir(id)
+		if sErr != nil {
+			return "", fmt.Errorf("create staging directory: %w", sErr)
+		}
+		defer stageCleanup()
+		stagedPath := filepath.Join(stageDir, "edit"+ext)
 		ffArgs := buildFFmpegMetadataArgs(absPath, coverJPGPath, stagedPath, false, userMeta)
-		if _, ffErr := runOutputInDir(ctx, m.runner, targetDir, "ffmpeg", ffArgs...); ffErr != nil {
+		if _, ffErr := runOutputInDir(ctx, m.runner, stageDir, "ffmpeg", ffArgs...); ffErr != nil {
 			return "", fmt.Errorf("update track metadata: %w", ffErr)
 		}
-		if err := chmodPublicFile(stagedPath); err != nil {
-			return "", err
-		}
-		if err := os.Rename(stagedPath, finalPath); err != nil {
+		if err := moveFileAtomicSafe(stagedPath, finalPath); err != nil {
 			return "", fmt.Errorf("finalize updated track: %w", err)
 		}
-		_ = chmodPublicFile(finalPath)
 		if !strings.EqualFold(finalPath, absPath) {
 			_ = os.Remove(absPath)
 		}
 	} else if !strings.EqualFold(finalPath, absPath) {
-		if err := os.Rename(absPath, finalPath); err != nil {
+		if err := moveFileAtomicSafe(absPath, finalPath); err != nil {
 			return "", fmt.Errorf("move track file: %w", err)
 		}
-		_ = chmodPublicFile(finalPath)
 	}
 
 	if coverJPGPath != "" {

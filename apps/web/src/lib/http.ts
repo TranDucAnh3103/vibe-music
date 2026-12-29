@@ -2,6 +2,7 @@ export interface ApiErrorBody {
   readonly code: string;
   readonly message: string;
   readonly request_id?: string;
+  readonly retry_after_seconds?: number;
   readonly details?: readonly string[];
 }
 
@@ -9,6 +10,7 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId: string | undefined;
+  readonly retryAfterSeconds: number | undefined;
   readonly isNetworkError: boolean;
 
   constructor(options: {
@@ -16,6 +18,7 @@ export class ApiError extends Error {
     code: string;
     message: string;
     requestId?: string | undefined;
+    retryAfterSeconds?: number | undefined;
     isNetworkError?: boolean;
   }) {
     super(options.message);
@@ -23,8 +26,24 @@ export class ApiError extends Error {
     this.status = options.status;
     this.code = options.code;
     this.requestId = options.requestId;
+    this.retryAfterSeconds = options.retryAfterSeconds;
     this.isNetworkError = options.isNetworkError ?? false;
   }
+}
+
+function parseRetryAfterSeconds(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    return Number.isFinite(secs) && secs > 0 ? secs : undefined;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const secs = Math.ceil((dateMs - Date.now()) / 1000);
+    return secs > 0 ? secs : undefined;
+  }
+  return undefined;
 }
 
 export interface ApiResponse<T> {
@@ -114,12 +133,18 @@ export async function apiFetch<T>(
   }
 
   if (!response.ok && !allowed) {
+    const headerRetry = parseRetryAfterSeconds(response.headers.get('Retry-After'));
     if (isErrorEnvelope(parsed)) {
+      const bodyRetry =
+        typeof parsed.error.retry_after_seconds === 'number' && parsed.error.retry_after_seconds > 0
+          ? Math.ceil(parsed.error.retry_after_seconds)
+          : undefined;
       throw new ApiError({
         status: response.status,
         code: parsed.error.code,
         message: parsed.error.message,
         requestId: parsed.error.request_id ?? resolvedRequestId,
+        retryAfterSeconds: bodyRetry ?? headerRetry,
       });
     }
     throw new ApiError({
@@ -127,6 +152,7 @@ export async function apiFetch<T>(
       code: `HTTP_${response.status}`,
       message: `Request failed with HTTP ${response.status}.`,
       requestId: resolvedRequestId,
+      retryAfterSeconds: headerRetry,
     });
   }
 

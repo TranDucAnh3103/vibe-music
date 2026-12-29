@@ -18,6 +18,7 @@ import {
   fetchAlbumDetail,
   fetchAlbums,
   fetchArtists,
+  isSyntheticSingleAlbum,
   searchLibrary,
   type Album,
   type Artist,
@@ -356,12 +357,12 @@ export function SearchPage() {
     return {
       ...r,
       tracks: r.tracks.filter((t) => !musicData.isTrackDeleted(t.id, t.album_id)),
-      albums: r.albums.filter((al) => !musicData.isAlbumDeleted(al.id) && (!al.artist_id || !musicData.isArtistDeleted(al.artist_id))),
+      albums: r.albums.filter((al) => !isSyntheticSingleAlbum(al) && !musicData.isAlbumDeleted(al.id) && (!al.artist_id || !musicData.isArtistDeleted(al.artist_id))),
       artists: r.artists.filter((ar) => !musicData.isArtistDeleted(ar.id)),
     };
   });
   const visibleBrowseAlbums = () =>
-    browseAlbums().filter((al) => !musicData.isAlbumDeleted(al.id) && (!al.artist_id || !musicData.isArtistDeleted(al.artist_id)));
+    browseAlbums().filter((al) => !isSyntheticSingleAlbum(al) && !musicData.isAlbumDeleted(al.id) && (!al.artist_id || !musicData.isArtistDeleted(al.artist_id)));
   const visibleBrowseArtists = () =>
     browseArtists().filter((ar) => !musicData.isArtistDeleted(ar.id));
 

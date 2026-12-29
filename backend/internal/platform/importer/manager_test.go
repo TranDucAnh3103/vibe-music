@@ -17,8 +17,10 @@ import (
 )
 
 type fakeImportStore struct {
-	mu   sync.Mutex
-	jobs map[string]*ports.ImportJob
+	mu     sync.Mutex
+	jobs   map[string]*ports.ImportJob
+	order  []string
+	paused bool
 }
 
 func newFakeImportStore() *fakeImportStore {
@@ -28,6 +30,9 @@ func newFakeImportStore() *fakeImportStore {
 func (f *fakeImportStore) CreateJob(_ context.Context, j *ports.ImportJob) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if _, exists := f.jobs[j.ID]; !exists {
+		f.order = append(f.order, j.ID)
+	}
 	cp := *j
 	f.jobs[j.ID] = &cp
 	return nil
@@ -37,6 +42,9 @@ func (f *fakeImportStore) CreateJobs(_ context.Context, jobs []*ports.ImportJob)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, j := range jobs {
+		if _, exists := f.jobs[j.ID]; !exists {
+			f.order = append(f.order, j.ID)
+		}
 		cp := *j
 		f.jobs[j.ID] = &cp
 	}
@@ -82,7 +90,11 @@ func (f *fakeImportStore) CountPendingJobs(_ context.Context) (int, error) {
 func (f *fakeImportStore) NextQueuedJob(_ context.Context) (*ports.ImportJob, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, j := range f.jobs {
+	for _, id := range f.order {
+		j, ok := f.jobs[id]
+		if !ok {
+			continue
+		}
 		if j.SourceType == ports.ImportSourceYouTube && j.Status == ports.ImportStatusQueued {
 			cp := *j
 			return &cp, nil
@@ -218,6 +230,107 @@ func (f *fakeImportStore) DeleteCompletedJobs(_ context.Context, userID string) 
 		}
 	}
 	return removed, nil
+}
+
+func (f *fakeImportStore) RequeueJob(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if j, ok := f.jobs[id]; ok {
+		j.Status = ports.ImportStatusQueued
+		j.Progress = 0
+		j.ErrorMessage = ""
+	}
+	return nil
+}
+
+func (f *fakeImportStore) CancelJobs(_ context.Context, userID string, ids []string, allPending bool) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	var out []string
+	for id, j := range f.jobs {
+		if j.UserID != userID {
+			continue
+		}
+		if j.Status != ports.ImportStatusQueued && j.Status != ports.ImportStatusDownloading && j.Status != ports.ImportStatusConverting && j.Status != ports.ImportStatusScanning {
+			continue
+		}
+		if allPending {
+			j.Status = ports.ImportStatusCancelled
+			out = append(out, id)
+		} else if _, ok := set[id]; ok {
+			j.Status = ports.ImportStatusCancelled
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeImportStore) DeleteJobs(_ context.Context, userID string, ids []string, all bool) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	var out []string
+	for id, j := range f.jobs {
+		if j.UserID != userID {
+			continue
+		}
+		if all {
+			delete(f.jobs, id)
+			out = append(out, id)
+		} else if _, ok := set[id]; ok {
+			delete(f.jobs, id)
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeImportStore) RetryJobs(_ context.Context, userID string, ids []string, allFailed bool) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		set[id] = struct{}{}
+	}
+	var n int64
+	for id, j := range f.jobs {
+		if j.UserID != userID || j.SourceType != ports.ImportSourceYouTube {
+			continue
+		}
+		if j.Status != ports.ImportStatusFailed && j.Status != ports.ImportStatusCancelled {
+			continue
+		}
+		if allFailed {
+			j.Status = ports.ImportStatusQueued
+			j.Progress = 0
+			n++
+		} else if _, ok := set[id]; ok {
+			j.Status = ports.ImportStatusQueued
+			j.Progress = 0
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeImportStore) GetQueuePaused(_ context.Context) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.paused, nil
+}
+
+func (f *fakeImportStore) SetQueuePaused(_ context.Context, paused bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.paused = paused
+	return nil
 }
 
 type recordedCall struct {
@@ -524,12 +637,12 @@ func TestEnqueueYouTubeExpandsPlaylistAndProcessesQueue(t *testing.T) {
 		},
 		lines: []string{
 			"[download] 42.5% of 3.0MiB",
-			"[ExtractAudio] Destination: " + filepath.Join(dir, "Artist A", "Demo Mix", "Track A [vid1].mp3"),
-			filepath.Join(dir, "Artist A", "Demo Mix", "Track A [vid1].mp3"),
+			"[ExtractAudio] Destination: " + filepath.Join(dir, "Various Artists", "Demo Mix", "Track A [vid1].mp3"),
+			filepath.Join(dir, "Various Artists", "Demo Mix", "Track A [vid1].mp3"),
 		},
 	}
 	// Pre-create expected downloaded file so cover extraction runs.
-	audioDir := filepath.Join(dir, "Artist A", "Demo Mix")
+	audioDir := filepath.Join(dir, "Various Artists", "Demo Mix")
 	if err := os.MkdirAll(audioDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -553,8 +666,11 @@ func TestEnqueueYouTubeExpandsPlaylistAndProcessesQueue(t *testing.T) {
 	if expanded != 2 || len(jobs) != 2 {
 		t.Fatalf("expected 2 expanded jobs, got expanded=%d len=%d", expanded, len(jobs))
 	}
-	if jobs[0].TargetFolder != "Artist A/Demo Mix" {
-		t.Fatalf("expected organized TargetFolder, got %q", jobs[0].TargetFolder)
+	if jobs[0].TargetFolder != "Various Artists/Demo Mix" || jobs[1].TargetFolder != "Various Artists/Demo Mix" {
+		t.Fatalf("expected unified playlist TargetFolder Various Artists/Demo Mix, got %q and %q", jobs[0].TargetFolder, jobs[1].TargetFolder)
+	}
+	if jobs[0].Album != "Demo Mix" || jobs[1].Album != "Demo Mix" || jobs[0].AlbumArtist != "Various Artists" || jobs[1].AlbumArtist != "Various Artists" {
+		t.Fatalf("expected unified Album/AlbumArtist across playlist, got %+v and %+v", jobs[0], jobs[1])
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -582,7 +698,8 @@ func TestEnqueueYouTubeExpandsPlaylistAndProcessesQueue(t *testing.T) {
 				"--convert-thumbnails jpg",
 				"--embed-thumbnail",
 				"--embed-metadata",
-				"-P home:" + audioDir,
+				"-P home:",
+				"mypop-stage-",
 				"-P temp:",
 				"--postprocessor-args ExtractAudio+ffmpeg_o:-id3v2_version 3",
 				"--postprocessor-args Metadata+ffmpeg_o:-id3v2_version 3",
@@ -875,34 +992,20 @@ func TestImportUploadAndYouTubeEnforceQuota(t *testing.T) {
 	}
 }
 
-func TestApplyDefaultSingleAlbumRules(t *testing.T) {
-	single := applyDefaultSingleAlbum(audioMeta{Title: "Mine", Artist: "Astyles Music"}, false)
-	if single.Album != "Astyles Music" || single.AlbumArtist != "Astyles Music" {
-		t.Fatalf("expected standalone single grouped under artist, got %+v", single)
-	}
-	explicit := applyDefaultSingleAlbum(audioMeta{Title: "Mine", Artist: "Astyles Music", Album: "Custom EP"}, false)
-	if explicit.Album != "Custom EP" {
-		t.Fatalf("expected explicit album preserved, got %+v", explicit)
-	}
-	playlist := applyDefaultSingleAlbum(audioMeta{Title: "Mix", Artist: "DJ"}, true)
-	if playlist.Album != "" {
-		t.Fatalf("expected playlist left untouched, got %+v", playlist)
-	}
-}
-
-func TestYouTubeSingleVideosGroupByArtistAlbumAndRetag(t *testing.T) {
+func TestYouTubeSingleStaysStandaloneThenPromotesOnDuplicateArtist(t *testing.T) {
 	dir := t.TempDir()
 	store := newFakeImportStore()
-	currentProbe := []byte(`{"format":{"tags":{"title":"Mine","artist":"Astyles Music","date":"2017","genre":"Entertainment"}}}`)
-	currentFile := filepath.Join(dir, "Mine [yt1].mp3")
-	if err := os.WriteFile(currentFile, []byte("MP3-1"), 0o600); err != nil {
+	currentProbe := []byte(`{"format":{"tags":{"title":"Memories","artist":"Maroon 5","date":"2019","genre":"Pop"}}}`)
+	stageSource := filepath.Join(t.TempDir(), "Memories [yt1].mp3")
+	if err := os.WriteFile(stageSource, []byte("MP3-1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	var mu sync.Mutex
+	var watchedDirTempFiles []string
 	runner := &fakeRunner{
 		available: map[string]bool{"yt-dlp": true, "ffmpeg": true, "ffprobe": true, "node": true},
-		lines:     []string{currentFile},
+		lines:     []string{stageSource},
 		outputFn: func(name string, args []string) ([]byte, error) {
 			mu.Lock()
 			probe := currentProbe
@@ -912,6 +1015,11 @@ func TestYouTubeSingleVideosGroupByArtistAlbumAndRetag(t *testing.T) {
 			}
 			if name == "ffmpeg" && len(args) > 0 {
 				outPath := args[len(args)-1]
+				if strings.HasPrefix(outPath, dir) && strings.HasSuffix(strings.ToLower(outPath), ".mp3") {
+					mu.Lock()
+					watchedDirTempFiles = append(watchedDirTempFiles, outPath)
+					mu.Unlock()
+				}
 				return nil, os.WriteFile(outPath, []byte("RETAGGED"), 0o600)
 			}
 			return nil, nil
@@ -919,11 +1027,13 @@ func TestYouTubeSingleVideosGroupByArtistAlbumAndRetag(t *testing.T) {
 	}
 
 	mgr := NewManager(ManagerConfig{
-		Store:     store,
-		ImportDir: dir,
-		Runner:    runner,
+		Store:        store,
+		MusicRootDir: dir,
+		ImportDir:    dir,
+		Runner:       runner,
 	})
 
+	// 1) First single by Maroon 5: NO other track by Maroon 5 exists -> NO album, lives in Singles/
 	jobs1, _, err := mgr.EnqueueYouTube(context.Background(), ports.ImportYouTubeRequest{
 		UserID: "u1",
 		URLs:   []string{"https://www.youtube.com/watch?v=yt1"},
@@ -938,21 +1048,29 @@ func TestYouTubeSingleVideosGroupByArtistAlbumAndRetag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got1.Album != "Astyles Music" || got1.AlbumArtist != "Astyles Music" {
-		t.Fatalf("expected single #1 album=Astyles Music, got album=%q album_artist=%q", got1.Album, got1.AlbumArtist)
+	if got1.Album != "" || got1.AlbumArtist != "" {
+		t.Fatalf("expected standalone single #1 to have NO album, got album=%q album_artist=%q", got1.Album, got1.AlbumArtist)
 	}
-	if got1.TargetFolder != "Astyles Music/Astyles Music" {
-		t.Fatalf("expected single #1 folder Astyles Music/Astyles Music, got %q", got1.TargetFolder)
+	if got1.TargetFolder != "Singles" {
+		t.Fatalf("expected standalone single #1 in Singles, got %q", got1.TargetFolder)
 	}
 
-	// Second single by same artist must land in the exact same album & folder.
-	secondFile := filepath.Join(dir, "Second [yt2].mp3")
-	if err := os.WriteFile(secondFile, []byte("MP3-2"), 0o600); err != nil {
+	// Ensure NO ffmpeg temp .mp3 was ever written inside Gonic-watched dir!
+	mu.Lock()
+	leaked := append([]string(nil), watchedDirTempFiles...)
+	mu.Unlock()
+	if len(leaked) > 0 {
+		t.Fatalf("temp .mp3 files MUST NOT be written inside watched importDir, got: %v", leaked)
+	}
+
+	// 2) Second single by same artist (Maroon 5): MUST auto-create Maroon 5 album AND promote #1 into it!
+	secondStage := filepath.Join(t.TempDir(), "Sugar [yt2].mp3")
+	if err := os.WriteFile(secondStage, []byte("MP3-2"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
-	currentProbe = []byte(`{"format":{"tags":{"title":"Second","artist":"Astyles Music","date":"2018"}}}`)
-	runner.lines = []string{secondFile}
+	currentProbe = []byte(`{"format":{"tags":{"title":"Sugar","artist":"Maroon 5","date":"2015"}}}`)
+	runner.lines = []string{secondStage}
 	mu.Unlock()
 
 	jobs2, _, err := mgr.EnqueueYouTube(context.Background(), ports.ImportYouTubeRequest{
@@ -969,25 +1087,275 @@ func TestYouTubeSingleVideosGroupByArtistAlbumAndRetag(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got2.Album != got1.Album || got2.TargetFolder != got1.TargetFolder {
-		t.Fatalf("expected second single grouped into %q (%q), got %q (%q)", got1.Album, got1.TargetFolder, got2.Album, got2.TargetFolder)
+	if got2.Album != "Maroon 5" || got2.AlbumArtist != "Maroon 5" || got2.TargetFolder != "Maroon 5/Maroon 5" {
+		t.Fatalf("expected single #2 grouped into Maroon 5/Maroon 5, got album=%q artist=%q folder=%q", got2.Album, got2.AlbumArtist, got2.TargetFolder)
 	}
-
-	// Verify ffmpeg wrote ID3 album & album_artist tags via stream-copy.
+	// Verify single #1 was also promoted into Maroon 5/Maroon 5!
+	got1After, err := store.GetJob(context.Background(), "u1", jobs1[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1After.Album != "Maroon 5" || got1After.TargetFolder != "Maroon 5/Maroon 5" {
+		t.Fatalf("expected single #1 promoted into Maroon 5/Maroon 5, got album=%q folder=%q", got1After.Album, got1After.TargetFolder)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, filepath.FromSlash(got1After.OutputPath))); statErr != nil {
+		t.Fatalf("expected promoted single #1 file to exist at %q: %v", got1After.OutputPath, statErr)
+	}
+	// Verify yt-dlp downloaded outside watched dir!
 	runner.mu.Lock()
+	sc := append([]recordedCall(nil), runner.streamCalls...)
 	oc := append([]recordedCall(nil), runner.outputCalls...)
 	runner.mu.Unlock()
+	if len(sc) > 0 && strings.Contains(strings.Join(sc[0].args, " "), "home:"+dir) {
+		t.Fatalf("expected yt-dlp -P home outside watched importDir %q, got args: %v", dir, sc[0].args)
+	}
+	// Verify ffmpeg wrote ID3 album=Maroon 5 & album_artist=Maroon 5!
 	retagFound := false
 	for _, c := range oc {
 		if c.name == "ffmpeg" && slices.Contains(c.args, "copy") {
 			joined := strings.Join(c.args, " ")
-			if strings.Contains(joined, "album=Astyles Music") && strings.Contains(joined, "album_artist=Astyles Music") {
+			if strings.Contains(joined, "album=Maroon 5") && strings.Contains(joined, "album_artist=Maroon 5") {
 				retagFound = true
 				break
 			}
 		}
 	}
 	if !retagFound {
-		t.Fatalf("expected ffmpeg stream-copy retag with album=Astyles Music, got %+v", oc)
+		t.Fatalf("expected ffmpeg stream-copy retag with album=Maroon 5, got %+v", oc)
+	}
+}
+
+func TestIsMixPlaylistURLAndDedupeAndSharedAlbum(t *testing.T) {
+	if !isMixPlaylistURL("https://www.youtube.com/watch?v=abc&list=RDabc&start_radio=1") {
+		t.Fatal("expected RD start_radio link to be detected as mix")
+	}
+	if !isMixPlaylistURL("https://www.youtube.com/watch?v=abc&list=RDMM") {
+		t.Fatal("expected RDMM link to be detected as mix")
+	}
+	if isMixPlaylistURL("https://www.youtube.com/playlist?list=PL1234567890") {
+		t.Fatal("expected saved PL playlist NOT to be detected as mix")
+	}
+
+	deduped := dedupeYouTubeURLs([]string{
+		"# comment",
+		"",
+		"https://www.youtube.com/watch?v=abc123&t=12s",
+		"https://youtu.be/abc123",
+		"https://www.youtube.com/watch?v=xyz789",
+	})
+	if len(deduped) != 2 {
+		t.Fatalf("expected 2 unique URLs, got %d: %v", len(deduped), deduped)
+	}
+
+	album, albumArtist := resolvePlaylistAlbumMeta("Chill Night", "", "", audioMeta{Artist: "Wrong First Uploader"})
+	if album != "Chill Night" || albumArtist != "Various Artists" {
+		t.Fatalf("unexpected shared playlist album meta: album=%q albumArtist=%q", album, albumArtist)
+	}
+	album2, albumArtist2 := resolvePlaylistAlbumMeta("Chill Night", "Artist A", "", audioMeta{Album: "My Mix Tape"})
+	if album2 != "My Mix Tape" || albumArtist2 != "Artist A" {
+		t.Fatalf("unexpected overridden playlist album meta: album=%q albumArtist=%q", album2, albumArtist2)
+	}
+	album3, albumArtist3 := resolvePlaylistAlbumMeta("", "", "Other music", audioMeta{})
+	if album3 != "Other music" || albumArtist3 != "Various Artists" {
+		t.Fatalf("expected folder fallback for playlist album meta, got album=%q albumArtist=%q", album3, albumArtist3)
+	}
+}
+
+func TestProbeYouTubeCapsMixAt20AndExtractsSavedPlaylistEntries(t *testing.T) {
+	var seenArgs []string
+	var rawMixEntries strings.Builder
+	rawMixEntries.WriteString(`{"_type":"playlist","title":"Mix - Test","entries":[`)
+	for i := 0; i < 25; i++ {
+		if i > 0 {
+			rawMixEntries.WriteString(",")
+		}
+		rawMixEntries.WriteString(`{"id":"vid`)
+		rawMixEntries.WriteString(string(rune('a' + (i % 26))))
+		rawMixEntries.WriteString(string(rune('0' + (i / 10))))
+		rawMixEntries.WriteString(`","title":"Song `)
+		rawMixEntries.WriteString(string(rune('A' + (i % 26))))
+		rawMixEntries.WriteString(`","uploader":"Uploader `)
+		rawMixEntries.WriteString(string(rune('A' + (i % 3))))
+		rawMixEntries.WriteString(`"}`)
+	}
+	rawMixEntries.WriteString(`]}`)
+
+	runner := &fakeRunner{
+		available: map[string]bool{"yt-dlp": true},
+		outputFn: func(name string, args []string) ([]byte, error) {
+			if name == "yt-dlp" {
+				seenArgs = append([]string(nil), args...)
+				return []byte(rawMixEntries.String()), nil
+			}
+			return nil, nil
+		},
+	}
+	mgr := NewManager(ManagerConfig{Store: newFakeImportStore(), ImportDir: t.TempDir(), Runner: runner})
+	res, err := mgr.ProbeYouTube(context.Background(), "https://www.youtube.com/watch?v=v1&list=RDv1&start_radio=1")
+	if err != nil {
+		t.Fatalf("ProbeYouTube mix failed: %v", err)
+	}
+	joinedArgs := strings.Join(seenArgs, " ")
+	if !strings.Contains(joinedArgs, "--playlist-end 20") {
+		t.Fatalf("expected mix probe to pass --playlist-end 20, got: %s", joinedArgs)
+	}
+	if !res.IsMix || !res.Truncated || res.MaxApplied != 20 {
+		t.Fatalf("unexpected mix flags: %+v", res)
+	}
+	if len(res.Entries) != 20 {
+		t.Fatalf("expected 20 mix entries, got %d", len(res.Entries))
+	}
+	if res.Album != "Mix - Test" || res.AlbumArtist != "Various Artists" {
+		t.Fatalf("expected unified playlist album/artist, got album=%q albumArtist=%q", res.Album, res.AlbumArtist)
+	}
+
+	// Saved playlist should NOT cap at 20 or 50 during probe.
+	resSaved, err := mgr.ProbeYouTube(context.Background(), "https://www.youtube.com/playlist?list=PLsaved123")
+	if err != nil {
+		t.Fatalf("ProbeYouTube saved playlist failed: %v", err)
+	}
+	joinedSaved := strings.Join(seenArgs, " ")
+	if !strings.Contains(joinedSaved, "--playlist-end 2000") {
+		t.Fatalf("expected saved playlist probe to pass --playlist-end 2000, got: %s", joinedSaved)
+	}
+	if resSaved.IsMix || len(resSaved.Entries) != 25 {
+		t.Fatalf("expected 25 saved playlist entries (is_mix=false), got is_mix=%v count=%d", resSaved.IsMix, len(resSaved.Entries))
+	}
+}
+
+func TestPlaylistTracksKeepPerTrackChannelArtistAndSingleAlbum(t *testing.T) {
+	dir := t.TempDir()
+	stageBase := t.TempDir()
+	store := newFakeImportStore()
+
+	// Create fake downloaded audio + companion yt-dlp .info.json proving channel takes precedence.
+	songPath := filepath.Join(stageBase, "Fly Away [cMg8KaMdDYo].mp3")
+	if err := os.WriteFile(songPath, []byte("MP3-DATA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(stageBase, "Fly Away [cMg8KaMdDYo].info.json"),
+		[]byte(`{"title":"TheFatRat - Fly Away feat. Anjulie","channel":"TheFatRat","uploader":"TheFatRat","artist":"Wrong Embedded Artist"}`),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var ffmpegCalls [][]string
+	runner := &fakeRunner{
+		available: map[string]bool{"yt-dlp": true, "ffmpeg": true, "ffprobe": true, "node": true},
+		lines:     []string{songPath},
+		outputFn: func(name string, args []string) ([]byte, error) {
+			if name == "yt-dlp" {
+				return []byte(`{"title":"Other music","entries":[
+					{"id":"cMg8KaMdDYo","title":"Fly Away","channel":"TheFatRat"},
+					{"id":"K_7To_y9IAM","title":"","channel":""},
+					{"id":"vu001","title":"Lạ Lùng","uploader":"Vũ Official"}
+				]}`), nil
+			}
+			if name == "ffprobe" {
+				return []byte(`{"format":{"tags":{"title":"Fly Away","artist":"Nightcore Venyx","album":"Mix Wrong"}}}`), nil
+			}
+			if name == "ffmpeg" {
+				mu.Lock()
+				ffmpegCalls = append(ffmpegCalls, append([]string(nil), args...))
+				mu.Unlock()
+				outPath := args[len(args)-1]
+				return nil, os.WriteFile(outPath, []byte("RETAGGED"), 0o600)
+			}
+			return nil, nil
+		},
+	}
+
+	mgr := NewManager(ManagerConfig{Store: store, MusicRootDir: dir, ImportDir: dir, Runner: runner})
+	// Even if a caller passes a leaked playlist-level Artist ("Nightcore Venyx"),
+	// every track MUST keep its own channel artist and land in ONE folder: Various Artists/Other music.
+	jobs, expanded, err := mgr.EnqueueYouTube(context.Background(), ports.ImportYouTubeRequest{
+		UserID: "u1",
+		URLs:   []string{"https://www.youtube.com/playlist?list=PLother"},
+		Artist: "Nightcore Venyx",
+	})
+	if err != nil || expanded != 3 || len(jobs) != 3 {
+		t.Fatalf("EnqueueYouTube playlist failed: err=%v expanded=%d len=%d", err, expanded, len(jobs))
+	}
+	for i, j := range jobs {
+		if j.TargetFolder != "Various Artists/Other music" {
+			t.Fatalf("job[%d] expected unified folder Various Artists/Other music, got %q", i, j.TargetFolder)
+		}
+		if j.Album != "Other music" || j.AlbumArtist != "Various Artists" {
+			t.Fatalf("job[%d] expected album=Other music album_artist=Various Artists, got %+v", i, j)
+		}
+	}
+	if jobs[0].Artist != "TheFatRat" || jobs[1].Artist != "" || jobs[2].Artist != "Vũ Official" {
+		t.Fatalf("expected per-track channel artists (TheFatRat, '', Vũ Official), got %q, %q, %q", jobs[0].Artist, jobs[1].Artist, jobs[2].Artist)
+	}
+
+	// Process job 0 and verify ffmpeg re-tags artist=TheFatRat (NOT Nightcore Venyx / Various Artists)
+	// alongside album=Other music and album_artist=Various Artists.
+	if !mgr.processOne(context.Background()) {
+		t.Fatal("expected processOne to complete job 0")
+	}
+	got0, _ := store.GetJob(context.Background(), "u1", jobs[0].ID)
+	if got0.Artist != "TheFatRat" || got0.Album != "Other music" || got0.AlbumArtist != "Various Artists" {
+		t.Fatalf("processed job 0 metadata mismatch: %+v", got0)
+	}
+	if !strings.HasPrefix(got0.OutputPath, "Various Artists/Other music/") {
+		t.Fatalf("expected output inside Various Artists/Other music/, got %q", got0.OutputPath)
+	}
+
+	mu.Lock()
+	calls := append([][]string(nil), ffmpegCalls...)
+	mu.Unlock()
+	found := false
+	for _, args := range calls {
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "artist=TheFatRat") &&
+			strings.Contains(joined, "album=Other music") &&
+			strings.Contains(joined, "album_artist=Various Artists") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected ffmpeg retag with artist=TheFatRat, album=Other music, album_artist=Various Artists; got %v", calls)
+	}
+}
+
+func TestQueuePauseAndBulkOperationsRespectOwnership(t *testing.T) {
+	dir := t.TempDir()
+	store := newFakeImportStore()
+	runner := &fakeRunner{available: map[string]bool{"yt-dlp": true}}
+	mgr := NewManager(ManagerConfig{Store: store, ImportDir: dir, Runner: runner})
+
+	_ = store.CreateJobs(context.Background(), []*ports.ImportJob{
+		{ID: "j1", UserID: "u1", SourceType: ports.ImportSourceYouTube, Status: ports.ImportStatusQueued},
+		{ID: "j2", UserID: "u1", SourceType: ports.ImportSourceYouTube, Status: ports.ImportStatusFailed},
+		{ID: "j3", UserID: "u2", SourceType: ports.ImportSourceYouTube, Status: ports.ImportStatusQueued},
+	})
+
+	if err := mgr.SetQueuePaused(context.Background(), true); err != nil {
+		t.Fatalf("SetQueuePaused(true): %v", err)
+	}
+	_, sum, _ := mgr.ListJobs(context.Background(), "u1", 10)
+	if !sum.Paused {
+		t.Fatal("expected summary.Paused=true")
+	}
+	if mgr.processOne(context.Background()) {
+		t.Fatal("expected processOne to return false while queue is paused")
+	}
+
+	if cancelled, err := mgr.CancelJobs(context.Background(), "u1", nil, true); err != nil || cancelled != 1 {
+		t.Fatalf("expected 1 cancelled job for u1, got %d err=%v", cancelled, err)
+	}
+	if retried, err := mgr.RetryJobs(context.Background(), "u1", []string{"j1", "j2"}, false); err != nil || retried != 2 {
+		t.Fatalf("expected 2 retried jobs for u1, got %d err=%v", retried, err)
+	}
+	if deleted, err := mgr.DeleteJobs(context.Background(), "u1", nil, true); err != nil || deleted != 2 {
+		t.Fatalf("expected 2 deleted jobs for u1, got %d err=%v", deleted, err)
+	}
+	// u2's job MUST remain untouched.
+	if _, err := store.GetJob(context.Background(), "u2", "j3"); err != nil {
+		t.Fatalf("expected u2's job untouched, got %v", err)
 	}
 }

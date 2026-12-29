@@ -401,3 +401,124 @@ func (h *ImportHandlers) HandleClearCompleted(w http.ResponseWriter, r *http.Req
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"removed": removed})
 }
+
+type setQueuePausedBody struct {
+	Paused bool `json:"paused"`
+}
+
+// HandleSetQueuePaused handles POST /api/v1/imports/queue/pause.
+func (h *ImportHandlers) HandleSetQueuePaused(w http.ResponseWriter, r *http.Request) {
+	if _, ok := identity.PrincipalFromContext(r.Context()); !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		return
+	}
+	var req setQueuePausedBody
+	if err := decodeStrictJSON(r, &req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid request body")
+		return
+	}
+	if err := h.svc.SetQueuePaused(r.Context(), req.Paused); err != nil {
+		h.mapErr(w, r, "set_queue_paused", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]bool{"paused": req.Paused})
+}
+
+type bulkCancelBody struct {
+	IDs        []string `json:"ids"`
+	AllPending bool     `json:"all_pending"`
+}
+
+// HandleBulkCancel handles POST /api/v1/imports/bulk/cancel.
+func (h *ImportHandlers) HandleBulkCancel(w http.ResponseWriter, r *http.Request) {
+	principal, ok := identity.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		return
+	}
+	var req bulkCancelBody
+	if err := decodeStrictJSON(r, &req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid request body")
+		return
+	}
+	if !req.AllPending && len(req.IDs) == 0 {
+		WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "provide at least one job id or set all_pending")
+		return
+	}
+	if len(req.IDs) > 200 {
+		WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "maximum 200 job ids per request")
+		return
+	}
+	cancelled, err := h.svc.CancelJobs(r.Context(), principal.UserID, req.IDs, req.AllPending)
+	if err != nil {
+		h.mapErr(w, r, "bulk_cancel_imports", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]int64{"cancelled": cancelled})
+}
+
+type bulkDeleteBody struct {
+	IDs []string `json:"ids"`
+	All bool     `json:"all"`
+}
+
+// HandleBulkDelete handles POST /api/v1/imports/bulk/delete.
+func (h *ImportHandlers) HandleBulkDelete(w http.ResponseWriter, r *http.Request) {
+	principal, ok := identity.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		return
+	}
+	var req bulkDeleteBody
+	if err := decodeStrictJSON(r, &req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid request body")
+		return
+	}
+	if !req.All && len(req.IDs) == 0 {
+		WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "provide at least one job id or set all")
+		return
+	}
+	if len(req.IDs) > 200 {
+		WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "maximum 200 job ids per request")
+		return
+	}
+	removed, err := h.svc.DeleteJobs(r.Context(), principal.UserID, req.IDs, req.All)
+	if err != nil {
+		h.mapErr(w, r, "bulk_delete_imports", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]int64{"removed": removed})
+}
+
+type bulkRetryBody struct {
+	IDs       []string `json:"ids"`
+	AllFailed bool     `json:"all_failed"`
+}
+
+// HandleBulkRetry handles POST /api/v1/imports/bulk/retry.
+func (h *ImportHandlers) HandleBulkRetry(w http.ResponseWriter, r *http.Request) {
+	principal, ok := identity.PrincipalFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		return
+	}
+	var req bulkRetryBody
+	if err := decodeStrictJSON(r, &req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid request body")
+		return
+	}
+	if !req.AllFailed && len(req.IDs) == 0 {
+		WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "provide at least one job id or set all_failed")
+		return
+	}
+	if len(req.IDs) > 200 {
+		WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "maximum 200 job ids per request")
+		return
+	}
+	retried, err := h.svc.RetryJobs(r.Context(), principal.UserID, req.IDs, req.AllFailed)
+	if err != nil {
+		h.mapErr(w, r, "bulk_retry_imports", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]int64{"retried": retried})
+}

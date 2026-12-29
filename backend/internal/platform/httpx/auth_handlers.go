@@ -65,8 +65,7 @@ func (h *AuthHandlers) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, identity.ErrCodeLocked), errors.Is(err, identity.ErrCodeRecentlySent), errors.Is(err, identity.ErrMailUnavailable):
 			h.writeEmailAuthError(w, r, err)
 		case errors.Is(err, identity.ErrHasherBusy):
-			w.Header().Set("Retry-After", "2")
-			WriteError(w, r, http.StatusServiceUnavailable, "AUTH_BUSY", "authentication service busy; retry shortly")
+			WriteErrorWithRetry(w, r, http.StatusServiceUnavailable, "AUTH_BUSY", "authentication service busy; retry shortly", 2)
 		case errors.Is(err, identity.ErrInvalidCredentials):
 			WriteError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "invalid username or password")
 		default:
@@ -82,7 +81,11 @@ func (h *AuthHandlers) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if challenge != "" {
-		WriteJSON(w, http.StatusAccepted, map[string]string{"challenge_id": challenge})
+		WriteJSON(w, http.StatusAccepted, map[string]any{
+			"challenge_id":         challenge,
+			"resend_after_seconds": int(identity.CodeResendInterval.Seconds()),
+			"expires_in_seconds":   int(identity.CodeTTL.Seconds()),
+		})
 		return
 	}
 	h.writeSession(w, res)

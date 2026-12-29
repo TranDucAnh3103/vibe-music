@@ -67,6 +67,11 @@ export function coverArtUrl(coverArtId: string | undefined, size = 300): string 
   return `/api/v1/library/cover/${encodeURIComponent(coverArtId)}?size=${size}`;
 }
 
+export function isSyntheticSingleAlbum(album: Pick<Album, 'name'>): boolean {
+  const low = album.name.trim().toLowerCase();
+  return low === '' || low === 'unknown album' || low === 'singles';
+}
+
 export function streamTrackUrl(trackId: string, quality: 'original' | 'saver' = 'original'): string {
   return `/api/v1/stream/${encodeURIComponent(trackId)}${quality === 'saver' ? '?quality=saver' : ''}`;
 }

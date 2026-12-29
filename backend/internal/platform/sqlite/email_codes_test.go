@@ -50,13 +50,21 @@ func TestEmailCodeLockSurvivesReissueAndConsumesOnce(t *testing.T) {
 	mustMatch(issue("first", now), nil)
 	mustMatch(verify("first", now, false, ""), identity.ErrCodeInvalid)
 	mustMatch(verify("first", now, false, ""), identity.ErrCodeInvalid)
-	mustMatch(issue("too-soon", now), identity.ErrCodeRecentlySent)
+	soonErr := issue("too-soon", now.Add(15*time.Second))
+	mustMatch(soonErr, identity.ErrCodeRecentlySent)
+	if wait := identity.RetryAfterSeconds(soonErr, 0); wait != 45 {
+		t.Fatalf("expected remaining resend cooldown 45s, got %ds", wait)
+	}
 	next := now.Add(identity.CodeResendInterval)
 	mustMatch(issue("second", next), nil)
 	mustMatch(verify("first", next, true, "stale"), identity.ErrCodeInvalid)
 	mustMatch(verify("second", next, false, ""), identity.ErrCodeLocked)
 	mustMatch(verify("second", next, true, "locked"), identity.ErrCodeLocked)
-	mustMatch(issue("early", next.Add(identity.CodeLockDuration-time.Second)), identity.ErrCodeLocked)
+	lockErr := issue("early", next.Add(identity.CodeLockDuration-time.Second))
+	mustMatch(lockErr, identity.ErrCodeLocked)
+	if wait := identity.RetryAfterSeconds(lockErr, 0); wait != 1 {
+		t.Fatalf("expected remaining lock cooldown 1s, got %ds", wait)
+	}
 	unlocked := next.Add(identity.CodeLockDuration)
 	mustMatch(issue("third", unlocked), nil)
 	mustMatch(verify("third", unlocked, true, "verified"), nil)

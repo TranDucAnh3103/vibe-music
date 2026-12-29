@@ -60,6 +60,26 @@ type StorageFileList struct {
 	Truncated  bool               `json:"truncated"`
 }
 
+// StorageBrowseQuery scopes an admin file listing to a folder or its filtered descendants.
+type StorageBrowseQuery struct {
+	Folder string
+	Search string
+	Kind   string
+	Offset int
+}
+
+type StorageBrowseEntry struct {
+	StorageFileEntry
+	Directory bool   `json:"directory"`
+	Kind      string `json:"kind"`
+}
+
+type StorageBrowsePage struct {
+	Entries []StorageBrowseEntry `json:"entries"`
+	Total   int                  `json:"total"`
+	HasMore bool                 `json:"has_more"`
+}
+
 // StorageDeleteResult summarizes a targeted multi-file force deletion and DB orphan cleanup.
 type StorageDeleteResult struct {
 	DeletedFiles      int            `json:"deleted_files"`
@@ -68,6 +88,7 @@ type StorageDeleteResult struct {
 	CleanedTracks     int            `json:"cleaned_tracks"`
 	CleanedImportJobs int64          `json:"cleaned_import_jobs"`
 	DeletedPaths      []string       `json:"deleted_paths"`
+	DeletedTrackIDs   []string       `json:"deleted_track_ids"`
 	Errors            []string       `json:"errors"`
 	Status            *StorageStatus `json:"status"`
 }

@@ -44,6 +44,15 @@ export interface ImportMetadataOptions {
   organize?: boolean | undefined;
 }
 
+export interface YouTubeProbeEntry {
+  id: string;
+  url: string;
+  title: string;
+  artist?: string;
+  duration_sec?: number;
+  thumbnail_url?: string;
+}
+
 export interface YouTubeProbeResult {
   title: string;
   artist: string;
@@ -54,7 +63,11 @@ export interface YouTubeProbeResult {
   duration_sec: number;
   thumbnail_url: string;
   is_playlist: boolean;
+  is_mix?: boolean;
   entry_count: number;
+  max_applied?: number;
+  truncated?: boolean;
+  entries?: YouTubeProbeEntry[];
 }
 
 export interface ImportQueueSummary {
@@ -63,6 +76,7 @@ export interface ImportQueueSummary {
   active: number;
   completed: number;
   failed: number;
+  paused?: boolean;
   queue_limit?: number;
   queue_used?: number;
 }
@@ -189,6 +203,51 @@ export async function clearCompletedImports(csrfToken: string): Promise<number> 
     csrfToken,
   });
   return res.removed;
+}
+
+export async function setImportQueuePaused(paused: boolean, csrfToken: string): Promise<boolean> {
+  const res = await apiJson<{ paused: boolean }>('/api/v1/imports/queue/pause', {
+    method: 'POST',
+    body: { paused },
+    csrfToken,
+  });
+  return res.paused;
+}
+
+export async function bulkCancelImports(
+  params: { ids?: string[]; all_pending?: boolean },
+  csrfToken: string,
+): Promise<number> {
+  const res = await apiJson<{ cancelled: number }>('/api/v1/imports/bulk/cancel', {
+    method: 'POST',
+    body: { ids: params.ids ?? [], all_pending: Boolean(params.all_pending) },
+    csrfToken,
+  });
+  return res.cancelled;
+}
+
+export async function bulkDeleteImports(
+  params: { ids?: string[]; all?: boolean },
+  csrfToken: string,
+): Promise<number> {
+  const res = await apiJson<{ removed: number }>('/api/v1/imports/bulk/delete', {
+    method: 'POST',
+    body: { ids: params.ids ?? [], all: Boolean(params.all) },
+    csrfToken,
+  });
+  return res.removed;
+}
+
+export async function bulkRetryImports(
+  params: { ids?: string[]; all_failed?: boolean },
+  csrfToken: string,
+): Promise<number> {
+  const res = await apiJson<{ retried: number }>('/api/v1/imports/bulk/retry', {
+    method: 'POST',
+    body: { ids: params.ids ?? [], all_failed: Boolean(params.all_failed) },
+    csrfToken,
+  });
+  return res.retried;
 }
 
 /**

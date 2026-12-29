@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -27,10 +28,12 @@ import (
 )
 
 const (
-	defaultMaxUploadBytes int64 = 64 << 20 // 64 MiB
-	maxYouTubeURLsBatch         = ports.MaxPendingImports
-	maxPlaylistExpand           = ports.MaxPendingImports
-	scanDebounceDuration        = 2 * time.Second
+	defaultMaxUploadBytes  int64 = 64 << 20 // 64 MiB
+	maxYouTubeURLsBatch          = ports.MaxPendingImports
+	maxPlaylistExpand            = ports.MaxPendingImports
+	maxMixExpand                 = 20
+	maxSavedPlaylistExpand       = 2000
+	scanDebounceDuration         = 2 * time.Second
 )
 
 var allowedAudioExts = map[string]struct{}{
@@ -202,11 +205,13 @@ type Manager struct {
 	runner         CommandRunner
 
 	wakeCh chan struct{}
+	paused atomic.Bool
 
-	mu           sync.Mutex
-	activeCancel map[string]context.CancelFunc
-	jobOpts      map[string]youtubeJobOpts
-	scanTimer    *time.Timer
+	mu             sync.Mutex
+	activeCancel   map[string]context.CancelFunc
+	pauseRequested map[string]bool
+	jobOpts        map[string]youtubeJobOpts
+	scanTimer      *time.Timer
 }
 
 // NewManager creates an import Manager instance.
@@ -230,6 +235,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		runner:         runner,
 		wakeCh:         make(chan struct{}, 1),
 		activeCancel:   make(map[string]context.CancelFunc),
+		pauseRequested: make(map[string]bool),
 		jobOpts:        make(map[string]youtubeJobOpts),
 	}
 }
@@ -279,6 +285,13 @@ func (m *Manager) Capabilities() ports.ImportCapabilities {
 func (m *Manager) Start(ctx context.Context, wg *sync.WaitGroup) {
 	if err := m.store.ResetStaleActiveJobs(ctx, "interrupted by server restart"); err != nil && m.log != nil {
 		m.log.Warn("failed to reset stale import jobs", slog.String("error", err.Error()))
+	}
+	if paused, err := m.store.GetQueuePaused(ctx); err != nil {
+		if m.log != nil {
+			m.log.Warn("failed to load import queue pause state", slog.String("error", err.Error()))
+		}
+	} else {
+		m.paused.Store(paused)
 	}
 	wg.Add(1)
 	go func() {
@@ -351,7 +364,12 @@ func (m *Manager) ListJobs(ctx context.Context, userID string, limit int) ([]por
 	if err != nil {
 		return nil, ports.ImportQueueSummary{}, err
 	}
-	sum := ports.ImportQueueSummary{Total: len(jobs), QueueLimit: ports.MaxPendingImports, QueueUsed: used}
+	sum := ports.ImportQueueSummary{
+		Total:      len(jobs),
+		Paused:     m.paused.Load(),
+		QueueLimit: ports.MaxPendingImports,
+		QueueUsed:  used,
+	}
 	for _, j := range jobs {
 		switch j.Status {
 		case ports.ImportStatusQueued:
@@ -396,6 +414,27 @@ func isPlaylistCandidate(rawURL string) bool {
 		return false
 	}
 	return strings.Contains(strings.ToLower(u.Path), "/playlist") || u.Query().Get("list") != ""
+}
+
+func isMixPlaylistURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	q := u.Query()
+	if strings.TrimSpace(q.Get("start_radio")) == "1" {
+		return true
+	}
+	listID := strings.ToUpper(strings.TrimSpace(q.Get("list")))
+	if listID == "" {
+		return false
+	}
+	for _, prefix := range []string{"RD", "UL", "PU"} {
+		if strings.HasPrefix(listID, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // ImportUpload saves a streamed audio file into the configured import directory,
@@ -501,11 +540,17 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		return nil, err
 	}
 
-	// Stage inside importDir so final os.Rename is always on the same filesystem.
-	tmpPath := filepath.Join(importDir, "."+id+".upload"+ext)
-	defer func() { _ = os.Remove(tmpPath) }()
+	// Stage uploads strictly outside MUSIC_ROOT_DIR so Gonic's watcher never
+	// indexes half-written or temporary .mp3 files.
+	stageDir, stageCleanup, err := createStageDir(id)
+	if err != nil {
+		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
+		return nil, fmt.Errorf("create staging directory: %w", err)
+	}
+	defer stageCleanup()
+	tmpPath := filepath.Join(stageDir, "upload"+ext)
 
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
 		return nil, fmt.Errorf("create temp upload file: %w", err)
@@ -519,7 +564,6 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
 		return nil, fmt.Errorf("close upload file: %w", err)
 	}
-	_ = chmodPublicFile(tmpPath)
 
 	if fi, statErr := os.Stat(tmpPath); statErr == nil && fi.Size() > maxUploadBytes {
 		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", "file exceeds maximum upload size")
@@ -542,7 +586,36 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		effectiveMeta.Title = initialTitle
 	}
 
+	// Standalone single rule: if no explicit album/folder/folder-tree was supplied
+	// AND the file does not already carry a genuine embedded album tag, keep the
+	// track as a standalone single in Singles/ unless another track by the same
+	// artist already exists — only then create/promote the artist album.
+	hasExplicitAlbum := userMeta.Album != ""
+	hasRealEmbeddedAlbum := !isSyntheticAlbumName(existingTags.Album)
+	hasFolderTree := relativePathDir(req.RelativePath) != ""
+	var (
+		promoteJobs    []ports.ImportJob
+		promoteCatalog []string
+		groupedSingle  bool
+	)
+	if !hasExplicitAlbum && !hasRealEmbeddedAlbum && strings.TrimSpace(req.Folder) == "" && !hasFolderTree && req.Organize && effectiveMeta.Artist != "" {
+		promoteJobs, promoteCatalog = m.findExistingArtistSingles(ctx, req.UserID, effectiveMeta.Artist, id, "")
+		if len(promoteJobs)+len(promoteCatalog) > 0 {
+			effectiveMeta.Album = effectiveMeta.Artist
+			effectiveMeta.AlbumArtist = effectiveMeta.Artist
+			userMeta.Album = effectiveMeta.Artist
+			userMeta.AlbumArtist = effectiveMeta.Artist
+			groupedSingle = true
+		} else {
+			effectiveMeta.Album = ""
+			effectiveMeta.AlbumArtist = ""
+		}
+	}
+
 	destFolder := resolveUploadFolder(req, userMeta, effectiveMeta)
+	if !hasExplicitAlbum && !hasRealEmbeddedAlbum && strings.TrimSpace(req.Folder) == "" && !hasFolderTree && req.Organize && !groupedSingle && effectiveMeta.Album == "" {
+		destFolder = singlesFolderName
+	}
 	destDir := importDir
 	if destFolder != "" {
 		destDir = filepath.Join(importDir, filepath.FromSlash(destFolder))
@@ -576,7 +649,7 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 	)
 	if len(coverData) > 0 {
 		var cErr error
-		coverJPGPath, coverCleanup, cErr = writeCoverTempJPEG(ctx, m.runner, os.TempDir(), id, coverExt, coverData)
+		coverJPGPath, coverCleanup, cErr = writeCoverTempJPEG(ctx, m.runner, stageDir, id, coverExt, coverData)
 		if cErr != nil {
 			_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", cErr.Error())
 			return nil, cErr
@@ -584,10 +657,9 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		defer coverCleanup()
 	} else if convertToMP3 && ffmpegAvailable {
 		// Extract embedded artwork BEFORE non-MP3 -vn conversion strips it.
-		tmpCover := filepath.Join(os.TempDir(), "."+id+".extracted.jpg")
-		if extractEmbeddedCover(ctx, m.runner, destDir, tmpPath, tmpCover) {
+		tmpCover := filepath.Join(stageDir, "extracted.jpg")
+		if extractEmbeddedCover(ctx, m.runner, stageDir, tmpPath, tmpCover) {
 			extractedCover = tmpCover
-			defer func() { _ = os.Remove(tmpCover) }()
 		}
 	}
 
@@ -603,21 +675,29 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 			_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
 			return nil, err
 		}
-		stagedPath = filepath.Join(destDir, "."+id+".processed.mp3")
-		defer func() { _ = os.Remove(stagedPath) }()
+		stagedPath = filepath.Join(stageDir, "processed.mp3")
 		ffArgs := buildFFmpegMetadataArgs(tmpPath, embedCoverPath, stagedPath, convertToMP3, userMeta)
-		if _, err := runOutputInDir(ctx, m.runner, destDir, "ffmpeg", ffArgs...); err != nil {
+		if _, err := runOutputInDir(ctx, m.runner, stageDir, "ffmpeg", ffArgs...); err != nil {
 			_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", err.Error())
 			return nil, fmt.Errorf("process audio with ffmpeg: %w", err)
 		}
-		_ = chmodPublicFile(stagedPath)
 	}
 
 	var (
 		relCover string
 		hasCover bool
 	)
-	if coverJPGPath != "" {
+	inSinglesDir := isSameDirName(importDir, destDir, singlesFolderName)
+	if inSinglesDir {
+		// Multiple unrelated artists share Singles/: keep cover embedded in the MP3 only.
+		hasCover = embedCoverPath != ""
+		if !hasCover && ffmpegAvailable {
+			tmpCover := filepath.Join(stageDir, "checkcover.jpg")
+			if extractEmbeddedCover(ctx, m.runner, stageDir, stagedPath, tmpCover) {
+				hasCover = true
+			}
+		}
+	} else if coverJPGPath != "" {
 		if writtenPath, _, cErr := writeCoverFileAtomic(destDir, coverJPGPath, true); cErr == nil {
 			if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
 				relCover = filepath.ToSlash(r)
@@ -640,9 +720,8 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 				}
 			}
 		} else if ffmpegAvailable {
-			tmpCover := filepath.Join(os.TempDir(), "."+id+".extracted.jpg")
-			if extractEmbeddedCover(ctx, m.runner, destDir, stagedPath, tmpCover) {
-				defer func() { _ = os.Remove(tmpCover) }()
+			tmpCover := filepath.Join(stageDir, "extracted.jpg")
+			if extractEmbeddedCover(ctx, m.runner, stageDir, stagedPath, tmpCover) {
 				if writtenPath, _, cErr := writeCoverFileAtomic(destDir, tmpCover, false); cErr == nil {
 					if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
 						relCover = filepath.ToSlash(r)
@@ -666,12 +745,8 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		if err != nil {
 			return err
 		}
-		_ = chmodPublicFile(stagedPath)
-		if err := os.Rename(stagedPath, finalPath); err != nil {
+		if err := moveFileAtomicSafe(stagedPath, finalPath); err != nil {
 			return fmt.Errorf("finalize uploaded file: %w", err)
-		}
-		if err := chmodPublicFile(finalPath); err != nil {
-			return fmt.Errorf("chmod uploaded file: %w", err)
 		}
 		_ = m.store.UpdateJobMetadata(context.WithoutCancel(ctx), id, ports.ImportJobMetaUpdate{
 			Title:        effectiveMeta.Title,
@@ -692,6 +767,9 @@ func (m *Manager) ImportUpload(ctx context.Context, req ports.ImportUploadReques
 		_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), id, ports.ImportStatusFailed, 0, "", finalizeErr.Error())
 		return nil, finalizeErr
 	}
+	if groupedSingle {
+		m.promoteExistingSinglesToArtistAlbum(ctx, effectiveMeta.Artist, importDir, id, promoteJobs, promoteCatalog)
+	}
 	m.scheduleScan()
 
 	return m.store.GetJob(ctx, req.UserID, id)
@@ -709,10 +787,12 @@ type ytPlaylistJSON struct {
 		Title    string `json:"title"`
 		URL      string `json:"url"`
 		Uploader string `json:"uploader"`
+		Channel  string `json:"channel"`
 	} `json:"entries"`
 }
 
 // ProbeYouTube fetches metadata for a YouTube video or playlist URL without downloading media.
+// Mix/Radio playlists are capped at 20 videos; saved playlists expand up to 2000 child links.
 func (m *Manager) ProbeYouTube(ctx context.Context, rawURL string) (*ports.YouTubeProbeResult, error) {
 	validURL, err := ValidateYouTubeURL(rawURL)
 	if err != nil {
@@ -722,7 +802,21 @@ func (m *Manager) ProbeYouTube(ctx context.Context, rawURL string) (*ports.YouTu
 		return nil, UnavailableError{Message: "yt-dlp is not available in this server environment"}
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	isPl := isPlaylistCandidate(validURL)
+	isMix := isMixPlaylistURL(validURL)
+	maxLimit := 0
+	timeout := 20 * time.Second
+	if isPl {
+		if isMix {
+			maxLimit = maxMixExpand
+			timeout = 25 * time.Second
+		} else {
+			maxLimit = maxSavedPlaylistExpand
+			timeout = 45 * time.Second
+		}
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	args := []string{
@@ -730,13 +824,13 @@ func (m *Manager) ProbeYouTube(ctx context.Context, rawURL string) (*ports.YouTu
 		"--no-download",
 		"--no-cache-dir",
 		"--no-warnings",
+		"--ignore-errors",
 	}
 	if rt := detectJSRuntime(m.runner); rt != "" {
 		args = append(args, "--js-runtimes", rt)
 	}
-	isPl := isPlaylistCandidate(validURL)
 	if isPl {
-		args = append(args, "--flat-playlist", "--playlist-end", strconv.Itoa(maxPlaylistExpand))
+		args = append(args, "--flat-playlist", "--playlist-end", strconv.Itoa(maxLimit))
 	}
 	args = append(args, "--", validURL)
 
@@ -744,7 +838,28 @@ func (m *Manager) ProbeYouTube(ctx context.Context, rawURL string) (*ports.YouTu
 	if err != nil {
 		return nil, err
 	}
-	return parseProbeJSON(out, isPl)
+	res, err := parseProbeJSON(out, isPl)
+	if err != nil {
+		return nil, err
+	}
+	if isMix {
+		res.IsPlaylist = true
+		res.IsMix = true
+		res.MaxApplied = maxMixExpand
+		if len(res.Entries) > maxMixExpand {
+			res.Entries = res.Entries[:maxMixExpand]
+			res.EntryCount = len(res.Entries)
+			res.Truncated = true
+		} else if res.EntryCount >= maxMixExpand {
+			res.Truncated = true
+		}
+	} else if res.IsPlaylist {
+		res.MaxApplied = maxSavedPlaylistExpand
+		if res.EntryCount > len(res.Entries) && len(res.Entries) > 0 {
+			res.EntryCount = len(res.Entries)
+		}
+	}
+	return res, nil
 }
 
 // EnqueueYouTube validates URLs, expands YouTube playlists via yt-dlp when available,
@@ -806,24 +921,31 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 		TrackNumber: req.TrackNumber,
 	})
 	singleURL := len(req.URLs) == 1
+	dedupedURLs := dedupeYouTubeURLs(req.URLs)
 	jsRT := detectJSRuntime(m.runner)
 
 	var (
 		jobs          []*ports.ImportJob
 		optsByJob     = make(map[string]youtubeJobOpts)
+		seenVideoKeys = make(map[string]struct{}, len(dedupedURLs))
 		expandedCount int
 	)
 
-	for _, raw := range req.URLs {
+	for _, raw := range dedupedURLs {
 		validURL, err := ValidateYouTubeURL(raw)
 		if err != nil {
 			return nil, 0, err
 		}
 
 		// Expand playlist links so the user sees every track individually in the queue.
+		// Mix/Radio lists are capped at 20 videos; saved playlists cap at 50 per direct API call.
 		if isPlaylistCandidate(validURL) {
-			expandCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			expArgs := []string{"--flat-playlist", "--dump-single-json", "--no-cache-dir", "--no-warnings", "--playlist-end", strconv.Itoa(maxPlaylistExpand)}
+			expLimit := maxPlaylistExpand
+			if isMixPlaylistURL(validURL) {
+				expLimit = maxMixExpand
+			}
+			expandCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			expArgs := []string{"--flat-playlist", "--dump-single-json", "--no-cache-dir", "--no-warnings", "--ignore-errors", "--playlist-end", strconv.Itoa(expLimit)}
 			if jsRT != "" {
 				expArgs = append(expArgs, "--js-runtimes", jsRT)
 			}
@@ -833,16 +955,26 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 			if expErr == nil && len(out) > 0 {
 				var parsed ytPlaylistJSON
 				if jErr := json.Unmarshal(out, &parsed); jErr == nil && len(parsed.Entries) > 0 {
+					plOwner := commonChannel(parsed.Entries)
+					sharedAlbum, sharedAlbumArtist := resolvePlaylistAlbumMeta(parsed.Title, plOwner, safeFolder, userMeta)
+					plFolder := safeFolder
+					if plFolder == "" && organize {
+						plFolder = buildArtistAlbumFolder(audioMeta{
+							AlbumArtist: sharedAlbumArtist,
+							Album:       sharedAlbum,
+						})
+					}
 					for i, ent := range parsed.Entries {
-						entryURL := strings.TrimSpace(ent.URL)
-						if entryURL == "" && ent.ID != "" {
-							entryURL = "https://www.youtube.com/watch?v=" + ent.ID
-						} else if entryURL != "" && !strings.HasPrefix(entryURL, "http") {
-							entryURL = "https://www.youtube.com/watch?v=" + entryURL
-						}
+						entryURL := canonicalizePlaylistEntryURL(ent.ID, ent.URL)
 						if _, vErr := ValidateYouTubeURL(entryURL); vErr != nil {
 							continue
 						}
+						key := youtubeDedupeKey(entryURL)
+						if _, dup := seenVideoKeys[key]; dup {
+							continue
+						}
+						seenVideoKeys[key] = struct{}{}
+
 						id, idErr := randomHexID()
 						if idErr != nil {
 							return nil, 0, idErr
@@ -851,31 +983,19 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 						if title == "" {
 							title = entryURL
 						}
-						entryMeta := mergeAudioMeta(audioMeta{
-							Artist:      userMeta.Artist,
-							AlbumArtist: userMeta.AlbumArtist,
-							Album:       userMeta.Album,
-							Genre:       userMeta.Genre,
-							Year:        userMeta.Year,
-						}, audioMeta{
-							Artist: strings.TrimSpace(ent.Uploader),
-							Album:  strings.TrimSpace(parsed.Title),
-						})
-						plFolder := safeFolder
-						if plFolder == "" && organize {
-							if entryMeta.hasOrgFields() {
-								plFolder = buildArtistAlbumFolder(entryMeta)
-							} else if parsed.Title != "" {
-								plFolder = sanitizeSegment(parsed.Title)
-							}
-						}
+						// Per-track Artist strictly uses this video's own YouTube channel/uploader.
+						// Never overwrite it with the playlist owner, album_artist, or a shared override.
+						entryArtist := cleanMetaText(firstNonEmpty(ent.Channel, ent.Uploader), 160)
+						trackNum := i + 1
 						jobOverride := userMeta
 						jobOverride.Title = ""
+						jobOverride.Artist = ""
 						jobOverride.TrackNumber = 0
+						jobOverride.Album = sharedAlbum
+						jobOverride.AlbumArtist = sharedAlbumArtist
 						if userMeta.TrackNumber > 0 && len(parsed.Entries) == 1 {
 							jobOverride.TrackNumber = userMeta.TrackNumber
-						} else if parsed.Title != "" {
-							entryMeta.TrackNumber = i + 1
+							trackNum = userMeta.TrackNumber
 						}
 						jobs = append(jobs, &ports.ImportJob{
 							ID:           id,
@@ -884,12 +1004,12 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 							SourceType:   ports.ImportSourceYouTube,
 							SourceURL:    entryURL,
 							Title:        title,
-							Artist:       entryMeta.Artist,
-							AlbumArtist:  entryMeta.AlbumArtist,
-							Album:        entryMeta.Album,
-							Genre:        entryMeta.Genre,
-							Year:         entryMeta.Year,
-							TrackNumber:  entryMeta.TrackNumber,
+							Artist:       entryArtist,
+							AlbumArtist:  sharedAlbumArtist,
+							Album:        sharedAlbum,
+							Genre:        userMeta.Genre,
+							Year:         userMeta.Year,
+							TrackNumber:  trackNum,
 							TargetFolder: plFolder,
 							Status:       ports.ImportStatusQueued,
 							Progress:     0,
@@ -911,6 +1031,12 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 			}
 		}
 
+		key := youtubeDedupeKey(validURL)
+		if _, dup := seenVideoKeys[key]; dup {
+			continue
+		}
+		seenVideoKeys[key] = struct{}{}
+
 		id, idErr := randomHexID()
 		if idErr != nil {
 			return nil, 0, idErr
@@ -918,14 +1044,30 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 		jobOverride := userMeta
 		if !singleURL {
 			jobOverride.Title = ""
+			// Multi-URL batches always take each video's own YouTube channel as artist.
+			jobOverride.Artist = ""
 		}
 		title := validURL
 		if jobOverride.Title != "" {
 			title = jobOverride.Title
 		}
+		// When multiple URLs are submitted in one batch with an explicit Album or Folder,
+		// ensure a uniform Album + AlbumArtist so Gonic keeps the entire batch in ONE album.
+		isBatchAlbum := !singleURL && (jobOverride.Album != "" || safeFolder != "")
+		if isBatchAlbum {
+			jobOverride.Album = firstNonEmpty(jobOverride.Album, safeFolder)
+			if jobOverride.AlbumArtist == "" {
+				jobOverride.AlbumArtist = "Various Artists"
+			}
+		}
+		// Only set an album folder up front if the user explicitly supplied Album/Folder.
+		// Standalone singles stay album-less in Singles/ until a second track by the same artist arrives.
 		targetFolder := safeFolder
-		if targetFolder == "" && organize && jobOverride.hasOrgFields() {
-			targetFolder = buildArtistAlbumFolder(applyDefaultSingleAlbum(jobOverride, false))
+		if targetFolder == "" && organize && jobOverride.Album != "" {
+			targetFolder = buildArtistAlbumFolder(audioMeta{
+				AlbumArtist: jobOverride.AlbumArtist,
+				Album:       jobOverride.Album,
+			})
 		}
 		jobs = append(jobs, &ports.ImportJob{
 			ID:           id,
@@ -948,7 +1090,7 @@ func (m *Manager) EnqueueYouTube(ctx context.Context, req ports.ImportYouTubeReq
 			organize:       organize,
 			fetchMetadata:  fetchMeta,
 			explicitFolder: safeFolder != "",
-			isPlaylist:     false,
+			isPlaylist:     isBatchAlbum,
 			userMeta:       jobOverride,
 		}
 	}
@@ -1029,13 +1171,96 @@ func (m *Manager) UpdateJob(ctx context.Context, userID, id string, meta ports.I
 
 // DeleteJob cancels (if active) and deletes a single import job owned by userID.
 func (m *Manager) DeleteJob(ctx context.Context, userID, id string) error {
+	if err := m.store.DeleteJob(ctx, userID, id); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	delete(m.jobOpts, id)
+	delete(m.pauseRequested, id)
 	if cancel, ok := m.activeCancel[id]; ok {
 		cancel()
 	}
 	m.mu.Unlock()
-	return m.store.DeleteJob(ctx, userID, id)
+	return nil
+}
+
+// SetQueuePaused pauses or resumes the sequential YouTube download worker.
+// Pausing immediately aborts any in-flight download and returns it to queued state
+// so zero slots or playlist progress are lost.
+func (m *Manager) SetQueuePaused(ctx context.Context, paused bool) error {
+	if err := m.store.SetQueuePaused(ctx, paused); err != nil {
+		return err
+	}
+	m.paused.Store(paused)
+	if paused {
+		m.mu.Lock()
+		for id, cancel := range m.activeCancel {
+			m.pauseRequested[id] = true
+			cancel()
+		}
+		m.mu.Unlock()
+	} else {
+		m.notifyWorker()
+	}
+	return nil
+}
+
+func (m *Manager) consumePauseRequest(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.pauseRequested[id] {
+		delete(m.pauseRequested, id)
+		return true
+	}
+	return false
+}
+
+// CancelJobs cancels selected or all pending jobs strictly owned by userID.
+func (m *Manager) CancelJobs(ctx context.Context, userID string, ids []string, allPending bool) (int64, error) {
+	cancelled, err := m.store.CancelJobs(ctx, userID, ids, allPending)
+	if err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	for _, id := range cancelled {
+		delete(m.jobOpts, id)
+		delete(m.pauseRequested, id)
+		if cancel, ok := m.activeCancel[id]; ok {
+			cancel()
+		}
+	}
+	m.mu.Unlock()
+	return int64(len(cancelled)), nil
+}
+
+// DeleteJobs deletes selected or all jobs strictly owned by userID and aborts any matching active downloads.
+func (m *Manager) DeleteJobs(ctx context.Context, userID string, ids []string, all bool) (int64, error) {
+	deleted, err := m.store.DeleteJobs(ctx, userID, ids, all)
+	if err != nil {
+		return 0, err
+	}
+	m.mu.Lock()
+	for _, id := range deleted {
+		delete(m.jobOpts, id)
+		delete(m.pauseRequested, id)
+		if cancel, ok := m.activeCancel[id]; ok {
+			cancel()
+		}
+	}
+	m.mu.Unlock()
+	return int64(len(deleted)), nil
+}
+
+// RetryJobs re-queues failed or cancelled YouTube jobs strictly owned by userID.
+func (m *Manager) RetryJobs(ctx context.Context, userID string, ids []string, allFailed bool) (int64, error) {
+	retried, err := m.store.RetryJobs(ctx, userID, ids, allFailed)
+	if err != nil {
+		return 0, err
+	}
+	if retried > 0 && !m.paused.Load() {
+		m.notifyWorker()
+	}
+	return retried, nil
 }
 
 // ClearCompleted removes finished jobs owned by userID.
@@ -1054,13 +1279,20 @@ func (m *Manager) popJobOpts(job *ports.ImportJob) youtubeJobOpts {
 		return opts
 	}
 	// Defaults after process restart (recover metadata overrides already stored on the job row).
+	isBatch := job.BatchID != "" && job.Album != ""
+	artistOverride := job.Artist
+	if isBatch {
+		// Never allow a recovered playlist/batch job to overwrite per-track YouTube channel artist.
+		artistOverride = ""
+	}
 	return youtubeJobOpts{
 		organize:       true,
 		fetchMetadata:  true,
 		explicitFolder: false,
+		isPlaylist:     isBatch,
 		userMeta: audioMeta{
 			Title:       nonURLTitle(job.Title),
-			Artist:      job.Artist,
+			Artist:      artistOverride,
 			AlbumArtist: job.AlbumArtist,
 			Album:       job.Album,
 			Genre:       job.Genre,
@@ -1077,7 +1309,155 @@ func nonURLTitle(title string) string {
 	return title
 }
 
+// findExistingArtistSingles locates other standalone tracks by the exact same artist
+// across both Gonic's catalog and recently completed import jobs (covering Gonic's
+// 5-second watcher indexing delay on back-to-back imports).
+func (m *Manager) findExistingArtistSingles(ctx context.Context, userID, artist, excludeJobID, excludeRelPath string) ([]ports.ImportJob, []string) {
+	normArtist := strings.ToLower(strings.TrimSpace(artist))
+	if normArtist == "" {
+		return nil, nil
+	}
+	importDir := m.effectiveImportDir(ctx)
+	var jobMatches []ports.ImportJob
+	seenPaths := make(map[string]struct{})
+
+	if m.store != nil && userID != "" {
+		if jobs, err := m.store.ListJobs(ctx, userID, 200); err == nil {
+			for _, j := range jobs {
+				if j.ID == excludeJobID || j.Status != ports.ImportStatusCompleted || j.OutputPath == "" {
+					continue
+				}
+				if strings.ToLower(strings.TrimSpace(j.Artist)) != normArtist {
+					continue
+				}
+				// Only group standalone singles (not tracks already placed in a named album/playlist).
+				if !isSyntheticAlbumName(j.Album) && !strings.EqualFold(strings.TrimSpace(j.Album), strings.TrimSpace(artist)) {
+					continue
+				}
+				if importDir != "" {
+					if _, statErr := os.Stat(filepath.Join(importDir, filepath.FromSlash(j.OutputPath))); statErr != nil {
+						continue
+					}
+				}
+				cleanOut := filepath.ToSlash(j.OutputPath)
+				if cleanOut == excludeRelPath {
+					continue
+				}
+				seenPaths[cleanOut] = struct{}{}
+				jobMatches = append(jobMatches, j)
+			}
+		}
+	}
+
+	var catalogPaths []string
+	if m.catalog != nil {
+		if sr, err := m.catalog.Search(ctx, ports.SearchQuery{Text: artist, Kind: "tracks", Limit: 50}); err == nil && sr != nil {
+			for _, tr := range sr.Tracks {
+				if strings.ToLower(strings.TrimSpace(tr.Artist)) != normArtist {
+					continue
+				}
+				if !isSyntheticAlbumName(tr.Album) && !strings.EqualFold(strings.TrimSpace(tr.Album), strings.TrimSpace(artist)) {
+					continue
+				}
+				rel := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(tr.Path)), "/")
+				if rel == "" || rel == excludeRelPath {
+					continue
+				}
+				if _, seen := seenPaths[rel]; seen {
+					continue
+				}
+				seenPaths[rel] = struct{}{}
+				catalogPaths = append(catalogPaths, rel)
+			}
+		}
+	}
+
+	return jobMatches, catalogPaths
+}
+
+// promoteExistingSinglesToArtistAlbum moves and re-tags previously standalone singles
+// of artist into <Artist>/<Artist>/ with album=<Artist> and album_artist=<Artist>
+// so the newly grouped artist forms a single clean album inside Gonic.
+func (m *Manager) promoteExistingSinglesToArtistAlbum(ctx context.Context, artist, importDir, excludeJobID string, jobMatches []ports.ImportJob, catalogPaths []string) {
+	artistClean := cleanMetaText(artist, 160)
+	if artistClean == "" || importDir == "" {
+		return
+	}
+	musicRoot := m.effectiveMusicRoot(ctx)
+	importPrefix := ""
+	if musicRoot != "" {
+		if rel, err := filepath.Rel(musicRoot, importDir); err == nil && !strings.HasPrefix(rel, "..") {
+			p := filepath.ToSlash(rel)
+			if p != "." {
+				importPrefix = strings.Trim(p, "/") + "/"
+			}
+		}
+	}
+
+	promotedRel := make(map[string]string)
+	promoteOne := func(musicRel string) string {
+		norm := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(musicRel)), "/")
+		if norm == "" {
+			return ""
+		}
+		if prev, ok := promotedRel[norm]; ok {
+			return prev
+		}
+		newRel, err := m.UpdateTrackFile(ctx, norm, ports.LibraryFileUpdateRequest{
+			Artist:      artistClean,
+			AlbumArtist: artistClean,
+			Album:       artistClean,
+			Organize:    true,
+		})
+		if err != nil {
+			if m.log != nil {
+				m.log.Warn("failed to promote standalone single into artist album",
+					slog.String("artist", artistClean),
+					slog.String("path", norm),
+					slog.String("error", err.Error()),
+				)
+			}
+			return ""
+		}
+		promotedRel[norm] = newRel
+		return newRel
+	}
+
+	for _, j := range jobMatches {
+		if j.ID == excludeJobID || j.OutputPath == "" {
+			continue
+		}
+		// Only re-tag/move if not already in the target artist album.
+		if strings.EqualFold(strings.TrimSpace(j.Album), artistClean) && strings.EqualFold(strings.TrimSpace(j.AlbumArtist), artistClean) {
+			continue
+		}
+		musicRel := strings.TrimPrefix(filepath.ToSlash(j.OutputPath), "/")
+		if importPrefix != "" && !strings.HasPrefix(musicRel, importPrefix) {
+			musicRel = importPrefix + musicRel
+		}
+		newMusicRel := promoteOne(musicRel)
+		newOut := strings.TrimPrefix(newMusicRel, importPrefix)
+		newFolder := buildArtistAlbumFolder(audioMeta{Artist: artistClean, AlbumArtist: artistClean, Album: artistClean})
+		_ = m.store.UpdateJobMetadata(context.WithoutCancel(ctx), j.ID, ports.ImportJobMetaUpdate{
+			Artist:       artistClean,
+			AlbumArtist:  artistClean,
+			Album:        artistClean,
+			TargetFolder: newFolder,
+		})
+		if newOut != "" && newOut != j.OutputPath {
+			_ = m.store.UpdateJobProgress(context.WithoutCancel(ctx), j.ID, ports.ImportStatusCompleted, 100, newOut, "")
+		}
+	}
+
+	for _, catPath := range catalogPaths {
+		promoteOne(catPath)
+	}
+}
+
 func (m *Manager) processOne(parentCtx context.Context) bool {
+	if m.paused.Load() {
+		return false
+	}
 	job, err := m.store.NextQueuedJob(parentCtx)
 	if err != nil {
 		if !errors.Is(err, ports.ErrNotFound) && m.log != nil {
@@ -1123,16 +1503,31 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 		return true
 	}
 
+	// Stage yt-dlp download, thumbnail conversion, and ffmpeg re-tagging strictly
+	// outside MUSIC_ROOT_DIR so Gonic's scan watcher never indexes partial or dot-temp
+	// .mp3 files (which previously caused duplicate unplayable ghost albums).
+	stageDir, stageCleanup, err := createStageDir(job.ID)
+	if err != nil {
+		_ = m.store.UpdateJobProgress(context.Background(), job.ID, ports.ImportStatusFailed, 0, "", err.Error())
+		return true
+	}
+	defer stageCleanup()
+
 	args := []string{
 		"--no-cache-dir",
 		"--no-playlist",
+		"--retries", "3",
+		"--fragment-retries", "3",
+		"--retry-sleep", "2",
+		"--socket-timeout", "30",
+		"--write-info-json",
 		"-x",
 		"--audio-format", "mp3",
 		"--audio-quality", "0",
 		"--convert-thumbnails", "jpg",
 		"--embed-thumbnail",
-		"-P", "home:" + destDir,
-		"-P", "temp:" + ytDlpTempDir(),
+		"-P", "home:" + stageDir,
+		"-P", "temp:" + stageDir,
 		"--postprocessor-args", "ExtractAudio+ffmpeg_o:-id3v2_version 3",
 		"--no-quiet",
 		"--newline",
@@ -1155,7 +1550,7 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 		lastDest    string
 		printedDest string
 	)
-	runErr := runStreamInDir(jobCtx, m.runner, destDir, "yt-dlp", args, func(line string) {
+	runErr := runStreamInDir(jobCtx, m.runner, stageDir, "yt-dlp", args, func(line string) {
 		if match := ytProgressRe.FindStringSubmatch(line); len(match) == 2 {
 			if pctF, pErr := strconv.ParseFloat(match[1], 64); pErr == nil {
 				pct := int(pctF * 0.85)
@@ -1182,6 +1577,13 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 	})
 
 	if runErr != nil {
+		if m.consumePauseRequest(job.ID) {
+			m.mu.Lock()
+			m.jobOpts[job.ID] = opts
+			m.mu.Unlock()
+			_ = m.store.RequeueJob(context.Background(), job.ID)
+			return false
+		}
 		if parentCtx.Err() != nil {
 			_ = m.store.UpdateJobProgress(context.Background(), job.ID, ports.ImportStatusFailed, 0, "", "interrupted by server shutdown")
 			return true
@@ -1194,6 +1596,14 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 		return true
 	}
 
+	if m.consumePauseRequest(job.ID) {
+		m.mu.Lock()
+		m.jobOpts[job.ID] = opts
+		m.mu.Unlock()
+		_ = m.store.RequeueJob(context.Background(), job.ID)
+		return false
+	}
+
 	if printedDest != "" {
 		lastDest = printedDest
 	}
@@ -1203,6 +1613,9 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 		resolvedFolder string
 		relCover       string
 		hasCover       bool
+		promoteJobs    []ports.ImportJob
+		promoteCatalog []string
+		groupedSingle  bool
 	)
 	metaUpdate := mergeAudioMeta(opts.userMeta, audioMeta{
 		Title:       nonURLTitle(job.Title),
@@ -1215,48 +1628,80 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 	})
 
 	if lastDest != "" {
-		finalPath := lastDest
-		if !filepath.IsAbs(finalPath) {
-			finalPath = filepath.Join(destDir, finalPath)
+		stagedFile := lastDest
+		if !filepath.IsAbs(stagedFile) {
+			stagedFile = filepath.Join(stageDir, stagedFile)
 		}
-		inside := ensureInsideRoot(importDir, finalPath) == nil
 		fileExists := false
-		if inside {
-			if fi, statErr := os.Stat(finalPath); statErr == nil && !fi.IsDir() {
-				fileExists = true
-				_ = chmodPublicFile(finalPath)
+		if fi, statErr := os.Stat(stagedFile); statErr == nil && !fi.IsDir() {
+			fileExists = true
+		}
+
+		// Read exact YouTube channel/uploader metadata from yt-dlp's .info.json inside stageDir
+		// so each track ALWAYS gets the true channel name from its own URL (never synced across an album).
+		ytInfo := readYtInfoJSON(stageDir, stagedFile)
+		var probed audioMeta
+		if fileExists && opts.fetchMetadata {
+			probed = probeAudioTags(jobCtx, m.runner, stagedFile)
+			metaUpdate = mergeAudioMeta(opts.userMeta, mergeAudioMeta(ytInfo, mergeAudioMeta(probed, metaUpdate)))
+		} else if ytInfo.hasAny() {
+			metaUpdate = mergeAudioMeta(opts.userMeta, mergeAudioMeta(ytInfo, metaUpdate))
+		}
+		channelArtist := firstNonEmpty(ytInfo.Artist, probed.Artist)
+
+		isPlaylistOrBatch := opts.isPlaylist || (job.BatchID != "" && job.Album != "")
+		retagMeta := opts.userMeta
+		if isPlaylistOrBatch {
+			// Playlist / batch jobs always preserve their shared Album + AlbumArtist
+			// so every track in the list lands in ONE album folder inside Gonic,
+			// while each track's Artist stays locked to its own YouTube channel name.
+			sharedAlbum := firstNonEmpty(opts.userMeta.Album, job.Album, metaUpdate.Album)
+			sharedAlbumArtist := firstNonEmpty(opts.userMeta.AlbumArtist, job.AlbumArtist, metaUpdate.AlbumArtist, "Various Artists")
+			metaUpdate.Album = sharedAlbum
+			metaUpdate.AlbumArtist = sharedAlbumArtist
+			retagMeta.Album = sharedAlbum
+			retagMeta.AlbumArtist = sharedAlbumArtist
+			if channelArtist != "" {
+				metaUpdate.Artist = channelArtist
+				retagMeta.Artist = channelArtist
+			} else {
+				retagMeta.Artist = ""
+			}
+		} else {
+			if opts.userMeta.Artist == "" && channelArtist != "" {
+				metaUpdate.Artist = channelArtist
+				retagMeta.Artist = channelArtist
+			}
+			if opts.userMeta.Album == "" && !opts.explicitFolder && metaUpdate.Artist != "" {
+				// Single YouTube video rule: stay standalone in Singles/ (no album!) unless
+				// another track by the exact same artist already exists in the library.
+				promoteJobs, promoteCatalog = m.findExistingArtistSingles(jobCtx, job.UserID, metaUpdate.Artist, job.ID, "")
+				if len(promoteJobs)+len(promoteCatalog) > 0 {
+					metaUpdate.Album = metaUpdate.Artist
+					metaUpdate.AlbumArtist = metaUpdate.Artist
+					retagMeta.Album = metaUpdate.Artist
+					retagMeta.AlbumArtist = metaUpdate.Artist
+					groupedSingle = true
+				} else {
+					metaUpdate.Album = ""
+					metaUpdate.AlbumArtist = ""
+					retagMeta.Album = ""
+					retagMeta.AlbumArtist = ""
+					if probed.Album != "" || probed.AlbumArtist != "" {
+						retagMeta.ClearAlbum = true
+					}
+				}
 			}
 		}
 
-		// Read tags embedded by yt-dlp when metadata fetching is enabled.
-		var probed audioMeta
-		if fileExists && opts.fetchMetadata {
-			probed = probeAudioTags(jobCtx, m.runner, finalPath)
-			metaUpdate = mergeAudioMeta(opts.userMeta, mergeAudioMeta(probed, metaUpdate))
-		}
-		// Standalone YouTube videos without an album tag group under their artist
-		// name instead of falling into Gonic's "Unknown Album".
-		metaUpdate = applyDefaultSingleAlbum(metaUpdate, opts.isPlaylist)
-
-		retagMeta := opts.userMeta
-		if !opts.isPlaylist && retagMeta.Album == "" && probed.Album == "" && metaUpdate.Album != "" {
-			retagMeta.Album = metaUpdate.Album
-		}
-		if !opts.isPlaylist && retagMeta.AlbumArtist == "" && probed.AlbumArtist == "" && metaUpdate.AlbumArtist != "" {
-			retagMeta.AlbumArtist = metaUpdate.AlbumArtist
-		}
-
-		// Re-tag audio cleanly via stream-copy if user provided overrides or a single needs an artist album tag.
+		// Re-tag audio cleanly via stream-copy inside stageDir (NEVER inside /music!).
 		_, ffErr := m.runner.LookPath("ffmpeg")
 		ffmpegAvailable := ffErr == nil
-		if fileExists && ffmpegAvailable && retagMeta.hasAny() && strings.EqualFold(filepath.Ext(finalPath), ".mp3") {
-			taggedPath := filepath.Join(filepath.Dir(finalPath), "."+job.ID+".retag.mp3")
-			ffArgs := buildFFmpegMetadataArgs(finalPath, "", taggedPath, false, retagMeta)
-			if _, tagErr := runOutputInDir(jobCtx, m.runner, filepath.Dir(finalPath), "ffmpeg", ffArgs...); tagErr == nil {
-				_ = chmodPublicFile(taggedPath)
-				if rErr := os.Rename(taggedPath, finalPath); rErr == nil {
-					_ = chmodPublicFile(finalPath)
-				} else {
+		if fileExists && ffmpegAvailable && retagMeta.hasAny() && strings.EqualFold(filepath.Ext(stagedFile), ".mp3") {
+			taggedPath := filepath.Join(stageDir, "retag.mp3")
+			ffArgs := buildFFmpegMetadataArgs(stagedFile, "", taggedPath, false, retagMeta)
+			if _, tagErr := runOutputInDir(jobCtx, m.runner, stageDir, "ffmpeg", ffArgs...); tagErr == nil {
+				if rErr := os.Rename(taggedPath, stagedFile); rErr != nil {
 					_ = os.Remove(taggedPath)
 				}
 			} else {
@@ -1264,69 +1709,102 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 			}
 		}
 
-		// Move into Artist/Album/ when organize is enabled and user did not specify a custom folder.
-		targetDir := filepath.Dir(finalPath)
-		if fileExists && opts.organize && !opts.explicitFolder && job.TargetFolder == "" && metaUpdate.hasOrgFields() {
-			orgFolder := buildArtistAlbumFolder(metaUpdate)
-			if orgFolder != "" {
-				orgDir := filepath.Join(importDir, filepath.FromSlash(orgFolder))
-				if ensureInsideRoot(importDir, orgDir) == nil {
-					if mErr := mkdirAllPublic(importDir, orgDir); mErr == nil {
-						ext := filepath.Ext(finalPath)
-						stem := strings.TrimSuffix(filepath.Base(finalPath), ext)
-						if opts.userMeta.Title != "" {
-							stem = opts.userMeta.Title
-						}
-						safeStem := sanitizeSegment(stem)
-						if safeStem == "" {
-							safeStem = "imported-track"
-						}
-						safeStem = formatTrackStem(safeStem, metaUpdate.TrackNumber)
-						movedPath := uniqueDestPath(orgDir, safeStem, ext)
-						if rErr := os.Rename(finalPath, movedPath); rErr == nil {
-							_ = chmodPublicFile(movedPath)
-							finalPath = movedPath
-							targetDir = orgDir
+		// Decide final destination folder inside importDir.
+		finalDir := destDir
+		if opts.organize && !opts.explicitFolder && job.TargetFolder == "" {
+			if isPlaylistOrBatch {
+				orgFolder := buildArtistAlbumFolder(audioMeta{
+					AlbumArtist: firstNonEmpty(metaUpdate.AlbumArtist, "Various Artists"),
+					Album:       metaUpdate.Album,
+				})
+				if orgFolder != "" {
+					cand := filepath.Join(importDir, filepath.FromSlash(orgFolder))
+					if ensureInsideRoot(importDir, cand) == nil {
+						finalDir = cand
+					}
+				}
+			} else if groupedSingle || metaUpdate.Album != "" {
+				orgFolder := buildArtistAlbumFolder(metaUpdate)
+				if orgFolder != "" {
+					cand := filepath.Join(importDir, filepath.FromSlash(orgFolder))
+					if ensureInsideRoot(importDir, cand) == nil {
+						finalDir = cand
+					}
+				}
+			} else {
+				cand := filepath.Join(importDir, singlesFolderName)
+				if ensureInsideRoot(importDir, cand) == nil {
+					finalDir = cand
+				}
+			}
+		}
+		if err := mkdirAllPublic(importDir, finalDir); err != nil {
+			_ = m.store.UpdateJobProgress(context.Background(), job.ID, ports.ImportStatusFailed, 0, "", err.Error())
+			return true
+		}
+
+		// Move finalized MP3 into importDir atomically (uses non-audio `.mypop-tmp` if cross-device).
+		finalPath := ""
+		if fileExists {
+			ext := filepath.Ext(stagedFile)
+			stem := strings.TrimSuffix(filepath.Base(stagedFile), ext)
+			if opts.userMeta.Title != "" {
+				stem = opts.userMeta.Title
+			}
+			safeStem := sanitizeSegment(stem)
+			if safeStem == "" {
+				safeStem = "imported-track"
+			}
+			safeStem = formatTrackStem(safeStem, metaUpdate.TrackNumber)
+			finalPath = uniqueDestPath(finalDir, safeStem, ext)
+			if mvErr := moveFileAtomicSafe(stagedFile, finalPath); mvErr != nil {
+				_ = m.store.UpdateJobProgress(context.Background(), job.ID, ports.ImportStatusFailed, 0, "", mvErr.Error())
+				return true
+			}
+		}
+
+		// Extract embedded artwork into <albumDir>/cover.jpg (0o644) only for album folders.
+		// Singles/ is shared across unrelated artists so cover art stays embedded in the MP3.
+		if finalPath != "" {
+			inSinglesDir := isSameDirName(importDir, finalDir, singlesFolderName)
+			if inSinglesDir {
+				if ffmpegAvailable {
+					tmpCover := filepath.Join(stageDir, "ytcover.jpg")
+					if extractEmbeddedCover(jobCtx, m.runner, stageDir, finalPath, tmpCover) {
+						hasCover = true
+					}
+				}
+			} else {
+				existingCover := filepath.Join(finalDir, "cover.jpg")
+				if fi, statErr := os.Stat(existingCover); statErr == nil && fi.Size() > 0 {
+					_ = chmodPublicFile(existingCover)
+					if r, rErr := filepath.Rel(importDir, existingCover); rErr == nil && !strings.HasPrefix(r, "..") {
+						relCover = filepath.ToSlash(r)
+						hasCover = true
+					}
+				} else if ffmpegAvailable {
+					tmpCover := filepath.Join(stageDir, "ytcover.jpg")
+					if extractEmbeddedCover(jobCtx, m.runner, stageDir, finalPath, tmpCover) {
+						if writtenPath, _, cErr := writeCoverFileAtomic(finalDir, tmpCover, false); cErr == nil {
+							if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
+								relCover = filepath.ToSlash(r)
+								hasCover = true
+							}
 						}
 					}
 				}
 			}
-		}
 
-		// Extract embedded artwork into <albumDir>/cover.jpg (0o644) if missing.
-		if fileExists && inside {
-			existingCover := filepath.Join(targetDir, "cover.jpg")
-			if fi, statErr := os.Stat(existingCover); statErr == nil && fi.Size() > 0 {
-				_ = chmodPublicFile(existingCover)
-				if r, rErr := filepath.Rel(importDir, existingCover); rErr == nil && !strings.HasPrefix(r, "..") {
-					relCover = filepath.ToSlash(r)
-					hasCover = true
-				}
-			} else if ffmpegAvailable {
-				tmpCover := filepath.Join(os.TempDir(), "."+job.ID+".ytcover.jpg")
-				if extractEmbeddedCover(jobCtx, m.runner, targetDir, finalPath, tmpCover) {
-					defer func() { _ = os.Remove(tmpCover) }()
-					if writtenPath, _, cErr := writeCoverFileAtomic(targetDir, tmpCover, false); cErr == nil {
-						if r, rErr := filepath.Rel(importDir, writtenPath); rErr == nil && !strings.HasPrefix(r, "..") {
-							relCover = filepath.ToSlash(r)
-							hasCover = true
-						}
-					}
-				}
-			}
-		}
-
-		if inside {
 			if r, rErr := filepath.Rel(importDir, finalPath); rErr == nil && !strings.HasPrefix(r, "..") {
 				relOut = filepath.ToSlash(r)
 				if dirRel := filepath.ToSlash(filepath.Dir(r)); dirRel != "." && dirRel != "/" {
 					resolvedFolder = dirRel
 				}
 			}
-		}
-		if metaUpdate.Title == "" {
-			title := strings.TrimSuffix(filepath.Base(finalPath), filepath.Ext(finalPath))
-			metaUpdate.Title = strings.TrimSpace(title)
+			if metaUpdate.Title == "" {
+				title := strings.TrimSuffix(filepath.Base(finalPath), filepath.Ext(finalPath))
+				metaUpdate.Title = strings.TrimSpace(title)
+			}
 		}
 	}
 
@@ -1345,6 +1823,9 @@ func (m *Manager) processOne(parentCtx context.Context) bool {
 	})
 
 	_ = m.store.UpdateJobProgress(context.Background(), job.ID, ports.ImportStatusScanning, 98, relOut, "")
+	if groupedSingle {
+		m.promoteExistingSinglesToArtistAlbum(jobCtx, metaUpdate.Artist, importDir, job.ID, promoteJobs, promoteCatalog)
+	}
 	m.scheduleScan()
 	_ = m.store.UpdateJobProgress(context.Background(), job.ID, ports.ImportStatusCompleted, 100, relOut, "")
 	return true

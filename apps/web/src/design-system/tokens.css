@@ -602,12 +602,18 @@ h3 {
 @media (prefers-reduced-motion: no-preference) {
   .motion-panel-in[data-leaving="true"] { translate: 0.75rem 0; }
   .motion-inline-panel[data-leaving="true"] { translate: 0 -0.25rem; }
-  .chrome-player[data-leaving="true"] { translate: 0 calc(var(--player-lift, 0px) + 0.75rem); }
 
   @starting-style {
     .motion-panel-in { translate: 0.75rem 0; }
     .motion-inline-panel { translate: 0 -0.25rem; }
-    .chrome-player { translate: 0 calc(var(--player-lift, 0px) + 0.75rem); }
+  }
+}
+
+@media (width >= 48rem) and (prefers-reduced-motion: no-preference) {
+  .chrome-player[data-leaving="true"] { translate: 0 0.75rem; }
+
+  @starting-style {
+    .chrome-player { translate: 0 0.75rem; }
   }
 }
 
@@ -1075,10 +1081,6 @@ dialog[open]::backdrop {
   box-shadow: 0 2px 6px oklch(0% 0 0 / 0.22);
 }
 
-.safe-pb {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
-}
-
 .no-scrollbar,
 .mobile-control-row {
   scrollbar-width: none;
@@ -1088,15 +1090,17 @@ dialog[open]::backdrop {
   display: none;
 }
 
-/* Toast Top-Layer transition (separate transition-behavior: allow-discrete) */
+.toast-viewport {
+  inset-block-start: calc(0.75rem + env(safe-area-inset-top));
+  inset-inline-end: max(0.75rem, env(safe-area-inset-right));
+  inline-size: min(23rem, calc(100% - max(0.75rem, env(safe-area-inset-right)) - max(0.75rem, env(safe-area-inset-left))));
+}
+
+/* Toast entrance */
 .toast-item {
-  inset: auto;
-  margin: 0;
-  position: relative;
   opacity: 1;
   transform: translateY(0);
-  transition: opacity var(--motion-enter) var(--motion-ease-out), transform var(--motion-enter) var(--motion-ease-out), display var(--motion-enter), overlay var(--motion-enter);
-  transition-behavior: allow-discrete;
+  transition: opacity var(--motion-enter) var(--motion-ease-out), transform var(--motion-enter) var(--motion-ease-out);
 }
 
 @starting-style {
@@ -1104,13 +1108,6 @@ dialog[open]::backdrop {
     opacity: 0;
     transform: translateY(10px);
   }
-}
-
-.toast-item[popover]:is(:popover-open, .\:popover-open) {
-  position: relative;
-  inset: auto;
-  margin: 0;
-  display: flex;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1206,10 +1203,15 @@ dialog.dialog-sheet {
 
   .mobile-control-row > * {
     flex-shrink: 0;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .mobile-control-row :is(button, a, input, select):focus-visible {
+    outline-offset: -2px;
   }
 
   .mobile-control-row > :is(button, a, select) {
-    max-inline-size: min(12rem, 100%);
     min-block-size: 2.75rem;
     white-space: nowrap;
   }
@@ -1245,6 +1247,86 @@ dialog.dialog-sheet {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     box-shadow: none;
+    padding-inline: max(0.75rem, env(safe-area-inset-left)) max(0.75rem, env(safe-area-inset-right));
+  }
+
+  html:has(.app-stage-content) {
+    scroll-padding-block-start: calc(4.75rem + env(safe-area-inset-top));
+  }
+
+  .app-stage-content {
+    --minimum-dock-space: 6rem;
+    padding-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right));
+    padding-block-end: max(
+      calc(var(--minimum-dock-space) + env(safe-area-inset-bottom)),
+      calc(var(--mobile-dock-height, 0px) + 1rem)
+    );
+  }
+
+  .app-stage-content[data-player="true"] {
+    --minimum-dock-space: 10rem;
+  }
+
+  .app-stage-content :focus {
+    scroll-margin-block-end: calc(var(--mobile-dock-height, 0px) + 1rem);
+  }
+
+  .mobile-dock {
+    position: fixed;
+    z-index: 30;
+    inset: auto max(0.75rem, env(safe-area-inset-right)) 0 max(0.75rem, env(safe-area-inset-left));
+    padding-block-end: calc(0.625rem + env(safe-area-inset-bottom));
+    pointer-events: none;
+  }
+
+  .mobile-dock > :is(.chrome-player, .chrome-fab),
+  .mobile-dock-nav nav {
+    pointer-events: auto;
+  }
+
+  .mobile-dock-nav {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition: grid-template-rows var(--motion-control) var(--motion-ease-out),
+      opacity var(--motion-control) var(--motion-ease-out);
+  }
+
+  .mobile-dock-nav > nav {
+    min-block-size: 0;
+    overflow: clip;
+  }
+
+  .chrome-player ~ .mobile-dock-nav > nav {
+    margin-block-start: 0.375rem;
+  }
+
+  .mobile-dock-nav[data-hidden="true"] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  .mobile-dock-nav[data-hidden="true"] > nav {
+    visibility: hidden;
+    border-block-width: 0;
+    margin-block-start: 0;
+  }
+
+  .pwa-update-notice {
+    inset-block-end: calc(1rem + env(safe-area-inset-bottom));
+  }
+
+  .pwa-update-notice[data-shell="true"] {
+    inset-block-end: calc(var(--mobile-dock-height, 0px) + 0.75rem);
+  }
+
+  .pwa-update-notice[data-fab="true"] {
+    inset-block-end: calc(var(--mobile-dock-height, 0px) + 4rem);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mobile-dock-nav {
+      transition: none;
+    }
   }
 }
 
@@ -1279,25 +1361,6 @@ html:has(.mobile-library-drawer[open]) {
   }
 }
 
-/* Mobile bottom navigation and scroll-to-top motion */
-.chrome-nav {
-  transform: translate3d(0, 0, 0);
-  opacity: 1;
-  transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease;
-}
-
-.chrome-nav[data-hidden="true"]:not(:has(:focus-visible)) {
-  transform: translate3d(0, calc(100% + 1.5rem), 0);
-  opacity: 0;
-  pointer-events: none;
-}
-
-@media (max-width: 767px) {
-  .chrome-player[data-nav-hidden="true"] {
-    bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
-  }
-}
-
 .chrome-fab {
   background-color: var(--color-accent);
   color: var(--color-accent-contrast);
@@ -1315,11 +1378,9 @@ html:has(.mobile-library-drawer[open]) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chrome-nav,
   .chrome-fab {
     transition-duration: 100ms;
   }
-  .chrome-nav[data-hidden="true"]:not(:has(:focus-visible)),
   .chrome-fab {
     transform: none;
   }
@@ -1467,21 +1528,6 @@ progress.import-progress::-moz-progress-bar {
 
   .context-menu[data-leaving="true"] { transform: translateY(-0.25rem) scale(0.98); }
   .toast-item[data-leaving="true"] { transform: translateY(0.5rem); }
-}
-
-@media (max-width: 767px) and (prefers-reduced-motion: no-preference) {
-  .chrome-player,
-  .chrome-player[data-nav-hidden="true"] {
-    bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
-    translate: 0 var(--player-lift);
-  }
-
-  .chrome-player { --player-lift: -4.375rem; }
-  .chrome-player[data-nav-hidden="true"] { --player-lift: 0px; }
-
-  .chrome-player[data-leaving="true"] {
-    translate: 0 calc(var(--player-lift) + 0.75rem);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

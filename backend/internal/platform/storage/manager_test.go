@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +14,62 @@ import (
 
 type memStorageStore struct {
 	settings *ports.StorageSettings
+}
+
+func TestBrowseFilesFoldersTypesAndPagination(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	album := filepath.Join(root, "imports", "Album")
+	if err := os.MkdirAll(album, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(album, name), []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("thumb.webp")
+	write("notes.txt")
+	for i := 0; i <= storageBrowsePageSize; i++ {
+		write(fmt.Sprintf("song-%03d.mp3", i))
+	}
+	manager := NewManager(Config{MusicRootDir: root, Store: &memStorageStore{}})
+	browse := func(query ports.StorageBrowseQuery) *ports.StorageBrowsePage {
+		t.Helper()
+		page, err := manager.BrowseFiles(ctx, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+
+	top := browse(ports.StorageBrowseQuery{})
+	if len(top.Entries) != 1 || !top.Entries[0].Directory || top.Entries[0].Path != "imports" {
+		t.Fatalf("root must expose the actual directory: %+v", top)
+	}
+	nested := browse(ports.StorageBrowseQuery{Folder: "imports"})
+	if len(nested.Entries) != 1 || nested.Entries[0].Name != "Album" || !nested.Entries[0].Directory {
+		t.Fatalf("want nested album: %+v", nested)
+	}
+	mp3 := browse(ports.StorageBrowseQuery{Folder: "imports/Album", Kind: "mp3"})
+	if len(mp3.Entries) != storageBrowsePageSize || mp3.Total != storageBrowsePageSize+1 || !mp3.HasMore {
+		t.Fatalf("incorrect first page: count=%d total=%d more=%v", len(mp3.Entries), mp3.Total, mp3.HasMore)
+	}
+	mp3Tail := browse(ports.StorageBrowseQuery{Kind: "mp3", Offset: storageBrowsePageSize})
+	if len(mp3Tail.Entries) != 1 || mp3Tail.HasMore || mp3Tail.Entries[0].Name != "song-100.mp3" {
+		t.Fatalf("incorrect second page: %+v", mp3Tail)
+	}
+	covers := browse(ports.StorageBrowseQuery{Kind: "image", Search: "THUMB"})
+	if len(covers.Entries) != 1 || covers.Entries[0].Path != "imports/Album/thumb.webp" {
+		t.Fatalf("incorrect thumbnail result: %+v", covers)
+	}
+	if _, err := manager.BrowseFiles(ctx, ports.StorageBrowseQuery{Folder: "../outside"}); !errors.Is(err, ports.ErrInvalidStorageConfig) {
+		t.Fatalf("non-local folder should be rejected: %v", err)
+	}
+	if _, err := manager.BrowseFiles(ctx, ports.StorageBrowseQuery{Folder: "imports/Album/thumb.webp"}); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("file cannot be opened as a folder: %v", err)
+	}
 }
 
 func (s *memStorageStore) GetStorageSettings(_ context.Context) (*ports.StorageSettings, error) {

@@ -130,6 +130,9 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 			return nil, err
 		}
 		codeMailer = sender
+		log.Info("authentication email enabled", slog.String("smtp_address", cfg.OxmailAddress))
+	} else {
+		log.Info("authentication email disabled (SMTP env vars not configured)")
 	}
 
 	db, err := sqlite.Open(ctx, cfg.SQLitePath, cfg.SQLiteMaxReadConns)
@@ -348,6 +351,10 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	mux.Handle("POST /api/v1/imports/upload", authMut(importHandlers.HandleUpload))
 	mux.Handle("POST /api/v1/imports/youtube", authMut(importHandlers.HandleEnqueueYouTube))
 	mux.Handle("POST /api/v1/imports/youtube/probe", authMut(importHandlers.HandleProbeYouTube))
+	mux.Handle("POST /api/v1/imports/queue/pause", authMut(importHandlers.HandleSetQueuePaused))
+	mux.Handle("POST /api/v1/imports/bulk/cancel", authMut(importHandlers.HandleBulkCancel))
+	mux.Handle("POST /api/v1/imports/bulk/delete", authMut(importHandlers.HandleBulkDelete))
+	mux.Handle("POST /api/v1/imports/bulk/retry", authMut(importHandlers.HandleBulkRetry))
 	mux.Handle("PATCH /api/v1/imports/{id}", authMut(importHandlers.HandleUpdateImport))
 	mux.Handle("DELETE /api/v1/imports/{id}", authMut(importHandlers.HandleDeleteImport))
 	mux.Handle("POST /api/v1/imports/{id}/cancel", authMut(importHandlers.HandleCancelImport))

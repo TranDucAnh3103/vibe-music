@@ -1,6 +1,6 @@
 import { useOptionalPlayer } from '../player/playerContext';
 import { LanguageControl } from '../../components/LanguageControl';
-import { t, translateText, type Message } from '../../lib/i18n';
+import { t, type Message } from '../../lib/i18n';
 import { A } from '@solidjs/router';
 import { For, Show, createEffect } from 'solid-js';
 import {
@@ -8,28 +8,36 @@ import {
   FolderIcon,
   LibraryIcon,
   MoonIcon,
+  MusicNoteIcon,
   ShieldIcon,
   SunIcon,
+  UploadIcon,
   UsersIcon,
 } from '../../components/Icons';
 import { schemeOverride, setTheme, type SchemeOverride } from '../../lib/theme';
+import { mobileNavigationPinned, setMobileNavigationPinned } from '../../lib/mobileNavigationPreference';
 import { useAuth } from '../auth/authContext';
 import { AccountSettings } from './AccountSettings';
 import { AdminSettings } from './AdminSettings';
+import { ImportQueueSettings } from './ImportQueueSettings';
+import { PlaybackSettings, SettingToggle } from './PlaybackSettings';
 import { SettingsPanel } from './SettingsPanel';
 import { StorageSettingsPanel } from './StorageSettingsPanel';
 
 const personalLinks = [
-  { id: 'settings-account', label: 'Account & Security', icon: ShieldIcon },
-  { id: 'settings-sessions', label: 'Active Sessions', icon: ActivityIcon },
-  { id: 'settings-appearance', label: 'Appearance', icon: SunIcon },
-];
+  { id: 'settings-account', label: 'uiAccountSecurity', icon: ShieldIcon },
+  { id: 'settings-sessions', label: 'uiActiveSessions', icon: ActivityIcon },
+  { id: 'settings-appearance', label: 'appearance', icon: SunIcon },
+  { id: 'settings-playback', label: 'playback', icon: MusicNoteIcon },
+  { id: 'settings-your-media', label: 'settingsMediaManagement', icon: FolderIcon },
+] satisfies { id: string; label: Message; icon: typeof SunIcon }[];
 
 const adminLinks = [
-  { id: 'settings-users', label: 'Accounts & Access', icon: UsersIcon },
-  { id: 'settings-library', label: 'Library scan', icon: LibraryIcon },
-  { id: 'settings-storage', label: 'Storage', icon: FolderIcon },
-];
+  { id: 'settings-users', label: 'uiAccountsAccess', icon: UsersIcon },
+  { id: 'settings-library', label: 'uiLibraryScan', icon: LibraryIcon },
+  { id: 'settings-imports', label: 'settingsImportControls', icon: UploadIcon },
+  { id: 'settings-storage', label: 'uiStorage', icon: FolderIcon },
+] satisfies { id: string; label: Message; icon: typeof SunIcon }[];
 
 const themeOptions: readonly { value: SchemeOverride; label: Message }[] = [
   { value: 'light', label: 'light' },
@@ -37,7 +45,7 @@ const themeOptions: readonly { value: SchemeOverride; label: Message }[] = [
   { value: null, label: 'system' },
 ];
 
-function SettingsLinks(props: { links: typeof personalLinks; label: string }) {
+function SettingsLinks(props: { links: readonly { id: string; label: Message; icon: typeof SunIcon }[]; label: string }) {
   return (
     <div class="min-w-0">
       <p class="mb-1.5 px-1 text-xs font-semibold text-[var(--color-text-muted)]">{props.label}</p>
@@ -47,10 +55,10 @@ function SettingsLinks(props: { links: typeof personalLinks; label: string }) {
             <li>
               <a
                 href={`#${link.id}`}
-                class="inline-flex min-h-9 min-w-0 items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-accent-soft)] max-md:w-36 @min-[52rem]:w-full @min-[52rem]:text-sm"
+                class="inline-flex min-h-11 min-w-0 items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--color-text)] hover:bg-[var(--color-accent-soft)] @min-[52rem]:w-full @min-[52rem]:text-sm @min-[52rem]:whitespace-normal"
               >
                 <link.icon class="size-4 shrink-0 text-[var(--color-accent)]" />
-                <span class="min-w-0 max-md:truncate">{translateText(link.label)}</span>
+                <span class="min-w-0">{t(link.label)}</span>
               </a>
             </li>
           )}
@@ -87,7 +95,7 @@ export function SettingsPage() {
         <nav aria-label={t('uiSettingsSections')}
           class="glass-panel grid min-w-0 grid-cols-1 gap-3 rounded-2xl p-3 @min-[52rem]:sticky @min-[52rem]:top-3 @min-[52rem]:gap-4"
         >
-          <SettingsLinks label={t('uiPersonal')} links={personalLinks} />
+          <SettingsLinks label={t('uiPersonal')} links={playback ? personalLinks : personalLinks.filter((link) => link.id !== 'settings-playback')} />
           <Show when={isAdmin()}>
             <div class="border-t border-[var(--color-glass-border)] pt-3">
               <SettingsLinks label={t('uiAdministration')} links={adminLinks} />
@@ -131,40 +139,35 @@ export function SettingsPage() {
                 }}
               </For>
             </div>
-            <div class="mt-3"><LanguageControl /></div>
-          </SettingsPanel>
-          <Show when={playback} keyed>{(player) => (
-          <SettingsPanel id="settings-playback" title={t('playback')} description={t('autoplayHint')}
-            icon={<ActivityIcon class="size-5" />}>
-            <label class="inline-flex min-h-10 items-center gap-3 text-sm font-medium">
-              <input type="checkbox" checked={player.autoplay()} onChange={(event) => player.setAutoplay(event.currentTarget.checked)} />
-              {t('autoplay')}
-            </label>
-            <div class="grid min-w-0 gap-1.5 py-2">
-              <label for="streaming-quality" class="text-sm font-medium">{t('streamingQuality')}</label>
-              <select id="streaming-quality" class="form-input w-full max-w-64" value={player.streamingPreference()}
-                aria-describedby="streaming-quality-description"
-                onChange={(event) => {
-                  const mode = event.currentTarget.value;
-                  if (mode === 'auto' || mode === 'saver' || mode === 'original') player.setStreamingPreference(mode);
-                }}>
-                <option value="auto">{t('streamingAuto')}</option>
-                <option value="saver">{t('streamingSaver')}</option>
-                <option value="original">{t('streamingOriginal')}</option>
-              </select>
-              <p id="streaming-quality-description" role="status" class="text-xs text-[var(--color-text-muted)]">
-                {t(player.streamingQuality() === 'saver' ? 'streamingSaverActive' : 'streamingOriginalActive')}
-              </p>
+            <div class="mt-3 grid gap-3">
+              <LanguageControl />
+              <SettingToggle label={t('settingsMobileNav')} description={t('settingsMobileNavHint')}
+                checked={mobileNavigationPinned()} onChange={setMobileNavigationPinned} />
             </div>
-            <label class="flex min-h-10 items-center gap-3 text-sm font-medium">
-              <input type="checkbox" checked={player.normalizeAudio()} onChange={(event) => player.setNormalizeAudio(event.currentTarget.checked)} />
-              {t('normalizeAudio')}
-            </label>
-            <A href="/devices" class="inline-flex min-h-10 items-center text-sm text-[var(--color-accent)]">{t('remotePlayback')}</A>
           </SettingsPanel>
-          )}</Show>
+          <Show when={playback} keyed>{(player) => <PlaybackSettings player={player} />}</Show>
+          <SettingsPanel id="settings-your-media" title={t('settingsMediaManagement')} description={t('settingsMediaManagementDescription')}
+            icon={<FolderIcon class="size-5" />}>
+            <div class="grid gap-3">
+              <Show when={playback} keyed>{(player) => (
+                <SettingToggle label={t('settingsPlaybackHistory')} description={t('settingsPlaybackHistoryHint')}
+                  checked={player.saveListeningHistory()} onChange={player.setSaveListeningHistory} />
+              )}</Show>
+              <div class="mobile-control-row flex flex-wrap items-center gap-2">
+                <For each={[
+                  { href: '/downloads', label: 'settingsOpenDownloads' },
+                  { href: '/history', label: 'settingsOpenHistory' },
+                  { href: '/queue', label: 'settingsOpenQueue' },
+                  { href: '/devices', label: 'remotePlayback' },
+                ] as const}>
+                  {(item) => <A href={item.href} class="glass-pill inline-flex min-h-11 items-center rounded-full px-3 text-sm">{t(item.label)}</A>}
+                </For>
+              </div>
+            </div>
+          </SettingsPanel>
           <Show when={isAdmin()}>
             <AdminSettings />
+            <ImportQueueSettings />
             <StorageSettingsPanel />
           </Show>
         </div>

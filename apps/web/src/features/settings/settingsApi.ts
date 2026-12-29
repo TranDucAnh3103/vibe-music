@@ -164,11 +164,24 @@ export interface StorageFileEntry {
   in_imports: boolean;
 }
 
-export interface StorageFileList {
-  files: StorageFileEntry[];
-  total_count: number;
-  total_bytes: number;
-  truncated: boolean;
+export type StorageBrowseKind = '' | 'audio' | 'mp3' | 'image' | 'other';
+
+export interface StorageBrowseQuery {
+  folder: string;
+  search: string;
+  kind: StorageBrowseKind;
+  offset: number;
+}
+
+export interface StorageBrowseEntry extends StorageFileEntry {
+  directory: boolean;
+  kind: 'folder' | 'audio' | 'image' | 'other';
+}
+
+export interface StorageBrowsePage {
+  entries: StorageBrowseEntry[];
+  total: number;
+  has_more: boolean;
 }
 
 export interface StorageDeleteResult {
@@ -177,6 +190,7 @@ export interface StorageDeleteResult {
   missing_files: number;
   cleaned_tracks: number;
   cleaned_import_jobs: number;
+  deleted_track_ids?: string[] | null;
   deleted_paths: string[];
   errors: string[];
   status: StorageStatus;
@@ -230,8 +244,11 @@ export async function updateAdminStorage(
   });
 }
 
-export async function fetchAdminStorageFiles(): Promise<StorageFileList> {
-  return apiJson<StorageFileList>('/api/v1/admin/storage/files');
+export async function fetchAdminStorageFiles(query: StorageBrowseQuery, signal: AbortSignal): Promise<StorageBrowsePage> {
+  const params = new URLSearchParams({
+    folder: query.folder, q: query.search, kind: query.kind, offset: String(query.offset),
+  });
+  return apiJson<StorageBrowsePage>(`/api/v1/admin/storage/files?${params}`, { signal });
 }
 
 export async function deleteAdminStorageFiles(

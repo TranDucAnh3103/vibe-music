@@ -45,11 +45,12 @@ type audioMeta struct {
 	Genre       string
 	Year        int
 	TrackNumber int
+	ClearAlbum  bool
 }
 
 func (m audioMeta) hasAny() bool {
 	return m.Title != "" || m.Artist != "" || m.AlbumArtist != "" ||
-		m.Album != "" || m.Genre != "" || m.Year > 0 || m.TrackNumber > 0
+		m.Album != "" || m.Genre != "" || m.Year > 0 || m.TrackNumber > 0 || m.ClearAlbum
 }
 
 func (m audioMeta) hasOrgFields() bool {
@@ -416,11 +417,15 @@ func buildFFmpegMetadataArgs(inAudio, coverJPG, outAudio string, convertToMP3 bo
 	if meta.Artist != "" {
 		args = append(args, "-metadata", "artist="+meta.Artist)
 	}
-	if meta.AlbumArtist != "" {
-		args = append(args, "-metadata", "album_artist="+meta.AlbumArtist)
-	}
-	if meta.Album != "" {
-		args = append(args, "-metadata", "album="+meta.Album)
+	if meta.ClearAlbum {
+		args = append(args, "-metadata", "album=", "-metadata", "album_artist=")
+	} else {
+		if meta.AlbumArtist != "" {
+			args = append(args, "-metadata", "album_artist="+meta.AlbumArtist)
+		}
+		if meta.Album != "" {
+			args = append(args, "-metadata", "album="+meta.Album)
+		}
 	}
 	if meta.Genre != "" {
 		args = append(args, "-metadata", "genre="+meta.Genre)
@@ -506,22 +511,79 @@ func probeAudioTags(ctx context.Context, runner CommandRunner, audioPath string)
 	})
 }
 
-// applyDefaultSingleAlbum groups standalone tracks lacking an explicit album tag
-// under their artist name so they never land in "Unknown Album", and subsequent
-// singles by the same artist automatically join that artist's album.
-func applyDefaultSingleAlbum(meta audioMeta, isPlaylist bool) audioMeta {
-	if isPlaylist || meta.Album != "" {
-		return meta
+const singlesFolderName = "Singles"
+
+// createStageDir creates an isolated temporary directory strictly outside MUSIC_ROOT_DIR
+// so Gonic's file watcher never indexes partial downloads or temporary .mp3 files.
+func createStageDir(id string) (string, func(), error) {
+	base := ytDlpTempDir()
+	stageDir := filepath.Join(base, "mypop-stage-"+id)
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		return "", func() {}, err
 	}
-	owner := firstNonEmpty(meta.AlbumArtist, meta.Artist)
-	if owner == "" {
-		return meta
+	return stageDir, func() { _ = os.RemoveAll(stageDir) }, nil
+}
+
+// moveFileAtomicSafe moves src into dst without ever leaving a partial audio-extension
+// file inside the Gonic-watched library folder. Cross-device moves copy via a hidden
+// non-audio `.mypop-tmp` file and atomically rename to dst.
+func moveFileAtomicSafe(src, dst string) error {
+	dstDir := filepath.Dir(dst)
+	if err := os.Rename(src, dst); err == nil {
+		return chmodPublicFile(dst)
 	}
-	meta.Album = owner
-	if meta.AlbumArtist == "" {
-		meta.AlbumArtist = owner
+	id, err := randomHexID()
+	if err != nil {
+		return err
 	}
-	return meta
+	partPath := filepath.Join(dstDir, "."+id+".mypop-tmp")
+	defer func() { _ = os.Remove(partPath) }()
+
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+
+	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	if err := chmodPublicFile(partPath); err != nil {
+		return err
+	}
+	if err := os.Rename(partPath, dst); err != nil {
+		return err
+	}
+	_ = os.Remove(src)
+	return chmodPublicFile(dst)
+}
+
+func isSameDirName(importDir, targetDir, name string) bool {
+	if importDir == "" || targetDir == "" {
+		return false
+	}
+	rel, err := filepath.Rel(importDir, targetDir)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(filepath.ToSlash(rel), name)
+}
+
+func isSyntheticAlbumName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	return low == "" || low == "unknown album" || low == "singles"
 }
 
 func buildArtistAlbumFolder(meta audioMeta) string {
@@ -530,11 +592,11 @@ func buildArtistAlbumFolder(meta audioMeta) string {
 		artist = meta.Artist
 	}
 	if artist == "" {
-		artist = "Unknown Artist"
+		return singlesFolderName
 	}
 	album := meta.Album
 	if album == "" {
-		album = "Singles"
+		return singlesFolderName
 	}
 	return buildSafeRelativeFolder(artist+"/"+album, "")
 }
@@ -595,6 +657,190 @@ func validateThumbnailURL(raw string) string {
 	return u.String()
 }
 
+func extractYouTubeVideoID(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "youtu.be" {
+		id := strings.Trim(u.Path, "/")
+		if idx := strings.IndexByte(id, '/'); idx >= 0 {
+			id = id[:idx]
+		}
+		return strings.TrimSpace(id)
+	}
+	if v := strings.TrimSpace(u.Query().Get("v")); v != "" {
+		return v
+	}
+	for _, prefix := range []string{"/shorts/", "/live/", "/embed/"} {
+		if strings.HasPrefix(u.Path, prefix) {
+			id := strings.TrimPrefix(u.Path, prefix)
+			if idx := strings.IndexByte(id, '/'); idx >= 0 {
+				id = id[:idx]
+			}
+			return strings.TrimSpace(id)
+		}
+	}
+	return ""
+}
+
+func youtubeDedupeKey(rawURL string) string {
+	if isPlaylistCandidate(rawURL) {
+		return "pl:" + strings.TrimSpace(rawURL)
+	}
+	if id := extractYouTubeVideoID(rawURL); id != "" {
+		return "yt:" + id
+	}
+	return "url:" + strings.TrimSpace(rawURL)
+}
+
+func dedupeYouTubeURLs(urls []string) []string {
+	seen := make(map[string]struct{}, len(urls))
+	out := make([]string, 0, len(urls))
+	for _, raw := range urls {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		key := youtubeDedupeKey(trimmed)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+func canonicalizePlaylistEntryURL(id, rawURL string) string {
+	entryURL := strings.TrimSpace(rawURL)
+	trimmedID := strings.TrimSpace(id)
+	if entryURL == "" && trimmedID != "" {
+		return "https://www.youtube.com/watch?v=" + trimmedID
+	}
+	if entryURL != "" && !strings.HasPrefix(entryURL, "http") {
+		return "https://www.youtube.com/watch?v=" + entryURL
+	}
+	if vid := extractYouTubeVideoID(entryURL); vid != "" {
+		return "https://www.youtube.com/watch?v=" + vid
+	}
+	return entryURL
+}
+
+func commonChannel(entries []struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	URL      string `json:"url"`
+	Uploader string `json:"uploader"`
+	Channel  string `json:"channel"`
+}) string {
+	var first string
+	distinct := make(map[string]struct{})
+	for _, e := range entries {
+		u := cleanMetaText(firstNonEmpty(e.Channel, e.Uploader), 160)
+		if u == "" {
+			continue
+		}
+		if first == "" {
+			first = u
+		}
+		distinct[strings.ToLower(u)] = struct{}{}
+	}
+	if len(distinct) == 1 {
+		return first
+	}
+	return ""
+}
+
+// resolvePlaylistAlbumMeta returns a single consistent (Album, AlbumArtist) pair
+// so Gonic groups every track in a playlist or chunked batch into ONE album
+// without ever forcing a single Artist across multi-author tracks.
+func resolvePlaylistAlbumMeta(playlistTitle, playlistOwner, safeFolder string, userMeta audioMeta) (string, string) {
+	album := firstNonEmpty(
+		cleanMetaText(userMeta.Album, 160),
+		cleanMetaText(playlistTitle, 160),
+		cleanMetaText(safeFolder, 160),
+		"YouTube Playlist",
+	)
+	albumArtist := firstNonEmpty(
+		cleanMetaText(userMeta.AlbumArtist, 160),
+		cleanMetaText(playlistOwner, 160),
+		"Various Artists",
+	)
+	return album, albumArtist
+}
+
+type ytInfoJSON struct {
+	Title       string   `json:"title"`
+	Track       string   `json:"track"`
+	Artist      string   `json:"artist"`
+	Creator     string   `json:"creator"`
+	Uploader    string   `json:"uploader"`
+	Channel     string   `json:"channel"`
+	Genre       string   `json:"genre"`
+	Genres      []string `json:"genres"`
+	ReleaseYear int      `json:"release_year"`
+	ReleaseDate string   `json:"release_date"`
+	UploadDate  string   `json:"upload_date"`
+}
+
+// readYtInfoJSON reads yt-dlp's companion .info.json written inside stageDir
+// (strictly outside /music) and prefers the exact YouTube channel/uploader name
+// for Artist so playlist tracks never inherit a synced album artist.
+func readYtInfoJSON(stageDir, stagedFile string) audioMeta {
+	if stageDir == "" {
+		return audioMeta{}
+	}
+	var candidates []string
+	if stagedFile != "" {
+		stem := strings.TrimSuffix(stagedFile, filepath.Ext(stagedFile))
+		candidates = append(candidates, stem+".info.json")
+	}
+	var raw []byte
+	for _, path := range candidates {
+		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+			raw = data
+			break
+		}
+	}
+	if len(raw) == 0 {
+		if entries, err := os.ReadDir(stageDir); err == nil {
+			for _, ent := range entries {
+				if !ent.IsDir() && strings.HasSuffix(strings.ToLower(ent.Name()), ".info.json") {
+					if data, rErr := os.ReadFile(filepath.Join(stageDir, ent.Name())); rErr == nil && len(data) > 0 {
+						raw = data
+						break
+					}
+				}
+			}
+		}
+	}
+	if len(raw) == 0 {
+		return audioMeta{}
+	}
+	var info ytInfoJSON
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return audioMeta{}
+	}
+	genre := cleanMetaText(info.Genre, 80)
+	if genre == "" && len(info.Genres) > 0 {
+		genre = cleanMetaText(info.Genres[0], 80)
+	}
+	year := 0
+	if info.ReleaseYear >= 1900 && info.ReleaseYear <= 2100 {
+		year = info.ReleaseYear
+	} else {
+		year = parseYear(firstNonEmpty(info.ReleaseDate, info.UploadDate))
+	}
+	return cleanAudioMeta(audioMeta{
+		Title:  firstNonEmpty(info.Track, info.Title),
+		Artist: firstNonEmpty(info.Channel, info.Uploader, info.Artist, info.Creator),
+		Genre:  genre,
+		Year:   year,
+	})
+}
+
 type ytProbeJSON struct {
 	Type          string   `json:"_type"`
 	Title         string   `json:"title"`
@@ -614,6 +860,8 @@ type ytProbeJSON struct {
 	Thumbnail     string   `json:"thumbnail"`
 	PlaylistCount int      `json:"playlist_count"`
 	Entries       []struct {
+		ID        string  `json:"id"`
+		URL       string  `json:"url"`
 		Title     string  `json:"title"`
 		Uploader  string  `json:"uploader"`
 		Channel   string  `json:"channel"`
@@ -637,7 +885,61 @@ func parseProbeJSON(raw []byte, isPlaylistHint bool) (*ports.YouTubeProbeResult,
 		return nil, fmt.Errorf("parse yt-dlp metadata: %w", err)
 	}
 	isPlaylist := parsed.Type == "playlist" || len(parsed.Entries) > 0 || (isPlaylistHint && parsed.PlaylistCount > 0)
-	entryCount := len(parsed.Entries)
+
+	var (
+		entries       []ports.YouTubeProbeEntry
+		seenEntryKeys map[string]struct{}
+		uploaders     = make(map[string]struct{})
+		firstOwner    string
+	)
+	if isPlaylist && len(parsed.Entries) > 0 {
+		seenEntryKeys = make(map[string]struct{}, len(parsed.Entries))
+		entries = make([]ports.YouTubeProbeEntry, 0, len(parsed.Entries))
+		for _, ent := range parsed.Entries {
+			entryURL := canonicalizePlaylistEntryURL(ent.ID, ent.URL)
+			if _, vErr := ValidateYouTubeURL(entryURL); vErr != nil {
+				continue
+			}
+			key := youtubeDedupeKey(entryURL)
+			if _, dup := seenEntryKeys[key]; dup {
+				continue
+			}
+			seenEntryKeys[key] = struct{}{}
+
+			owner := cleanMetaText(firstNonEmpty(ent.Channel, ent.Uploader), 160)
+			if owner != "" {
+				if firstOwner == "" {
+					firstOwner = owner
+				}
+				uploaders[strings.ToLower(owner)] = struct{}{}
+			}
+			entDur := int(ent.Duration + 0.5)
+			if entDur < 0 {
+				entDur = 0
+			}
+			entTitle := cleanMetaText(ent.Title, 200)
+			if entTitle == "" {
+				entTitle = entryURL
+			}
+			entID := strings.TrimSpace(ent.ID)
+			if entID == "" {
+				entID = extractYouTubeVideoID(entryURL)
+			}
+			entries = append(entries, ports.YouTubeProbeEntry{
+				ID:           entID,
+				URL:          entryURL,
+				Title:        entTitle,
+				Artist:       owner,
+				DurationSec:  entDur,
+				ThumbnailURL: validateThumbnailURL(ent.Thumbnail),
+			})
+		}
+	}
+
+	entryCount := len(entries)
+	if entryCount == 0 && len(parsed.Entries) > 0 {
+		entryCount = len(parsed.Entries)
+	}
 	if entryCount == 0 && parsed.PlaylistCount > 0 {
 		entryCount = parsed.PlaylistCount
 	}
@@ -646,16 +948,18 @@ func parseProbeJSON(raw []byte, isPlaylistHint bool) (*ports.YouTubeProbeResult,
 	}
 
 	title := cleanMetaText(firstNonEmpty(parsed.Track, parsed.Title), 200)
-	artist := cleanMetaText(firstNonEmpty(parsed.Artist, parsed.Creator, parsed.Uploader, parsed.Channel), 160)
-	if isPlaylist && artist == "" && len(parsed.Entries) > 0 {
-		artist = cleanMetaText(firstNonEmpty(parsed.Entries[0].Uploader, parsed.Entries[0].Channel), 160)
-	}
+	artist := cleanMetaText(firstNonEmpty(parsed.Channel, parsed.Uploader, parsed.Artist, parsed.Creator), 160)
 	album := cleanMetaText(parsed.Album, 160)
-	if isPlaylist && album == "" {
-		album = title
-	}
 	albumArtist := cleanMetaText(parsed.AlbumArtist, 160)
-	if albumArtist == "" {
+	if isPlaylist {
+		singleOwner := ""
+		if len(uploaders) == 1 {
+			singleOwner = firstOwner
+		}
+		// Never leak a playlist owner or first uploader as a synced per-track artist.
+		artist = singleOwner
+		album, albumArtist = resolvePlaylistAlbumMeta(firstNonEmpty(album, title), firstNonEmpty(albumArtist, singleOwner), "", audioMeta{})
+	} else if albumArtist == "" {
 		albumArtist = artist
 	}
 	genre := cleanMetaText(parsed.Genre, 80)
@@ -674,8 +978,8 @@ func parseProbeJSON(raw []byte, isPlaylistHint bool) (*ports.YouTubeProbeResult,
 		durationSec = 0
 	}
 	thumb := validateThumbnailURL(parsed.Thumbnail)
-	if thumb == "" && len(parsed.Entries) > 0 {
-		thumb = validateThumbnailURL(parsed.Entries[0].Thumbnail)
+	if thumb == "" && len(entries) > 0 {
+		thumb = entries[0].ThumbnailURL
 	}
 
 	return &ports.YouTubeProbeResult{
@@ -689,6 +993,7 @@ func parseProbeJSON(raw []byte, isPlaylistHint bool) (*ports.YouTubeProbeResult,
 		ThumbnailURL: thumb,
 		IsPlaylist:   isPlaylist,
 		EntryCount:   entryCount,
+		Entries:      entries,
 	}, nil
 }
 

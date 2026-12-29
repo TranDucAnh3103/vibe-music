@@ -31,10 +31,10 @@ func (s *AuthStore) IssueRegistrationCode(ctx context.Context, code identity.Reg
 	}
 	now := formatTS(code.IssuedAt)
 	if locked > now {
-		return identity.ErrCodeLocked
+		return identity.WithCooldown(identity.ErrCodeLocked, remainingCooldown(locked, code.IssuedAt, identity.CodeLockDuration))
 	}
 	if issued > formatTS(code.IssuedAt.Add(-identity.CodeResendInterval)) {
-		return identity.ErrCodeRecentlySent
+		return identity.WithCooldown(identity.ErrCodeRecentlySent, remainingResendWait(issued, code.IssuedAt))
 	}
 	if locked != "" || issued < formatTS(code.IssuedAt.Add(-24*time.Hour)) {
 		attempts = 0
@@ -73,7 +73,7 @@ func (s *AuthStore) CompleteRegistration(ctx context.Context, challenge string, 
 	}
 	now := formatTS(at)
 	if locked > now {
-		return nil, identity.ErrCodeLocked
+		return nil, identity.WithCooldown(identity.ErrCodeLocked, remainingCooldown(locked, at, identity.CodeLockDuration))
 	}
 	if expires <= now {
 		return nil, identity.ErrCodeInvalid
@@ -83,7 +83,7 @@ func (s *AuthStore) CompleteRegistration(ctx context.Context, challenge string, 
 		result := identity.ErrCodeInvalid
 		if attempts >= identity.CodeMaxAttempts {
 			locked = formatTS(at.Add(identity.CodeLockDuration))
-			result = identity.ErrCodeLocked
+			result = identity.WithCooldown(identity.ErrCodeLocked, identity.CodeLockDuration)
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE registration_codes SET attempts = ?, locked_until = ? WHERE challenge_id = ?", attempts, locked, challenge); err != nil {
 			return nil, err

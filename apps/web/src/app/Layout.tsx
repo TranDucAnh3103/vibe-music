@@ -2,6 +2,7 @@ import { t, translateText } from '../lib/i18n';
 import { For, Show, createEffect, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
 import { A, useLocation, useNavigate } from '@solidjs/router';
 import { bindThemeListeners } from '../lib/theme';
+import { mobileNavigationPinned } from '../lib/mobileNavigationPreference';
 import {
   createScrollChromeMachine,
   onChromeTouchStart,
@@ -110,6 +111,8 @@ export function Layout(props: LayoutProps) {
   const [newPlName, setNewPlName] = createSignal('');
   const [newPlBusy, setNewPlBusy] = createSignal(false);
   const [chromeStage, setChromeStage] = createSignal<ChromeStage>(0);
+  const [mobileDock, setMobileDock] = createSignal<HTMLDivElement>();
+  const [mobileDockHeight, setMobileDockHeight] = createSignal(0);
   const [edgeBackProgress, setEdgeBackProgress] = createSignal(0);
   const chromeMachine = createScrollChromeMachine(0);
 
@@ -118,10 +121,22 @@ export function Layout(props: LayoutProps) {
     setChromeStage(resetScrollChrome(chromeMachine, y));
   };
 
+  createEffect(() => {
+    if (mobileNavigationPinned()) resetChrome();
+  });
+
   const isAuthPage = () => location.pathname === '/login' || location.pathname === '/register';
   const isStandalone = () =>
     isAuthPage() || (location.pathname === '/health' && auth.status() !== 'authenticated');
   const showShell = () => !isAuthPage() && auth.status() === 'authenticated';
+
+  createEffect(() => {
+    const dock = mobileDock();
+    if (!showShell() || !dock || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => setMobileDockHeight(dock.offsetHeight));
+    observer.observe(dock, { box: 'border-box' });
+    onCleanup(() => observer.disconnect());
+  });
 
   createEffect(() => {
     if (
@@ -178,7 +193,9 @@ export function Layout(props: LayoutProps) {
         location.pathname !== '/' &&
         !isAuthPage() &&
         !document.querySelector('dialog[open], [role="menu"]') &&
-        !(e.target instanceof Element && e.target.closest('input, textarea, select, [role="slider"]'))
+        !(e.target instanceof Element && e.target.closest(
+          'input, textarea, select, [role="slider"], .mobile-control-row, .shelf-track, .mobile-dock',
+        ))
       ) {
         edgeActive = true;
         edgeLocked = false;
@@ -233,7 +250,7 @@ export function Layout(props: LayoutProps) {
       resetEdgeBack();
     };
     const onScroll = () => {
-      if (window.innerWidth >= 768) {
+      if (window.innerWidth >= 768 || mobileNavigationPinned()) {
         if (chromeStage() !== 0) resetChrome();
         return;
       }
@@ -318,7 +335,10 @@ export function Layout(props: LayoutProps) {
           {t('uiSkipToMainContent')}
         </a>
 
-        <div class="relative z-10 flex min-h-screen flex-col md:h-[100dvh] md:min-h-0">
+        <div
+          class="relative z-10 flex min-h-screen flex-col md:h-[100dvh] md:min-h-0"
+          style={{ '--mobile-dock-height': `${mobileDockHeight()}px` }}
+        >
           <Show
             when={showShell()}
             fallback={
@@ -656,9 +676,8 @@ export function Layout(props: LayoutProps) {
                   </header>
 
                   <main
-                    class={`flex-1 px-4 py-5 sm:px-6 md:overflow-y-auto md:overscroll-y-contain md:[scrollbar-gutter:stable] md:py-5 ${
-                      player.currentTrack() ? 'pb-48 md:pb-6' : 'pb-28 md:pb-6'
-                    }`}
+                    class="app-stage-content min-w-0 flex-1 px-4 py-5 sm:px-6 md:overflow-y-auto md:overscroll-y-contain md:[scrollbar-gutter:stable] md:pb-6"
+                    data-player={!!player.currentTrack()}
                   >
                     {props.children}
                   </main>
@@ -668,54 +687,51 @@ export function Layout(props: LayoutProps) {
                 <NowPlayingSidebar />
               </div>
 
-              <PlayerBar navHidden={chromeStage() >= 1} />
+              <div class="mobile-dock shrink-0" ref={setMobileDock}>
+                <PlayerBar />
+                <div
+                  class="mobile-dock-nav md:hidden"
+                  data-hidden={chromeStage() >= 1}
+                  inert={chromeStage() >= 1}
+                >
+                  <nav aria-label={t('uiMobileNavigation')} class="glass-floating rounded-2xl">
+                    <ul class="grid min-h-14 grid-cols-5 px-1 py-1">
+                      <For each={mobileNav}>
+                        {(item) => {
+                          const Icon = item.icon;
+                          return (
+                            <li class="flex min-w-0 items-center justify-center">
+                              <A
+                                href={item.href}
+                                end={item.end}
+                                activeClass="bg-[var(--color-accent-soft)] text-[var(--color-accent)] font-semibold"
+                                inactiveClass="text-[var(--color-text-muted)]"
+                                class="pressable flex h-12 w-full min-w-0 max-w-16 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 text-[11px]"
+                              >
+                                <Icon class="h-[18px] w-[18px]" />
+                                <span class="max-w-full truncate">{translateText(item.label)}</span>
+                              </A>
+                            </li>
+                          );
+                        }}
+                      </For>
+                    </ul>
+                  </nav>
+                </div>
+
+                <Show when={chromeStage() === 2}>
+                  <button
+                    type="button"
+                    aria-label={t('uiScrollToTopAndShowNavigation')}
+                    title={t('uiBackToTop')}
+                    onClick={handleScrollToTop}
+                    class="glass-floating chrome-fab pressable absolute right-0 bottom-[calc(100%+0.5rem)] inline-flex size-11 cursor-pointer items-center justify-center rounded-full shadow-[var(--color-shadow-lg)] md:hidden"
+                  >
+                    <ArrowUpIcon class="h-5 w-5" />
+                  </button>
+                </Show>
+              </div>
             </div>
-
-            {/* Mobile floating glass bottom navigation dock — hides on 1st swipe up */}
-            <nav
-              aria-label={t('uiMobileNavigation')}
-              data-hidden={chromeStage() >= 1 ? 'true' : 'false'}
-              class="glass-floating chrome-nav safe-pb fixed right-3 bottom-2.5 left-3 z-30 rounded-2xl md:hidden"
-            >
-              <ul class="grid h-16 grid-cols-5 px-1">
-                <For each={mobileNav}>
-                  {(item) => {
-                    const Icon = item.icon;
-                    return (
-                      <li class="flex min-w-0 items-center justify-center">
-                        <A
-                          href={item.href}
-                          end={item.end}
-                          activeClass="bg-[var(--color-accent-soft)] text-[var(--color-accent)] font-semibold"
-                          inactiveClass="text-[var(--color-text-muted)]"
-                          class="pressable flex h-12 w-full min-w-0 max-w-16 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 text-[11px]"
-                        >
-                          <Icon class="h-[18px] w-[18px]" />
-                          <span class="max-w-full truncate">{translateText(item.label)}</span>
-                        </A>
-                      </li>
-                    );
-                  }}
-                </For>
-              </ul>
-            </nav>
-
-            {/* Restore bottom navigation after deep scrolling. */}
-            <Show when={chromeStage() === 2}>
-              <button
-                type="button"
-                aria-label={t('uiScrollToTopAndShowNavigation')}
-                title={t('uiBackToTop')}
-                onClick={handleScrollToTop}
-                class={`glass-floating chrome-fab pressable fixed right-3.5 z-40 inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-contrast)] shadow-[var(--color-shadow-lg)] md:hidden ${
-                  player.currentTrack()
-                    ? 'bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))]'
-                    : 'bottom-[calc(1rem+env(safe-area-inset-bottom,0px))]'
-                }`}
-              >
-                <ArrowUpIcon class="h-5 w-5" />
-              </button>
-            </Show>
 
             <ModalDialog open={libraryMenuOpen()} title={t('uiYourLibrary')}
               onClose={() => setLibraryMenuOpen(false)} class="mobile-library-drawer">
@@ -728,7 +744,7 @@ export function Layout(props: LayoutProps) {
                   <SettingsIcon class="size-[18px]" /> {t('settings')}
                 </A>
               </nav>
-              <div class="flex items-center gap-2 border-t border-[var(--color-glass-border)] pt-3">
+              <div class="mobile-control-row flex items-center gap-2 border-t border-[var(--color-glass-border)] pt-3">
                 <ThemeToggle />
                 <Button variant="ghost" size="sm" onClick={() => {
                   setLibraryMenuOpen(false);
@@ -767,7 +783,7 @@ export function Layout(props: LayoutProps) {
                     class="form-input"
                   />
                 </div>
-                <div class="flex justify-end gap-2">
+                <div class="mobile-control-row flex justify-end gap-2">
                   <Button variant="ghost" onClick={() => setNewPlOpen(false)}>
                     {t('cancel')}
                   </Button>
@@ -797,18 +813,16 @@ export function Layout(props: LayoutProps) {
             <div
               role="status"
               aria-live="polite"
-              class={`glass-floating fixed right-4 left-4 z-40 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 ${
-                showShell() && player.currentTrack()
-                  ? 'bottom-44 md:bottom-24'
-                  : showShell()
-                    ? 'bottom-24 md:bottom-4'
-                    : 'bottom-4'
+              data-shell={showShell()}
+              data-fab={showShell() && chromeStage() === 2}
+              class={`glass-floating pwa-update-notice fixed right-4 left-4 z-40 mx-auto flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 ${
+                showShell() && player.currentTrack() ? 'md:bottom-24' : 'md:bottom-4'
               }`}
             >
               <p class="text-sm text-[var(--color-text)]">
                 {t('uiANewApplicationShellUpdateIsReady')}
               </p>
-              <div class="flex items-center gap-2">
+              <div class="mobile-control-row flex items-center gap-2">
                 <Button variant="ghost" onClick={pwa.dismissUpdate}>
                   {t('uiDismiss')}
                 </Button>

@@ -76,6 +76,16 @@ func (s *stubImportService) UpdateJob(_ context.Context, _, id string, meta port
 }
 func (s *stubImportService) DeleteJob(context.Context, string, string) error       { return nil }
 func (s *stubImportService) ClearCompleted(context.Context, string) (int64, error) { return 0, nil }
+func (s *stubImportService) SetQueuePaused(context.Context, bool) error            { return nil }
+func (s *stubImportService) CancelJobs(context.Context, string, []string, bool) (int64, error) {
+	return 2, nil
+}
+func (s *stubImportService) DeleteJobs(context.Context, string, []string, bool) (int64, error) {
+	return 3, nil
+}
+func (s *stubImportService) RetryJobs(context.Context, string, []string, bool) (int64, error) {
+	return 1, nil
+}
 
 func withTestPrincipal(r *http.Request) *http.Request {
 	return r.WithContext(identity.WithPrincipal(r.Context(), identity.Principal{UserID: "user-1", Role: identity.RoleMember}))
