@@ -79,7 +79,8 @@ export function AlbumDetailPage() {
         id: t.id,
         title: t.title,
         artist: t.artist,
-        artist_id: t.artist_id || album()?.artist_id,
+        artist_id: t.artist_id,
+        artists: t.artists,
         album: t.album || album()?.name || '',
         album_id: t.album_id || album()?.id,
         cover_art_id: t.cover_art_id,
@@ -192,7 +193,7 @@ export function AlbumDetailPage() {
                 </h1>
                 <p class="mt-1 text-sm text-[var(--color-text-muted)]">
                   <Show
-                    when={synthetic() ? single()?.artist_id : al().artist_id}
+                    when={synthetic() ? single()?.artist_id : al().artist.trim().toLowerCase() !== 'various artists' && al().artist_id}
                     fallback={
                       <span class="font-semibold text-[var(--color-text)]">{synthetic() ? single()?.artist : al().artist}</span>
                     }

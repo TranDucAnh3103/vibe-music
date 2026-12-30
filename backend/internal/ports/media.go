@@ -20,12 +20,14 @@ type Artist struct {
 	Name       string `json:"name"`
 	AlbumCount int    `json:"album_count"`
 	CoverArtID string `json:"cover_art_id,omitempty"`
+	TrackCount int    `json:"track_count,omitempty"`
 }
 
 // ArtistDetail includes an artist's discography.
 type ArtistDetail struct {
 	Artist
 	Albums []Album `json:"albums"`
+	Tracks []Track `json:"tracks"`
 }
 
 // Album represents a normalized music album summary.
@@ -47,23 +49,30 @@ type AlbumDetail struct {
 	Tracks []Track `json:"tracks"`
 }
 
+type ArtistCredit struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 // Track represents a normalized playable audio track.
 type Track struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Artist      string `json:"artist"`
-	ArtistID    string `json:"artist_id,omitempty"`
-	Album       string `json:"album"`
-	AlbumID     string `json:"album_id,omitempty"`
-	CoverArtID  string `json:"cover_art_id,omitempty"`
-	TrackNumber int    `json:"track_number,omitempty"`
-	DiscNumber  int    `json:"disc_number,omitempty"`
-	DurationSec int    `json:"duration_sec"`
-	BitRate     int    `json:"bit_rate,omitempty"`
-	ContentType string `json:"content_type,omitempty"`
-	Suffix      string `json:"suffix,omitempty"`
-	Year        int    `json:"year,omitempty"`
-	Genre       string `json:"genre,omitempty"`
+	ID          string         `json:"id"`
+	Title       string         `json:"title"`
+	Artist      string         `json:"artist"`
+	ArtistID    string         `json:"artist_id,omitempty"`
+	Artists     []ArtistCredit `json:"artists,omitempty"`
+	Album       string         `json:"album"`
+	AlbumID     string         `json:"album_id,omitempty"`
+	Standalone  bool           `json:"standalone,omitempty"`
+	CoverArtID  string         `json:"cover_art_id,omitempty"`
+	TrackNumber int            `json:"track_number,omitempty"`
+	DiscNumber  int            `json:"disc_number,omitempty"`
+	DurationSec int            `json:"duration_sec"`
+	BitRate     int            `json:"bit_rate,omitempty"`
+	ContentType string         `json:"content_type,omitempty"`
+	Suffix      string         `json:"suffix,omitempty"`
+	Year        int            `json:"year,omitempty"`
+	Genre       string         `json:"genre,omitempty"`
 	// Path is the server-side relative path inside MUSIC_ROOT_DIR returned by Gonic.
 	// Never exposed in HTTP JSON responses.
 	Path string `json:"-"`

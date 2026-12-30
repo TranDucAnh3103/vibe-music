@@ -58,5 +58,6 @@ func (s MusicSource) ClientConfig(base Config) Config {
 	base.GonicBaseURL = strings.TrimRight(s.URL, "/")
 	base.GonicUser, base.GonicPassword = s.Username, s.password
 	base.MusicSources = nil
+	base.MusicRootDir = "" // The remote catalog does not share the local music mount.
 	return base
 }

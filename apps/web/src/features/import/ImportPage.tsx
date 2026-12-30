@@ -1,4 +1,5 @@
 import { localizeError, t } from '../../lib/i18n';
+import { loadFileFailures, saveFileFailures, type ImportFileFailure } from './importRecovery';
 import { createLongPress } from '../../lib/longPress';
 import { createEffect, For, Show, createMemo, createSignal, onCleanup, onMount, untrack } from 'solid-js';
 import { A } from '@solidjs/router';
@@ -17,6 +18,7 @@ import {
   ChevronUpIcon,
   ClockIcon,
   DiscIcon,
+  DownloadIcon,
   EditIcon,
   FolderIcon,
   LibraryIcon,
@@ -61,7 +63,6 @@ import {
   MAX_MIX_VIDEOS,
   YOUTUBE_CHUNK_SIZE,
   createYouTubeBatchPlan,
-  defaultBatchAlbumName,
   isYouTubeMixUrl,
   isYouTubePlaylistUrl,
   loadSavedYouTubeBatch,
@@ -302,6 +303,21 @@ export function ImportPage() {
     paused: false,
   });
   const [jobs, setJobs] = createSignal<ImportJob[]>([]);
+  const [failuresOnly, setFailuresOnly] = createSignal(false);
+  const [fileFailures, setFileFailures] = createSignal<ImportFileFailure[]>([]);
+  createEffect(() => {
+    const userId = auth.user()?.id;
+    setFileFailures(userId ? loadFileFailures(userId) : []);
+  });
+  const rememberFileFailure = (userId: string, path: string, failure?: ImportFileFailure) => {
+    if (!userId || auth.user()?.id !== userId) return;
+    const remaining = fileFailures().filter((entry) => entry.path !== path);
+    const updated = (failure ? [failure, ...remaining] : remaining).slice(0, 200);
+    setFileFailures(updated);
+    saveFileFailures(userId, updated);
+  };
+  const unsuccessfulJobs = createMemo(() => jobs().filter((job) => job.status === "failed" || job.status === "cancelled"));
+  const visibleJobs = () => failuresOnly() ? unsuccessfulJobs() : jobs();
   const queuePaused = () => Boolean(summary().paused);
   const waitingCount = () => summary().queued + summary().active;
   const queueLimit = () => summary().queue_limit ?? MAX_IMPORT_QUEUE;
@@ -387,16 +403,19 @@ export function ImportPage() {
       Boolean(probeResult()?.is_playlist),
   );
 
+  const hasImportFailures = () => unsuccessfulJobs().length > 0 || fileFailures().length > 0 ||
+    (batchPlan()?.chunks.some((chunk) => chunk.failedUrls.length > 0) ?? false);
+
   const selectedJobs = createMemo(() => {
     const sel = selectedJobIds();
     if (sel.size === 0) return [] as ImportJob[];
-    return jobs().filter((j) => sel.has(j.id));
+    return visibleJobs().filter((j) => sel.has(j.id));
   });
   const allJobsSelected = createMemo(
-    () => jobs().length > 0 && selectedJobs().length === jobs().length,
+    () => visibleJobs().length > 0 && selectedJobs().length === visibleJobs().length,
   );
   const someJobsSelected = createMemo(
-    () => selectedJobs().length > 0 && selectedJobs().length < jobs().length,
+    () => selectedJobs().length > 0 && selectedJobs().length < visibleJobs().length,
   );
   const selectedPendingCount = createMemo(
     () =>
@@ -533,7 +552,7 @@ export function ImportPage() {
     if (!silent) setLoading(true);
     setLoadErr(null);
     try {
-      const data = await fetchImports(100);
+      const data = await fetchImports(200);
       if (disposed || request !== queueRequest) return;
       setCapabilities(data.capabilities);
       setSummary(data.summary);
@@ -1048,10 +1067,11 @@ export function ImportPage() {
     if (queue.length === 0 || uploading() || queueRemaining() === 0) return;
 
     setUploading(true);
+    const recoveryUserId = auth.user()?.id ?? "";
     const batchId = `upload-${Date.now()}`;
     const sharedArtist = metaArtist().trim();
-    const sharedAlbumArtist = metaAlbumArtist().trim();
     const sharedAlbum = metaAlbum().trim();
+    const sharedAlbumArtist = metaAlbumArtist().trim() || (sharedAlbum && staged().length > 1 ? 'Various Artists' : '');
     const sharedGenre = metaGenre().trim();
     const sharedYear = parseOptionalYear(metaYear());
     const sharedCover = !coverAutoDetected() ? coverFile() ?? undefined : undefined;
@@ -1103,6 +1123,7 @@ export function ImportPage() {
             },
           });
           applyQueueChanges([uploaded]);
+          rememberFileFailure(recoveryUserId, item.relativePath);
           okCount += 1;
           setStaged((prev) =>
             prev.map((s) => (s.id === item.id ? { ...s, state: 'done', progress: 100 } : s)),
@@ -1117,6 +1138,10 @@ export function ImportPage() {
           }
           failCount += 1;
           const msg = err instanceof Error ? err.message : t('uiUploadFailed');
+          rememberFileFailure(recoveryUserId, item.relativePath, {
+            path: item.relativePath, title: resolvedTitle ?? item.title, artist: resolvedArtist ?? item.artist,
+            album: resolvedAlbum ?? item.album, track_number: item.trackNumber, error: msg,
+          });
           setStaged((prev) =>
             prev.map((s) => (s.id === item.id ? { ...s, state: 'error', error: msg } : s)),
           );
@@ -1169,10 +1194,6 @@ export function ImportPage() {
         if (info.title) setYtTitle(info.title);
         if (info.artist) setYtArtist(info.artist);
       }
-      if (info.is_playlist && info.entry_count > 1) {
-        if (info.album_artist) setYtAlbumArtist((previous) => previous || info.album_artist);
-        if (info.album) setYtAlbum((previous) => previous || info.album);
-      }
       if (info.genre) setYtGenre(info.genre);
       if (info.year >= 1900 && info.year <= 2100) setYtYear(String(info.year));
     } catch (err) {
@@ -1195,8 +1216,8 @@ export function ImportPage() {
     try {
       let targetUrls = urls;
       let isMix = singleMixCandidate();
-      let sharedAlbum = ytAlbum().trim();
-      let sharedAlbumArtist = ytAlbumArtist().trim();
+      const sharedAlbum = ytAlbum().trim();
+      const sharedAlbumArtist = ytAlbumArtist().trim();
       let batchTitle = '';
       let isExpandedPlaylist = false;
 
@@ -1206,8 +1227,6 @@ export function ImportPage() {
       if (urls.length === 1 && existingProbe?.is_playlist && existingProbe.entries && existingProbe.entries.length > 0) {
         targetUrls = existingProbe.entries.map((ent) => ent.url);
         isMix = Boolean(existingProbe.is_mix) || isMix;
-        sharedAlbum = sharedAlbum || existingProbe.album || existingProbe.title;
-        sharedAlbumArtist = sharedAlbumArtist || existingProbe.album_artist || 'Various Artists';
         batchTitle = existingProbe.title || sharedAlbum;
         isExpandedPlaylist = targetUrls.length > 1;
       } else if (urls.length === 1 && isYouTubePlaylistUrl(urls[0]!)) {
@@ -1216,8 +1235,6 @@ export function ImportPage() {
           if (info?.is_playlist && Array.isArray(info.entries) && info.entries.length > 0) {
             targetUrls = info.entries.map((ent) => ent.url);
             isMix = Boolean(info.is_mix) || isMix;
-            sharedAlbum = sharedAlbum || info.album || info.title;
-            sharedAlbumArtist = sharedAlbumArtist || info.album_artist || 'Various Artists';
             batchTitle = info.title || sharedAlbum;
             isExpandedPlaylist = targetUrls.length > 1;
           }
@@ -1233,10 +1250,10 @@ export function ImportPage() {
       // Use the chunked orchestrator when there are > 50 links OR more links than currently free queue slots.
       const shouldChunk = targetUrls.length > YOUTUBE_CHUNK_SIZE || targetUrls.length > queueRemaining();
       if (shouldChunk && (isExpandedPlaylist || targetUrls.length > 1)) {
-        const albumName = sharedAlbum || ytFolder().trim() || defaultBatchAlbumName();
-        const albumArtistName = sharedAlbumArtist || 'Various Artists';
+        const albumName = sharedAlbum;
+        const albumArtistName = albumName ? sharedAlbumArtist || 'Various Artists' : undefined;
         const plan = createYouTubeBatchPlan({
-          title: batchTitle || albumName,
+          title: batchTitle || albumName || t('uiSinglesSection'),
           urls: targetUrls,
           isMix,
           meta: {
@@ -1255,7 +1272,7 @@ export function ImportPage() {
         setProbeErr(null);
         setProbedUrl(null);
         clearYoutubeMetadata();
-        toast.showToast(t('ytBatchStartedToast', [plan.chunks.length, plan.totalUrls, albumName]));
+        toast.showToast(t('ytBatchStartedToast', [plan.chunks.length, plan.totalUrls, albumName || t('uiSinglesSection')]));
         if (!queuePaused()) {
           await advanceBatchPlan();
         }
@@ -1267,20 +1284,14 @@ export function ImportPage() {
         targetUrls.length === 1 &&
         !isExpandedPlaylist &&
         !isYouTubePlaylistUrl(targetUrls[0]!);
-      const effectiveBatchAlbum =
-        isExpandedPlaylist || targetUrls.length > 1
-          ? sharedAlbum || ytFolder().trim() || ''
-          : ytAlbum().trim();
-      const effectiveAlbumArtist =
-        isExpandedPlaylist
-          ? sharedAlbumArtist || 'Various Artists'
-          : ytAlbumArtist().trim() || (targetUrls.length > 1 && effectiveBatchAlbum ? 'Various Artists' : '');
-
+      const effectiveAlbumArtist = sharedAlbum
+        ? sharedAlbumArtist || (singleVideo ? undefined : 'Various Artists')
+        : undefined;
       const res = await enqueueYouTubeUrls(targetUrls, ytFolder().trim(), csrf, {
         title: singleVideo ? ytTitle().trim() || undefined : undefined,
         artist: singleVideo ? ytArtist().trim() || undefined : undefined,
         album_artist: effectiveAlbumArtist || undefined,
-        album: effectiveBatchAlbum || undefined,
+        album: sharedAlbum || undefined,
         genre: ytGenre().trim() || undefined,
         year: parseOptionalYear(ytYear()),
         organize: ytOrganize(),
@@ -1438,11 +1449,45 @@ export function ImportPage() {
     return actions;
   };
 
+  const exportImportFailures = () => {
+    const queueFailures = unsuccessfulJobs().map((job) => ({
+      id: job.id, source: job.source_type, url: job.source_url, title: job.title,
+      album: job.album, artist: job.artist, album_artist: job.album_artist,
+      folder: job.target_folder, genre: job.genre, year: job.year, track_number: job.track_number,
+      status: job.status, error: job.error_message, updated_at: job.updated_at,
+    }));
+    const plan = batchPlan();
+    const failedUrls = new Map<string, string>();
+    for (const url of [...queueFailures.flatMap((job) => job.url ? [job.url] : []),
+      ...(plan?.chunks.flatMap((chunk) => chunk.failedUrls) ?? [])]) {
+      if (url) failedUrls.set(youtubeDedupeKey(url), url);
+    }
+    const report = {
+      version: 1,
+      exported_at: new Date().toISOString(),
+      retry_urls: [...failedUrls.values()],
+      queue: queueFailures,
+      files: fileFailures(),
+      batch_metadata: plan?.meta,
+      upload_options: {
+        folder: uploadFolder(), convert_mp3: convertMp3(), organize: organizeFiles(),
+        artist: metaArtist(), album_artist: metaAlbumArtist(), album: metaAlbum(),
+        genre: metaGenre(), year: metaYear(),
+      },
+    };
+    const href = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = 'vibe-import-failures.json';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(href), 1_000);
+  };
+
   const handleClearCompleted = async () => {
     const csrf = auth.csrfToken();
     if (!csrf) return;
     const removed = await clearCompletedImports(csrf);
-    applyQueueChanges([], jobs().filter((job) => job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled').map((job) => job.id));
+    applyQueueChanges([], jobs().filter((job) => job.status === 'completed').map((job) => job.id));
     toast.showToast(t('uiClearedFinished', [removed, removed === 1 ? 'job' : 'jobs']));
     await loadQueue(true);
   };
@@ -1463,7 +1508,7 @@ export function ImportPage() {
     if (allJobsSelected()) {
       setSelectedJobIds(new Set<string>());
     } else {
-      setSelectedJobIds(new Set(jobs().map((j) => j.id)));
+      setSelectedJobIds(new Set(visibleJobs().map((j) => j.id)));
     }
   };
 
@@ -2406,8 +2451,6 @@ export function ImportPage() {
                           onClick={() => {
                             const snapshot = info();
                             const entries = snapshot.entries ?? [];
-                            if (snapshot.album && !ytAlbum().trim()) setYtAlbum(snapshot.album);
-                            if (snapshot.album_artist && !ytAlbumArtist().trim()) setYtAlbumArtist(snapshot.album_artist);
                             setProbeResult(null);
                             setYtText(entries.map((e) => e.url).join('\n'));
                           }}
@@ -2536,9 +2579,19 @@ export function ImportPage() {
                       type="text"
                       value={ytAlbum()}
                       onInput={(e) => setYtAlbum(e.currentTarget.value)}
-                      placeholder={t('uiAlbumPlaceholder')}
+                      placeholder={t('ytStandaloneAlbumPlaceholder')}
                       class="form-input min-h-10 rounded-xl py-1.5 text-sm"
                     />
+                    <Show when={probeResult()?.album}>
+                      {(album) => (
+                        <Button size="sm" variant="ghost" class="self-start" onClick={() => {
+                          setYtAlbum(album());
+                          if (!ytAlbumArtist().trim()) setYtAlbumArtist(probeResult()?.album_artist || '');
+                        }}>
+                          {t('ytUseSuggestedAlbum', [album()])}
+                        </Button>
+                      )}
+                    </Show>
                   </div>
                   <div class="flex flex-col gap-1">
                     <label for="yt-genre" class="text-xs font-medium text-[var(--color-text)]">
@@ -2776,10 +2829,25 @@ export function ImportPage() {
                 <span>{t('uiScanLibrary')}</span>
               </Button>
             </Show>
-            <Show when={summary().completed > 0 || summary().failed > 0}>
+            <Show when={hasImportFailures()}>
+              <Button variant="secondary" size="sm" onClick={exportImportFailures}>
+                <DownloadIcon class="h-3.5 w-3.5" />
+                <span>{t('exportImportFailures')}</span>
+              </Button>
+            </Show>
+            <Show when={unsuccessfulJobs().length > 0 || failuresOnly()}>
+              <Button variant={failuresOnly() ? 'primary' : 'secondary'} size="sm"
+                aria-pressed={failuresOnly()} onClick={() => {
+                  setFailuresOnly(!failuresOnly());
+                  setSelectedJobIds(new Set<string>());
+                }}>
+                {t('filterImportFailures')}
+              </Button>
+            </Show>
+            <Show when={summary().completed > 0}>
               <Button variant="ghost" size="sm" onClick={() => void handleClearCompleted()}>
                 <TrashIcon class="h-3.5 w-3.5" />
-                <span>{t('uiClearFinished')}</span>
+                <span>{t('clearSuccessfulImports')}</span>
               </Button>
             </Show>
             <Show when={jobs().length > 0}>
@@ -2838,7 +2906,7 @@ export function ImportPage() {
                 onChange={toggleSelectAllJobs}
                 class="h-4 w-4 accent-[var(--color-accent)]"
               />
-              <span class="tabular-nums">{t('importSelectAllJobs', [jobs().length])}</span>
+              <span class="tabular-nums">{t('importSelectAllJobs', [visibleJobs().length])}</span>
             </label>
 
             <Show when={selectedJobIds().size > 0}>
@@ -2888,8 +2956,11 @@ export function ImportPage() {
             </Show>
           </div>
 
+          <Show when={failuresOnly() && visibleJobs().length === 0}>
+            <p class="text-sm text-[var(--color-text-muted)]">{t('noImportFailures')}</p>
+          </Show>
           <ul class="flex flex-col gap-2">
-            <For each={jobs()}>
+            <For each={visibleJobs()}>
               {(job) => {
                 const isActive = () =>
                   job.status === 'queued' ||

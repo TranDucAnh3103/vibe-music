@@ -1,9 +1,11 @@
+import { t } from '../../lib/i18n';
 import { apiJson } from '../../lib/http';
 
 export interface Artist {
   id: string;
   name: string;
   album_count: number;
+  track_count?: number;
   cover_art_id?: string | undefined;
 }
 
@@ -24,8 +26,10 @@ export interface Track {
   title: string;
   artist: string;
   artist_id?: string | undefined;
+  artists?: { id: string; name: string }[];
   album: string;
   album_id?: string | undefined;
+  standalone?: boolean;
   cover_art_id?: string | undefined;
   track_number?: number | undefined;
   disc_number?: number | undefined;
@@ -43,6 +47,7 @@ export interface AlbumDetail extends Album {
 
 export interface ArtistDetail extends Artist {
   albums: Album[];
+  tracks?: Track[];
 }
 
 export type SearchKind = 'tracks' | 'albums' | 'artists';
@@ -236,4 +241,14 @@ export async function updateArtist(artistId: string, payload: LibraryPatchPayloa
 
 export async function deleteArtist(artistId: string, csrfToken: string): Promise<void> {
   await apiJson(`/api/v1/library/artists/${encodeURIComponent(artistId)}`, { method: 'DELETE', csrfToken });
+}
+
+export function artistCardSubtitle(artist: Artist): string {
+  return artist.track_count
+    ? t('uiTracks3', [artist.track_count])
+    : `${artist.album_count} ${t(artist.album_count === 1 ? 'uiAlbum2' : 'uiAlbums2')}`;
+}
+
+export function fetchSingles(size: number, offset: number, signal?: AbortSignal) {
+  return apiJson<{ tracks: Track[]; has_more: boolean }>(`/api/v1/library/singles?size=${size}&offset=${offset}`, { signal });
 }

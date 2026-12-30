@@ -145,13 +145,15 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	}
 
 	var (
-		gonicCheck  health.CheckFunc
-		catalogPort ports.MediaCatalogPort
+		gonicCheck     health.CheckFunc
+		catalogPort    ports.MediaCatalogPort
+		storageCatalog ports.MediaCatalogPort
 	)
 	if streamPort == nil && cfg.GonicEnabled() {
 		gonicClient := gonic.NewClient(cfg)
 		streamPort = gonicClient
 		catalogPort = gonicClient
+		storageCatalog = gonicClient
 		if len(cfg.MusicSources) > 0 {
 			multi := gonic.NewMultiLibrary(gonicClient, cfg, func(ctx context.Context, usernames []string) bool {
 				principal, ok := identity.PrincipalFromContext(ctx)
@@ -170,6 +172,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 		gonicCheck = gonicClient.Ping
 	} else if cp, ok := streamPort.(ports.MediaCatalogPort); ok {
 		catalogPort = cp
+		storageCatalog = cp
 	}
 
 	healthHandler := health.New(health.Options{
@@ -194,7 +197,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 		Store:             storageStore,
 		MediaCleaner:      musicStore,
 		ImportCleaner:     importStore,
-		Catalog:           catalogPort,
+		Catalog:           storageCatalog,
 		Logger:            log,
 		DefaultVPSRoot:    cfg.VPSStorageRoot,
 		DefaultQuotaBytes: cfg.StorageQuotaBytes,
@@ -222,7 +225,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	libraryHandlers := httpx.NewLibraryHandlers(catalogPort, log)
 	libraryHandlers.SetEmbeddedCover(importer.NewEmbeddedCoverLoader(catalogPort, cfg.MusicRootDir))
 	libraryCRUDHandlers := httpx.NewLibraryCRUDHandlers(catalogPort, importMgr, musicStore, log)
-	musicHandlers := httpx.NewMusicHandlers(musicStore, log)
+	musicHandlers := httpx.NewMusicHandlers(musicStore, log).WithCatalog(catalogPort)
 	importHandlers := httpx.NewImportHandlers(importMgr, cfg.ImportMaxUploadBytes, log)
 	storageHandlers := httpx.NewStorageHandlers(storageMgr, log)
 
@@ -290,6 +293,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger, streamPort po
 	// Media catalog & cover art facade endpoints (never expose Gonic URLs or credentials).
 	mux.Handle("GET /api/v1/library/folders", authRead(libraryHandlers.HandleMusicFolders))
 	mux.Handle("GET /api/v1/library/albums", authRead(libraryHandlers.HandleListAlbums))
+	mux.Handle("GET /api/v1/library/singles", authRead(libraryHandlers.HandleListSingles))
 	mux.Handle("GET /api/v1/library/albums/{id}", authRead(libraryHandlers.HandleGetAlbum))
 	mux.Handle("PATCH /api/v1/library/albums/{id}", adminMut(libraryCRUDHandlers.HandleUpdateAlbum))
 	mux.Handle("DELETE /api/v1/library/albums/{id}", adminMut(libraryCRUDHandlers.HandleDeleteAlbum))

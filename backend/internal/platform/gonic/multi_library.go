@@ -2,6 +2,7 @@ package gonic
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/mypop-music/mypop-music/backend/internal/config"
@@ -61,6 +62,12 @@ func prefixTrack(track *ports.Track, prefix string) {
 	track.ID = namespaced(prefix, track.ID)
 	track.AlbumID = namespaced(prefix, track.AlbumID)
 	track.ArtistID = namespaced(prefix, track.ArtistID)
+	if prefix != "" {
+		track.Artists = slices.Clone(track.Artists)
+		for i := range track.Artists {
+			track.Artists[i].ID = namespaced(prefix, track.Artists[i].ID)
+		}
+	}
 	if prefix != "" && strings.HasPrefix(track.CoverArtID, ports.EmbeddedCoverPrefix) {
 		// The remote source does not share the local filesystem.
 		track.CoverArtID = ""
@@ -129,6 +136,9 @@ func (m *MultiLibrary) GetArtist(ctx context.Context, id string) (*ports.ArtistD
 	artist.CoverArtID = namespaced(prefix, artist.CoverArtID)
 	for i := range artist.Albums {
 		prefixAlbum(&artist.Albums[i], prefix)
+	}
+	for i := range artist.Tracks {
+		prefixTrack(&artist.Tracks[i], prefix)
 	}
 	return artist, nil
 }

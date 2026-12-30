@@ -275,6 +275,26 @@ func (f *fakeImportCleaner) DeleteAllJobs(_ context.Context) (int64, error) {
 	return 3, nil
 }
 
+type staleStorageCatalog struct {
+	ports.MediaCatalogPort
+}
+
+func (staleStorageCatalog) GetAlbumList(context.Context, ports.AlbumListQuery) ([]ports.Album, error) {
+	return []ports.Album{{ID: "album-1"}}, nil
+}
+
+func (staleStorageCatalog) GetAlbum(context.Context, string) (*ports.AlbumDetail, error) {
+	return nil, ports.ErrNotFound
+}
+
+func (staleStorageCatalog) GetIndexedAlbum(context.Context, string) (*ports.AlbumDetail, error) {
+	return &ports.AlbumDetail{Tracks: []ports.Track{{ID: "track-1", Path: "imports/Artist/Album/one.mp3"}}}, nil
+}
+
+func (staleStorageCatalog) StartScan(context.Context) (*ports.ScanStatus, error) {
+	return &ports.ScanStatus{}, nil
+}
+
 func TestListDeleteFilesAndPurgeMusicStorage(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -299,6 +319,7 @@ func TestListDeleteFilesAndPurgeMusicStorage(t *testing.T) {
 		Store:             &memStorageStore{},
 		MediaCleaner:      mediaCleaner,
 		ImportCleaner:     importCleaner,
+		Catalog:           staleStorageCatalog{},
 		DefaultQuotaBytes: DefaultQuotaBytes,
 		MusicRootDir:      musicDir,
 	})
@@ -318,6 +339,9 @@ func TestListDeleteFilesAndPurgeMusicStorage(t *testing.T) {
 	}
 	if delRes.DeletedFiles != 1 || len(delRes.Errors) != 1 {
 		t.Fatalf("unexpected DeleteFiles result: %+v", delRes)
+	}
+	if len(delRes.DeletedTrackIDs) != 1 || delRes.DeletedTrackIDs[0] != "track-1" || delRes.CleanedTracks != 1 {
+		t.Fatalf("expected deleted track ID from the stale index: %+v", delRes)
 	}
 	if _, err := os.Stat(f1); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected %q removed", f1)

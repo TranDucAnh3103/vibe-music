@@ -28,9 +28,11 @@ const (
 // Every outbound request passes through doSanitized so *url.Error NEVER leaks credentials.
 type Client struct {
 	baseURL    string
+	musicRoot  string
 	user       string
 	password   string
 	httpClient *http.Client
+	performers performerCache
 }
 
 // NewClient constructs a hardened Gonic HTTP client.
@@ -45,9 +47,10 @@ func NewClient(cfg config.Config) *Client {
 		ResponseHeaderTimeout: 10 * time.Second,
 	}
 	return &Client{
-		baseURL:  strings.TrimRight(cfg.GonicBaseURL, "/"),
-		user:     cfg.GonicUser,
-		password: cfg.GonicPassword,
+		baseURL:   strings.TrimRight(cfg.GonicBaseURL, "/"),
+		musicRoot: strings.TrimSpace(cfg.MusicRootDir),
+		user:      cfg.GonicUser,
+		password:  cfg.GonicPassword,
 		httpClient: &http.Client{
 			Transport: transport,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -96,6 +99,11 @@ func (c *Client) Ping(ctx context.Context) error {
 func (c *Client) OpenStream(ctx context.Context, req ports.StreamRequest) (*ports.StreamResponse, error) {
 	if strings.TrimSpace(req.TrackID) == "" {
 		return nil, errors.New("track id is required")
+	}
+	if c.musicRoot != "" {
+		if _, err := c.GetTrack(ctx, req.TrackID); errors.Is(err, ports.ErrNotFound) {
+			return nil, ports.ErrNotFound
+		}
 	}
 	method := req.Method
 	if method != http.MethodHead {

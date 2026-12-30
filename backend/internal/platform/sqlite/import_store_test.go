@@ -149,8 +149,11 @@ func TestImportStoreLifecycleAndIDOR(t *testing.T) {
 		t.Fatal(err)
 	}
 	removed, err := store.DeleteCompletedJobs(ctx, "u1")
-	if err != nil || removed != 1 {
+	if err != nil || removed != 0 {
 		t.Fatalf("DeleteCompletedJobs removed=%d err=%v", removed, err)
+	}
+	if job, err := store.GetJob(ctx, "u1", "job-1"); err != nil || job.Status != ports.ImportStatusCancelled {
+		t.Fatalf("cancelled job must remain recoverable: %+v err=%v", job, err)
 	}
 
 	// Verify DeleteJobsByPaths and DeleteAllJobs.
@@ -165,7 +168,7 @@ func TestImportStoreLifecycleAndIDOR(t *testing.T) {
 		t.Fatalf("DeleteJobsByPaths removed=%d err=%v", byPath, err)
 	}
 	allRemoved, err := store.DeleteAllJobs(ctx)
-	if err != nil || allRemoved != 1 {
+	if err != nil || allRemoved != 2 {
 		t.Fatalf("DeleteAllJobs removed=%d err=%v", allRemoved, err)
 	}
 

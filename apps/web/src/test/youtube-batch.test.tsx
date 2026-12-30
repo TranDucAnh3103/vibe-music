@@ -317,8 +317,11 @@ describe('YouTube batching, Mix cap, and child-link extraction', () => {
       target: { value: 'https://www.youtube.com/playlist?list=PLother' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Fetch info/i }));
-    expect(await screen.findByText('Each track keeps its channel as artist. All tracks share one album.')).toBeInTheDocument();
+    expect(await screen.findByText('Each track keeps its own artist credit. Enter an album name to group the tracks.')).toBeInTheDocument();
     expect(screen.queryByLabelText('Artist')).not.toBeInTheDocument();
+
+    expect(screen.getByLabelText('Album')).toHaveValue('');
+    fireEvent.click(await screen.findByRole('button', { name: 'Use suggested album: Other music' }));
 
     fireEvent.click(screen.getByRole('button', { name: /Queue MP3 Download/i }));
     await waitFor(() => expect(queuedPayloads).toHaveLength(1));
