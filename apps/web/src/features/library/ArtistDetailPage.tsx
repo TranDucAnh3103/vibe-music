@@ -13,28 +13,11 @@ import { useAuth } from '../auth/authContext';
 import { warmTrackCount } from '../player/audioWarmup';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
-import { coverArtUrl, fetchAlbumDetail, fetchArtistDetail, isSyntheticSingleAlbum, type AlbumDetail, type ArtistDetail } from './libraryApi';
+import { coverArtUrl, fetchAlbumDetail, fetchArtistDetail, isSyntheticSingleAlbum, type ArtistDetail } from './libraryApi';
 import { MediaCard } from './MediaCard';
 import { useMusicData } from './musicDataContext';
 import { useTrackMenu } from './TrackContextMenu';
 import { TrackRow } from './TrackRow';
-
-function tracksForArtist(detail: AlbumDetail, artist: ArtistDetail): PlayableTrack[] {
-  const singles = isSyntheticSingleAlbum(detail);
-  return detail.tracks.filter((track) => {
-    if (!singles) return true;
-    if (track.artist_id) return track.artist_id === artist.id;
-    const artistName = artist.name.trim().toLowerCase();
-    if (track.artist?.trim()) return track.artist.trim().toLowerCase() === artistName;
-    return detail.artist_id ? detail.artist_id === artist.id : detail.artist.trim().toLowerCase() === artistName;
-  }).map((track) => ({
-    ...track,
-    artist: track.artist,
-    album: track.album || detail.name,
-    album_id: track.album_id || detail.id,
-    cover_art_id: track.cover_art_id,
-  }));
-}
 
 export function ArtistDetailPage() {
   const params = useParams<{ id: string }>();
@@ -44,7 +27,6 @@ export function ArtistDetailPage() {
   const musicData = useMusicData();
   const trackMenu = useTrackMenu();
   const [artist, setArtist] = createSignal<ArtistDetail | null>(null);
-  const [singles, setSingles] = createSignal<PlayableTrack[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<{ message: string; reqId?: string | undefined } | null>(null);
 
@@ -78,36 +60,17 @@ export function ArtistDetailPage() {
     if (params.id) void load(params.id);
   });
 
-  const preparedAlbums = new Map<string, AlbumDetail>();
   createEffect(() => {
     const current = artist();
     if (loading() || error() || current?.id !== params.id) return;
-    const controller = new AbortController();
     let release: (() => void) | undefined;
     onCleanup(() => {
-      controller.abort();
       release?.();
-      preparedAlbums.clear();
     });
-    const warmDiscography = async () => {
-      const count = warmTrackCount(current.albums.reduce((total, album) => total + album.song_count, 0));
-      const ids: string[] = [];
-      for (const album of current.albums.slice(0, count)) {
-        if (ids.length >= count) break;
-        try {
-          const detail = await fetchAlbumDetail(album.id, controller.signal);
-          if (controller.signal.aborted) return;
-          preparedAlbums.set(album.id, detail);
-          ids.push(...detail.tracks.slice(0, count - ids.length).map((track) => track.id));
-        } catch {
-          if (controller.signal.aborted) return;
-        }
-      }
-      if (ids.length) release = player.warmCollection(ids);
-    };
-    void warmDiscography();
+    const tracks = current.tracks ?? [];
+    const ids = tracks.slice(0, warmTrackCount(tracks.length)).map((track) => track.id);
+    if (ids.length) release = player.warmCollection(ids);
   });
-
   createEffect(() => {
     const id = params.id;
     if (id && musicData.isArtistDeleted(id)) navigate('/library?tab=artists', { replace: true });
@@ -115,47 +78,26 @@ export function ArtistDetailPage() {
 
   const visibleAlbums = () =>
     (artist()?.albums ?? []).filter((al) => !isSyntheticSingleAlbum(al) && !musicData.isAlbumDeleted(al.id));
-  const visibleSingles = () => singles().filter((track) => !musicData.isTrackDeleted(track.id, track.album_id));
-
-  createEffect(() => {
-    const current = artist();
-    setSingles([]);
-    if (!current) return;
-    const controller = new AbortController();
-    onCleanup(() => controller.abort());
-    const albums = current.albums.filter(isSyntheticSingleAlbum);
-    if (!albums.length) return;
-    void Promise.allSettled(albums.map(({ id }) => fetchAlbumDetail(id, controller.signal))).then((results) => {
-      if (controller.signal.aborted) return;
-      const tracks = results.flatMap((result) => result.status === 'fulfilled' ? tracksForArtist(result.value, current) : []);
-      setSingles([...new Map(tracks.map((track) => [track.id, track])).values()]);
-    });
-  });
-
+  const visibleTracks = () =>
+    (artist()?.tracks ?? []).filter((track) => !musicData.isTrackDeleted(track.id, track.album_id));
+  const visibleSingles = () => visibleTracks().filter((track) => track.standalone);
+  const visibleAlbumTracks = () => visibleTracks().filter((track) => !track.standalone);
   const playAlbumDirect = async (albumId: string) => {
     if (player.currentTrack()?.album_id === albumId) {
       player.togglePlayPause();
       return;
     }
-    const detail = preparedAlbums.get(albumId) ?? await fetchAlbumDetail(albumId);
-    const list: PlayableTrack[] = detail.tracks.map((t) => ({
-      id: t.id,
-      title: t.title,
-      artist: t.artist,
-      album: t.album || detail.name,
-      album_id: t.album_id || detail.id,
-      cover_art_id: t.cover_art_id,
-      duration_sec: t.duration_sec,
+    const detail = await fetchAlbumDetail(albumId);
+    const list: PlayableTrack[] = detail.tracks.map((track) => ({
+      ...track,
+      album: track.album || detail.name,
+      album_id: track.album_id || detail.id,
     }));
     if (list[0]) player.playTrack(list[0], list);
   };
 
-  const playAllArtist = async (shuffle = false) => {
-    const ar = artist();
-    if (!ar || ar.albums.length === 0) return;
-    const details = await Promise.all(ar.albums.map((al) => preparedAlbums.get(al.id) ?? fetchAlbumDetail(al.id)));
-    const allTracks = details.flatMap((detail) => tracksForArtist(detail, ar))
-      .filter((track) => !musicData.isTrackDeleted(track.id, track.album_id));
+  const playAllArtist = (shuffle = false) => {
+    const allTracks = visibleTracks();
     if (allTracks.length === 0) return;
     if (shuffle) {
       for (let i = allTracks.length - 1; i > 0; i--) {
@@ -217,7 +159,7 @@ export function ArtistDetailPage() {
             <div class="mobile-control-row flex flex-wrap items-center gap-2">
               <SaveCollectionButton item={{ kind: 'artist', id: ar().id, name: ar().name,
                 subtitle: '', cover_art_id: ar().cover_art_id ?? '' }} />
-              <Show when={auth.user()?.role === 'admin'}>
+              <Show when={auth.user()?.role === 'admin' && visibleAlbums().length > 0}>
                 <Button size="sm" variant="ghost" onClick={() => trackMenu.openEditArtist(ar(), () => params.id && void load(params.id))}>
                   <EditIcon class="h-4 w-4" />
                   <span>{t('uiEdit')}</span>
@@ -228,7 +170,7 @@ export function ArtistDetailPage() {
                 </Button>
               </Show>
             </div>
-            <Show when={ar().albums.length > 0}>
+            <Show when={visibleTracks().length > 0}>
               <div class="mobile-control-row flex items-center gap-3">
                 <button
                   type="button"
@@ -254,7 +196,16 @@ export function ArtistDetailPage() {
               </section>
             </Show>
 
-            <section class="flex flex-col gap-3" hidden={!visibleAlbums().length && ar().albums.some(isSyntheticSingleAlbum)}>
+            <Show when={visibleAlbumTracks().length}>
+              <section class="flex flex-col gap-3">
+                <h2 class="text-xl font-semibold">{t('artistAlbumTracks')}</h2>
+                <VirtualCollection as="ol" items={visibleAlbumTracks()} class="flex flex-col gap-0.5">
+                  {(track) => <TrackRow track={track} showCover queueContext={visibleAlbumTracks()} />}
+                </VirtualCollection>
+              </section>
+            </Show>
+
+            <section class="flex flex-col gap-3" hidden={!visibleAlbums().length && !!visibleTracks().length}>
               <h2 class="text-xl font-semibold tracking-tight text-[var(--color-text)]">
                 {t('uiDiscography')}
               </h2>

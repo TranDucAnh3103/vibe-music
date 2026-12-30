@@ -234,19 +234,24 @@ export function TrackMenuProvider(props: { children: JSX.Element }) {
         onSelect: () => navigate(`/albums/${encodeURIComponent(linkedAlbum)}`),
       });
     }
-    if (track.artist_id) {
+    const credits = track.artists?.length
+      ? track.artists
+      : track.artist_id && track.artist.trim().toLowerCase() !== 'various artists'
+        ? [{ id: track.artist_id, name: track.artist }]
+        : [];
+    credits.forEach((credit, index) => {
       actions.push({
-        id: 'go-artist',
-        label: t('crudGoToArtist'),
-        dividerBefore: !linkedAlbum,
+        id: `go-artist-${credit.id}`,
+        label: credits.length === 1 ? t('crudGoToArtist') : t('artistGoToCredit', [credit.name]),
+        dividerBefore: !linkedAlbum && index === 0,
         icon: <UserIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
-        onSelect: () => navigate(`/artists/${encodeURIComponent(track.artist_id!)}`),
+        onSelect: () => navigate(`/artists/${encodeURIComponent(credit.id)}`),
       });
-    }
+    });
     actions.push({
       id: 'copy',
       label: t('uiCopyTrackInfo'),
-      dividerBefore: !linkedAlbum && !track.artist_id,
+      dividerBefore: !linkedAlbum && credits.length === 0,
       icon: <CopyIcon class="h-4 w-4 shrink-0 text-[var(--color-text-muted)]" />,
       onSelect: () => void handleCopy(track),
     });

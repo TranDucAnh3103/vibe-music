@@ -744,31 +744,6 @@ func canonicalizePlaylistEntryURL(id, rawURL string) string {
 	return entryURL
 }
 
-func commonChannel(entries []struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	URL      string `json:"url"`
-	Uploader string `json:"uploader"`
-	Channel  string `json:"channel"`
-}) string {
-	var first string
-	distinct := make(map[string]struct{})
-	for _, e := range entries {
-		u := cleanMetaText(firstNonEmpty(e.Channel, e.Uploader), 160)
-		if u == "" {
-			continue
-		}
-		if first == "" {
-			first = u
-		}
-		distinct[strings.ToLower(u)] = struct{}{}
-	}
-	if len(distinct) == 1 {
-		return first
-	}
-	return ""
-}
-
 // resolvePlaylistAlbumMeta returns a single consistent (Album, AlbumArtist) pair
 // so Gonic groups every track in a playlist or chunked batch into ONE album
 // without ever forcing a single Artist across multi-author tracks.
@@ -802,8 +777,7 @@ type ytInfoJSON struct {
 }
 
 // readYtInfoJSON reads yt-dlp's companion .info.json written inside stageDir
-// (strictly outside /music) and prefers the exact YouTube channel/uploader name
-// for Artist so playlist tracks never inherit a synced album artist.
+// (strictly outside /music) and uses the published artist, with the channel/uploader as a fallback.
 func readYtInfoJSON(stageDir, stagedFile string) audioMeta {
 	if stageDir == "" {
 		return audioMeta{}
@@ -851,7 +825,7 @@ func readYtInfoJSON(stageDir, stagedFile string) audioMeta {
 	}
 	return cleanAudioMeta(audioMeta{
 		Title:  firstNonEmpty(info.Track, info.Title),
-		Artist: firstNonEmpty(info.Channel, info.Uploader, info.Artist, info.Creator),
+		Artist: firstNonEmpty(info.Artist, info.Creator, info.Channel, info.Uploader),
 		Genre:  genre,
 		Year:   year,
 	})
@@ -964,7 +938,7 @@ func parseProbeJSON(raw []byte, isPlaylistHint bool) (*ports.YouTubeProbeResult,
 	}
 
 	title := cleanMetaText(firstNonEmpty(parsed.Track, parsed.Title), 200)
-	artist := cleanMetaText(firstNonEmpty(parsed.Channel, parsed.Uploader, parsed.Artist, parsed.Creator), 160)
+	artist := cleanMetaText(firstNonEmpty(parsed.Artist, parsed.Creator, parsed.Channel, parsed.Uploader), 160)
 	album := cleanMetaText(parsed.Album, 160)
 	albumArtist := cleanMetaText(parsed.AlbumArtist, 160)
 	if isPlaylist {

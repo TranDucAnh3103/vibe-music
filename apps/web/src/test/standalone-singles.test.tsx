@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@solidjs/testing-library';
+import { fireEvent, render, screen } from '@solidjs/testing-library';
 import { App } from '../app/App';
 import { setLanguage } from '../lib/i18n';
 import { albumLinkId, isSyntheticSingleAlbum } from '../features/library/libraryApi';
@@ -63,12 +63,10 @@ describe('Standalone singles rendering (no fake Unknown Album cards)', () => {
       if (url.endsWith('/api/v1/auth/me')) {
         return jsonResp({ user: { id: 'u-1', username: 'admin', role: 'admin' }, csrf_token: 'csrf-s' });
       }
-      if (url.endsWith('/api/v1/library/artists/solo')) return jsonResp({ id: 'solo', name: 'Solo', albums: [synthetic] });
-      if (url.endsWith('/api/v1/library/albums/legacy')) return jsonResp({
-        ...synthetic,
+      if (url.endsWith('/api/v1/library/artists/solo')) return jsonResp({
+        id: 'solo', name: 'Solo', albums: [synthetic],
         tracks: [
-          { id: 'solo-track', title: 'Solo recording', artist: 'Solo', duration_sec: 80 },
-          { id: 'another-track', title: 'Another recording', artist: 'Another artist', duration_sec: 90 },
+          { id: 'solo-track', title: 'Solo recording', artist: 'Solo', album: '', standalone: true, duration_sec: 80 },
         ],
       });
       if (url.includes('/api/v1/favorites')) return jsonResp({ favorites: [] });
@@ -107,7 +105,7 @@ describe('Standalone singles rendering (no fake Unknown Album cards)', () => {
           ],
         });
       }
-      if (url.endsWith('/api/v1/library/albums/al-unknown')) {
+      if (url.startsWith('/api/v1/library/singles?')) {
         return jsonResp({
           id: 'al-unknown',
           name: 'Unknown Album',
@@ -134,10 +132,12 @@ describe('Standalone singles rendering (no fake Unknown Album cards)', () => {
     }));
 
     render(() => <App />);
-    expect(await screen.findByText('Singles')).toBeInTheDocument();
-    expect(screen.getByText('Never Be Alone')).toBeInTheDocument();
+    expect((await screen.findAllByText('Maroon 5')).length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('Unknown Album')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Singles' }));
+    expect(await screen.findByText('Never Be Alone')).toBeInTheDocument();
     expect(screen.getByText('TheFatRat')).toBeInTheDocument();
-    expect(screen.getAllByText('Maroon 5').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('Maroon 5')).not.toBeInTheDocument();
     expect(screen.queryByText('Unknown Album')).not.toBeInTheDocument();
   });
 });

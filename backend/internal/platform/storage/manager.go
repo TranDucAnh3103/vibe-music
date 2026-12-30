@@ -687,6 +687,12 @@ func (m *Manager) cleanMatchingCatalogTracks(ctx context.Context, matchSet map[s
 	seenAlbums := make(map[string]struct{})
 	cleaned := 0
 	incomplete := false
+	getAlbum := m.catalog.GetAlbum
+	if indexed, ok := m.catalog.(interface {
+		GetIndexedAlbum(context.Context, string) (*ports.AlbumDetail, error)
+	}); ok {
+		getAlbum = indexed.GetIndexedAlbum
+	}
 	const pageSize = 200
 	for offset := 0; ; offset += pageSize {
 		if ctx.Err() != nil {
@@ -709,7 +715,7 @@ func (m *Manager) cleanMatchingCatalogTracks(ctx context.Context, matchSet map[s
 				continue
 			}
 			seenAlbums[al.ID] = struct{}{}
-			detail, dErr := m.catalog.GetAlbum(ctx, al.ID)
+			detail, dErr := getAlbum(ctx, al.ID)
 			if dErr != nil || detail == nil {
 				incomplete = true
 				continue

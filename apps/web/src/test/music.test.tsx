@@ -93,6 +93,46 @@ describe('Vibe Music full-product flows', () => {
     expect(npToggle).toHaveAttribute('aria-pressed', 'false');
   });
 
+  it('browses singles independently of the album list', async () => {
+    window.history.pushState({}, '', '/library?tab=singles');
+    const fetchMock = mockAuthenticatedBase((url) => {
+      if (url.startsWith('/api/v1/library/singles?')) {
+        return jsonResp({
+          tracks: [{ id: 'solo-1', title: 'Solo track', artist: 'Artist A', album: '', duration_sec: 140 }],
+          has_more: false,
+        });
+      }
+      return null;
+    });
+
+    render(() => <App />);
+    expect(await screen.findByText('Solo track')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Singles' })).toHaveAttribute('aria-pressed', 'true');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/v1/library/albums?'))).toBe(false);
+  });
+
+  it('shows only credited tracks on a performer page', async () => {
+    window.history.pushState({}, '', '/artists/a');
+    mockAuthenticatedBase((url) => {
+      if (url === '/api/v1/library/artists/a') {
+        return jsonResp({
+          id: 'a', name: 'Artist A', album_count: 0, albums: [],
+          tracks: [
+            { id: 'a1', title: 'Solo track', artist: 'Artist A', album: '', standalone: true, duration_sec: 140 },
+            { id: 'a2', title: 'Guest track', artist: 'Artist A', album: 'Weekend Mix', album_id: 'mix', duration_sec: 140 },
+          ],
+        });
+      }
+      return null;
+    });
+
+    render(() => <App />);
+    expect(await screen.findByRole('heading', { name: 'Artist A' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Singles' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Tracks on albums' })).toBeInTheDocument();
+    expect(screen.getByText('Guest track')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Discography' })).not.toBeInTheDocument();
+  });
   it('creates a playlist via native modal dialog', async () => {
     window.history.pushState({}, '', '/playlists');
     let createdPayload: string | undefined;

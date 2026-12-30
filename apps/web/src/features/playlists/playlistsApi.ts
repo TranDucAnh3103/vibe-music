@@ -210,9 +210,14 @@ export async function reorderPlaylistTracks(
   });
 }
 
+export async function fetchHistoryPage(limit: number, offset: number) {
+  const res = await apiJson<{ history: HistoryEntry[]; next_offset?: number }>(`/api/v1/history?limit=${limit}&offset=${offset}`);
+  const history = res.history ?? [];
+  return { history, nextOffset: res.next_offset ?? offset + history.length };
+}
+
 export async function fetchHistory(limit = 20, offset = 0): Promise<HistoryEntry[]> {
-  const res = await apiJson<{ history: HistoryEntry[] }>(`/api/v1/history?limit=${limit}&offset=${offset}`);
-  return res.history ?? [];
+  return (await fetchHistoryPage(limit, offset)).history;
 }
 
 export async function recordPlay(track: TrackSnapshot, csrfToken: string): Promise<void> {

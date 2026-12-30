@@ -18,6 +18,8 @@ import {
   fetchAlbums,
   fetchArtists,
   fetchMusicFolders,
+  fetchSingles,
+  artistCardSubtitle,
   isSyntheticSingleAlbum,
   type Album,
   type AlbumSortType,
@@ -47,8 +49,8 @@ export function LibraryPage() {
   const trackMenu = useTrackMenu();
   const isAdmin = () => auth.user()?.role === 'admin';
   const [searchParams, setSearchParams] = useSearchParams<{ tab?: string; folder?: string }>();
-  const [tab, setTab] = createSignal<'albums' | 'artists'>(
-    searchParams.tab === 'artists' ? 'artists' : 'albums',
+  const [tab, setTab] = createSignal<'albums' | 'artists' | 'singles'>(
+    searchParams.tab === 'artists' || searchParams.tab === 'singles' ? searchParams.tab : 'albums',
   );
   const [folders] = createResource(fetchMusicFolders);
   const [view, setView] = createSignal<'grid' | 'list'>('grid');
@@ -82,9 +84,9 @@ export function LibraryPage() {
   const visibleSingles = () => singles().filter((tr) => !musicData.isTrackDeleted(tr.id, tr.album_id));
   const visibleArtists = () => artists().filter((ar) => !musicData.isArtistDeleted(ar.id));
 
-  const switchTab = (next: 'albums' | 'artists') => {
+  const switchTab = (next: 'albums' | 'artists' | 'singles') => {
     setTab(next);
-    setSearchParams({ tab: next === 'artists' ? 'artists' : undefined }, { replace: true });
+    setSearchParams({ tab: next === 'albums' ? undefined : next }, { replace: true });
   };
 
   const appendAlbums = async (selectedSort: AlbumSortType, signal: AbortSignal) => {
@@ -106,35 +108,17 @@ export function LibraryPage() {
       return true;
     });
     setAlbums((previous) => [...previous, ...unique]);
-    const synthetic = unique.filter(isSyntheticSingleAlbum);
-    if (synthetic.length > 0) {
-      const details = await Promise.allSettled(synthetic.map((s) => fetchAlbumDetail(s.id, signal)));
-      if (!signal.aborted) {
-        const loaded: PlayableTrack[] = [];
-        for (const d of details) {
-          if (d.status !== 'fulfilled') continue;
-          for (const tr of d.value.tracks) {
-            loaded.push({
-              id: tr.id,
-              title: tr.title,
-              artist: tr.artist,
-              album: '',
-              album_id: tr.album_id,
-              cover_art_id: tr.cover_art_id,
-              duration_sec: tr.duration_sec,
-            });
-          }
-        }
-        setSingles((prev) => {
-          const ids = new Set(prev.map((x) => x.id));
-          return [...prev, ...loaded.filter((x) => !ids.has(x.id))];
-        });
-      }
-    }
     setHasMore(batch.length === ALBUM_BATCH_SIZE && unique.length > 0);
   };
 
-  const load = async (selectedTab: 'albums' | 'artists', selectedSort: AlbumSortType) => {
+  const appendSingles = async (signal: AbortSignal) => {
+    const page = await fetchSingles(ALBUM_BATCH_SIZE, nextOffset, signal);
+    if (signal.aborted) return;
+    nextOffset += page.tracks.length;
+    setSingles((previous) => [...previous, ...page.tracks]);
+    setHasMore(page.has_more);
+  };
+  const load = async (selectedTab: 'albums' | 'artists' | 'singles', selectedSort: AlbumSortType) => {
     controller?.abort();
     const signal = (controller = new AbortController()).signal;
     nextOffset = 0;
@@ -150,6 +134,8 @@ export function LibraryPage() {
     try {
       if (selectedTab === 'albums') {
         await appendAlbums(selectedSort, signal);
+      } else if (selectedTab === 'singles') {
+        await appendSingles(signal);
       } else {
         const result = await fetchArtists(signal);
         if (!signal.aborted) setArtists(result);
@@ -176,7 +162,8 @@ export function LibraryPage() {
     setLoadingMore(true);
     setMoreError(false);
     try {
-      await appendAlbums(sort(), signal);
+      if (tab() === 'singles') await appendSingles(signal);
+      else await appendAlbums(sort(), signal);
     } catch {
       if (!signal.aborted) setMoreError(true);
     } finally {
@@ -321,6 +308,18 @@ export function LibraryPage() {
               <UserIcon class="h-3.5 w-3.5" />
               <span>{t('uiArtists')}</span>
             </button>
+            <button
+              type="button"
+              aria-pressed={tab() === 'singles'}
+              onClick={() => switchTab('singles')}
+              class={`pressable inline-flex h-9 cursor-pointer items-center rounded-full px-3.5 text-xs font-semibold ${
+                tab() === 'singles'
+                  ? 'bg-[var(--color-accent)] text-[var(--color-accent-contrast)]'
+                  : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
+              }`}
+            >
+              {t('uiSinglesSection')}
+            </button>
           </div>
 
           <div class="glass-pill hidden items-center gap-0.5 rounded-full p-1 sm:flex">
@@ -409,37 +408,29 @@ export function LibraryPage() {
         )}
       </Show>
 
-      <Show when={!loading() && !error() && tab() === 'albums'}>
-        <Show when={visibleSingles().length > 0}>
-          <section class="flex flex-col gap-2.5">
-            <h2 class="text-base font-semibold tracking-tight text-[var(--color-text)]">
-              {t('uiSinglesSection')}
-            </h2>
-            <div class="glass-panel rounded-2xl p-2">
-              <For each={visibleSingles()}>
-                {(tr, i) => (
-                  <TrackRow
-                    index={i()}
-                    track={tr}
-                    hideAlbumSubtitle
-                    queueContext={visibleSingles()}
-                  />
-                )}
-              </For>
-            </div>
-          </section>
+      <Show when={!loading() && !error() && tab() === 'singles'}>
+        <Show when={visibleSingles().length} fallback={<StateView kind="empty" title={t('libraryNoSingles')} description={t('uiAddMusicFilesToYourLibraryFolder')} />}>
+          <VirtualCollection as="ol" items={visibleSingles()} class="glass-panel rounded-2xl p-2">
+            {(track) => <TrackRow track={track} showCover hideAlbumSubtitle queueContext={visibleSingles()} />}
+          </VirtualCollection>
         </Show>
+        <Show when={hasMore()}>
+          <button type="button" class="glass-pill pressable self-center rounded-full px-4 py-2 text-sm"
+            disabled={loadingMore()} onClick={() => void loadMore()}>
+            {t(loadingMore() ? 'uiLoading' : moreError() ? 'libraryRetrySingles' : 'libraryMoreSingles')}
+          </button>
+        </Show>
+      </Show>
 
+      <Show when={!loading() && !error() && tab() === 'albums'}>
         <Show
           when={visibleAlbums().length > 0}
           fallback={
-            <Show when={visibleSingles().length === 0}>
               <StateView
                 kind="empty"
                 title={translate('uiNoAlbumsFound')}
                 description={translate('uiAddMusicFilesToYourLibraryFolder')}
               />
-            </Show>
           }
         >
           <Show
@@ -577,7 +568,7 @@ export function LibraryPage() {
                       trackMenu.openActionMenu(
                         {
                           title: ar.name,
-                          subtitle: `${ar.album_count} ${ar.album_count === 1 ? translate('uiAlbum2') : translate('uiAlbums2')}`,
+                          subtitle: artistCardSubtitle(ar),
                           coverArtId: ar.cover_art_id,
                           roundCover: true,
                         },
@@ -613,7 +604,7 @@ export function LibraryPage() {
                             {ar.name}
                           </p>
                           <p class="tabular-nums text-xs text-[var(--color-text-muted)]">
-                            {ar.album_count} {ar.album_count === 1 ? translate('uiAlbum2') : translate('uiAlbums2')}
+                            {artistCardSubtitle(ar)}
                           </p>
                         </div>
                       </A>
@@ -626,7 +617,7 @@ export function LibraryPage() {
                           trackMenu.openActionMenu(
                             {
                               title: ar.name,
-                              subtitle: `${ar.album_count} ${ar.album_count === 1 ? translate('uiAlbum2') : translate('uiAlbums2')}`,
+                              subtitle: artistCardSubtitle(ar),
                               coverArtId: ar.cover_art_id,
                               roundCover: true,
                             },
@@ -649,7 +640,7 @@ export function LibraryPage() {
                 <MediaCard
                   href={`/artists/${encodeURIComponent(ar.id)}`}
                   title={ar.name}
-                  subtitle={`${ar.album_count} ${ar.album_count === 1 ? 'album' : 'albums'}`}
+                  subtitle={artistCardSubtitle(ar)}
                   coverArtId={ar.cover_art_id}
                   variant="artist"
                   menuActions={() => artistMenuActions(ar)}

@@ -96,35 +96,37 @@ type subsonicAlbums struct {
 }
 
 type subsonicAlbum struct {
-	ID        flexString     `json:"id"`
-	Name      string         `json:"name"`
-	Artist    string         `json:"artist"`
-	ArtistID  flexString     `json:"artistId"`
-	CoverArt  flexString     `json:"coverArt"`
-	Year      int            `json:"year"`
-	Genre     string         `json:"genre"`
-	SongCount int            `json:"songCount"`
-	Duration  int            `json:"duration"`
-	Song      []subsonicSong `json:"song"`
+	ID        flexString       `json:"id"`
+	Name      string           `json:"name"`
+	Artist    string           `json:"artist"`
+	ArtistID  flexString       `json:"artistId"`
+	CoverArt  flexString       `json:"coverArt"`
+	Year      int              `json:"year"`
+	Genre     string           `json:"genre"`
+	SongCount int              `json:"songCount"`
+	Duration  int              `json:"duration"`
+	Song      []subsonicSong   `json:"song"`
+	Artists   []subsonicArtist `json:"artists"`
 }
 
 type subsonicSong struct {
-	ID          flexString `json:"id"`
-	Title       string     `json:"title"`
-	Artist      string     `json:"artist"`
-	ArtistID    flexString `json:"artistId"`
-	Album       string     `json:"album"`
-	AlbumID     flexString `json:"albumId"`
-	CoverArt    flexString `json:"coverArt"`
-	Track       int        `json:"track"`
-	DiscNumber  int        `json:"discNumber"`
-	Duration    int        `json:"duration"`
-	BitRate     int        `json:"bitRate"`
-	ContentType string     `json:"contentType"`
-	Suffix      string     `json:"suffix"`
-	Year        int        `json:"year"`
-	Genre       string     `json:"genre"`
-	Path        string     `json:"path"`
+	ID          flexString       `json:"id"`
+	Title       string           `json:"title"`
+	Artist      string           `json:"artist"`
+	ArtistID    flexString       `json:"artistId"`
+	Album       string           `json:"album"`
+	AlbumID     flexString       `json:"albumId"`
+	CoverArt    flexString       `json:"coverArt"`
+	Track       int              `json:"track"`
+	DiscNumber  int              `json:"discNumber"`
+	Duration    int              `json:"duration"`
+	BitRate     int              `json:"bitRate"`
+	ContentType string           `json:"contentType"`
+	Suffix      string           `json:"suffix"`
+	Year        int              `json:"year"`
+	Genre       string           `json:"genre"`
+	Path        string           `json:"path"`
+	Artists     []subsonicArtist `json:"artists"`
 }
 
 type subsonicSearch struct {
@@ -189,13 +191,13 @@ func (c *Client) GetArtists(ctx context.Context) ([]ports.Artist, error) {
 	if env.SubsonicResponse.Artists != nil {
 		for _, idx := range env.SubsonicResponse.Artists.Index {
 			for _, a := range idx.Artist {
-				if optionalMetadata(a.Name) != "" {
+				if optionalMetadata(a.Name) != "" && !isCompilationCredit(a.Name) {
 					out = append(out, mapArtist(a))
 				}
 			}
 		}
 	}
-	return out, nil
+	return c.addPerformers(ctx, out), nil
 }
 
 // GetArtist implements ports.MediaCatalogPort via /rest/getArtist.
@@ -207,21 +209,37 @@ func (c *Client) GetArtist(ctx context.Context, artistID string) (*ports.ArtistD
 	q := url.Values{}
 	q.Set("id", artistID)
 	env, err := c.doSubsonicJSON(ctx, "/rest/getArtist", q)
-	if err != nil {
+	if err != nil && !errors.Is(err, ports.ErrNotFound) {
 		return nil, err
 	}
-	if env.SubsonicResponse.Artist == nil {
+	detail := &ports.ArtistDetail{Albums: []ports.Album{}, Tracks: []ports.Track{}}
+	if env != nil && env.SubsonicResponse.Artist != nil {
+		a := env.SubsonicResponse.Artist
+		detail.Artist = mapArtist(*a)
+		for _, al := range a.Album {
+			if albumCreditedTo(al, *a) && !isStandaloneAlbum(al.Name) {
+				detail.Albums = append(detail.Albums, mapAlbum(al))
+			}
+		}
+	}
+	if index := c.performerIndex(ctx); index != nil {
+		if performer := index.performers[artistID]; performer != nil {
+			if detail.ID == "" {
+				detail.Artist = performer.artist
+			}
+			for _, track := range performer.tracks {
+				if !c.localFileMissing(track.Path) {
+					detail.Tracks = append(detail.Tracks, *track)
+				}
+			}
+		}
+	}
+	if detail.ID == "" {
 		return nil, ports.ErrNotFound
 	}
-	a := env.SubsonicResponse.Artist
-	albums := make([]ports.Album, 0, len(a.Album))
-	for _, al := range a.Album {
-		albums = append(albums, mapAlbum(al))
-	}
-	return &ports.ArtistDetail{
-		Artist: mapArtist(*a),
-		Albums: albums,
-	}, nil
+	detail.AlbumCount = len(detail.Albums)
+	detail.TrackCount = len(detail.Tracks)
+	return detail, nil
 }
 
 // GetAlbumList implements ports.MediaCatalogPort via /rest/getAlbumList2.
@@ -263,6 +281,31 @@ func (c *Client) GetAlbumList(ctx context.Context, query ports.AlbumListQuery) (
 
 // GetAlbum implements ports.MediaCatalogPort via /rest/getAlbum.
 func (c *Client) GetAlbum(ctx context.Context, albumID string) (*ports.AlbumDetail, error) {
+	detail, err := c.GetIndexedAlbum(ctx, albumID)
+	if err != nil {
+		return nil, err
+	}
+	tracks := detail.Tracks[:0]
+	for _, track := range detail.Tracks {
+		if !c.localFileMissing(track.Path) {
+			tracks = append(tracks, track)
+		}
+	}
+	if len(tracks) != len(detail.Tracks) {
+		if len(tracks) == 0 {
+			return nil, ports.ErrNotFound
+		}
+		detail.SongCount, detail.DurationSec = len(tracks), 0
+		for _, track := range tracks {
+			detail.DurationSec += track.DurationSec
+		}
+	}
+	detail.Tracks = tracks
+	return detail, nil
+}
+
+// GetIndexedAlbum keeps missing files in the result so storage cleanup can find their IDs.
+func (c *Client) GetIndexedAlbum(ctx context.Context, albumID string) (*ports.AlbumDetail, error) {
 	albumID = strings.TrimSpace(albumID)
 	if albumID == "" {
 		return nil, ports.ErrNotFound
@@ -303,6 +346,9 @@ func (c *Client) GetTrack(ctx context.Context, trackID string) (*ports.Track, er
 		return nil, ports.ErrNotFound
 	}
 	tr := mapTrack(*env.SubsonicResponse.Song)
+	if c.localFileMissing(tr.Path) {
+		return nil, ports.ErrNotFound
+	}
 	return &tr, nil
 }
 
@@ -338,6 +384,29 @@ func (c *Client) Search(ctx context.Context, query ports.SearchQuery) (*ports.Se
 		limit = 20
 	}
 	limit = min(50, limit)
+	if query.Kind == "artists" {
+		artists, err := c.GetArtists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		words := strings.Fields(text)
+		offset := max(0, query.Offset)
+		for _, artist := range artists {
+			if !matchesArtistName(artist.Name, words) {
+				continue
+			}
+			if offset > 0 {
+				offset--
+				continue
+			}
+			if len(res.Artists) == limit {
+				res.HasMore["artists"] = true
+				break
+			}
+			res.Artists = append(res.Artists, artist)
+		}
+		return res, nil
+	}
 	q := url.Values{"query": {text}}
 	for _, group := range [][2]string{{"artists", "artist"}, {"albums", "album"}, {"tracks", "song"}} {
 		count := 0
@@ -355,7 +424,7 @@ func (c *Client) Search(ctx context.Context, query ports.SearchQuery) (*ports.Se
 		if query.Kind == "" || query.Kind == "artists" {
 			res.HasMore["artists"] = len(sr.Artist) > limit
 			for _, a := range sr.Artist[:min(len(sr.Artist), limit)] {
-				if optionalMetadata(a.Name) != "" {
+				if optionalMetadata(a.Name) != "" && !isCompilationCredit(a.Name) {
 					res.Artists = append(res.Artists, mapArtist(a))
 				}
 			}
@@ -519,8 +588,10 @@ func mapTrack(s subsonicSong) ports.Track {
 		Title:       s.Title,
 		Artist:      artist,
 		ArtistID:    artistID,
+		Artists:     trackCredits(s),
 		Album:       optionalMetadata(s.Album),
 		AlbumID:     string(s.AlbumID),
+		Standalone:  isStandaloneAlbum(s.Album),
 		CoverArtID:  cover,
 		TrackNumber: s.Track,
 		DiscNumber:  s.DiscNumber,

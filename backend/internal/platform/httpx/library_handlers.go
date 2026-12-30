@@ -89,6 +89,32 @@ func (h *LibraryHandlers) HandleListAlbums(w http.ResponseWriter, r *http.Reques
 	WriteJSON(w, http.StatusOK, map[string]any{"albums": albums})
 }
 
+type singlesCatalog interface {
+	GetSingles(context.Context, int, int) ([]ports.Track, bool, error)
+}
+
+func (h *LibraryHandlers) HandleListSingles(w http.ResponseWriter, r *http.Request) {
+	if !h.ensureCatalog(w, r) {
+		return
+	}
+	catalog, ok := h.catalog.(singlesCatalog)
+	if !ok {
+		h.handleCatalogError(w, r, "list_singles", ports.ErrUnavailable)
+		return
+	}
+	size, _ := strconv.Atoi(r.URL.Query().Get("size"))
+	if size < 1 {
+		size = 24
+	}
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	tracks, more, err := catalog.GetSingles(r.Context(), size, offset)
+	if err != nil {
+		h.handleCatalogError(w, r, "list_singles", err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"tracks": tracks, "has_more": more})
+}
+
 // HandleGetAlbum handles GET /api/v1/library/albums/{id}.
 func (h *LibraryHandlers) HandleGetAlbum(w http.ResponseWriter, r *http.Request) {
 	if !h.ensureCatalog(w, r) {

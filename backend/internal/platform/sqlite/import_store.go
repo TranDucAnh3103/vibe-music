@@ -224,7 +224,9 @@ func (s *ImportStore) ListJobs(ctx context.Context, userID string, limit int) ([
 		SELECT `+importJobColumns+`
 		FROM import_jobs
 		WHERE user_id = ?
-		ORDER BY (status IN ('queued', 'downloading', 'converting', 'scanning')) DESC, created_at DESC, rowid DESC
+		ORDER BY CASE
+			WHEN status IN ('queued', 'downloading', 'converting', 'scanning') THEN 0
+			WHEN status IN ('failed', 'cancelled') THEN 1 ELSE 2 END, created_at DESC, rowid DESC
 		LIMIT ?
 	`, userID, limit)
 	if err != nil {
@@ -451,11 +453,11 @@ func (s *ImportStore) DeleteJob(ctx context.Context, userID, id string) error {
 	return nil
 }
 
-// DeleteCompletedJobs clears finished (completed/failed/cancelled) jobs for userID.
+// DeleteCompletedJobs clears successful jobs and preserves failed jobs for recovery.
 func (s *ImportStore) DeleteCompletedJobs(ctx context.Context, userID string) (int64, error) {
 	res, err := s.db.Writer.ExecContext(ctx, `
 		DELETE FROM import_jobs
-		WHERE user_id = ? AND status IN ('completed', 'failed', 'cancelled')
+		WHERE user_id = ? AND status = 'completed'
 	`, userID)
 	if err != nil {
 		return 0, fmt.Errorf("delete completed import jobs: %w", err)

@@ -28,6 +28,7 @@ import {
   fetchAlbumDetail,
   fetchAlbums,
   fetchArtists,
+  artistCardSubtitle,
   isSyntheticSingleAlbum,
   type Album,
   type Artist,
@@ -666,7 +667,7 @@ export function HomePage() {
                     <MediaCard
                       href={`/artists/${encodeURIComponent(ar.id)}`}
                       title={ar.name}
-                      subtitle={`${ar.album_count} ${ar.album_count === 1 ? 'album' : 'albums'}`}
+                      subtitle={artistCardSubtitle(ar)}
                       coverArtId={ar.cover_art_id}
                       variant="artist"
                       menuActions={() => artistMenuActions(ar)}

@@ -11,7 +11,7 @@ import { useMusicData } from '../library/musicDataContext';
 import { TrackRow } from '../library/TrackRow';
 import { usePlayer } from '../player/playerContext';
 import type { PlayableTrack } from '../player/playerTypes';
-import { clearHistory, dedupeHistory, deleteHistoryEntry, fetchHistory, type HistoryEntry } from '../playlists/playlistsApi';
+import { clearHistory, dedupeHistory, deleteHistoryEntry, fetchHistoryPage, type HistoryEntry } from '../playlists/playlistsApi';
 import { loadDailyMix, playable } from './dailyMix';
 import { language, t } from '../../lib/i18n';
 
@@ -55,10 +55,11 @@ function TrackList(props: { tracks: PlayableTrack[] }) {
 
 async function allHistory() {
   const entries = [];
-  for (let offset = 0; offset < 500; offset += 100) {
-    const batch = await fetchHistory(100, offset);
-    entries.push(...batch);
-    if (batch.length < 100) break;
+  for (let offset = 0; offset < 500;) {
+    const page = await fetchHistoryPage(100, offset);
+    entries.push(...page.history);
+    if (page.nextOffset - offset < 100) break;
+    offset = page.nextOffset;
   }
   return dedupeHistory(entries);
 }

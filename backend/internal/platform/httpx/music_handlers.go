@@ -1,11 +1,13 @@
 package httpx
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mypop-music/mypop-music/backend/internal/identity"
 	"github.com/mypop-music/mypop-music/backend/internal/ports"
@@ -20,13 +22,19 @@ const (
 
 // MusicHandlers exposes user-scoped favorites, playlists, and play history endpoints.
 type MusicHandlers struct {
-	store ports.MusicStore
-	log   *slog.Logger
+	store   ports.MusicStore
+	catalog trackLookup
+	log     *slog.Logger
 }
 
 // NewMusicHandlers constructs MusicHandlers backed by ports.MusicStore.
 func NewMusicHandlers(store ports.MusicStore, log *slog.Logger) *MusicHandlers {
 	return &MusicHandlers{store: store, log: log}
+}
+
+func (h *MusicHandlers) WithCatalog(catalog trackLookup) *MusicHandlers {
+	h.catalog = catalog
+	return h
 }
 
 func sanitizeTrackSnapshot(t ports.TrackSnapshot) ports.TrackSnapshot {
@@ -75,6 +83,7 @@ func (h *MusicHandlers) HandleListFavorites(w http.ResponseWriter, r *http.Reque
 		h.internalErr(w, r, "list_favorites", err)
 		return
 	}
+	items = availableSnapshots(r.Context(), h.catalog, items, func(track ports.FavoriteTrack) string { return track.TrackID })
 	WriteJSON(w, http.StatusOK, map[string]any{"favorites": items})
 }
 
@@ -368,7 +377,9 @@ func (h *MusicHandlers) HandleListHistory(w http.ResponseWriter, r *http.Request
 		h.internalErr(w, r, "list_history", err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"history": items})
+	nextOffset := offset + len(items)
+	items = availableSnapshots(r.Context(), h.catalog, items, func(track ports.HistoryEntry) string { return track.TrackID })
+	WriteJSON(w, http.StatusOK, map[string]any{"history": items, "next_offset": nextOffset})
 }
 
 // HandleRecordHistory handles POST /api/v1/history.
@@ -387,6 +398,15 @@ func (h *MusicHandlers) HandleRecordHistory(w http.ResponseWriter, r *http.Reque
 	if snap.TrackID == "" {
 		WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "track_id is required")
 		return
+	}
+	if h.catalog != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		_, err := h.catalog.GetTrack(ctx, snap.TrackID)
+		cancel()
+		if errors.Is(err, ports.ErrNotFound) {
+			WriteError(w, r, http.StatusNotFound, "TRACK_NOT_FOUND", "track no longer exists")
+			return
+		}
 	}
 	entry, err := h.store.RecordPlay(r.Context(), principal.UserID, snap)
 	if err != nil {

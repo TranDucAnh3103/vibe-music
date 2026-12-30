@@ -14,6 +14,7 @@ export interface PlayableTrack {
   title: string;
   artist: string;
   artist_id?: string | undefined;
+  artists?: { id: string; name: string }[] | undefined;
   album: string;
   album_id?: string | undefined;
   cover_art_id?: string | undefined;
